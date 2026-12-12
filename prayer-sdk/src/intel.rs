@@ -128,6 +128,7 @@ impl Charts {
             || page.entries.iter().any(|e| {
                 let mut ids = HashSet::new();
                 e.system_id.trim().is_empty()
+                    || !(0..=page.current_tick).contains(&e.submitted_at_tick)
                     || e.pois.iter().any(|p| {
                         !ids.insert(&p.id)
                             || p.read_at_tick

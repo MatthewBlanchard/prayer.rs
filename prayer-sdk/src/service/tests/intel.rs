@@ -322,6 +322,29 @@ fn intel_zero_and_omitted_ticks_are_unverified_even_at_tick_zero() {
 }
 
 #[test]
+fn intel_rejects_invalid_submission_ticks_before_merging() {
+    for submitted in [999, -1] {
+        let mut charts = Charts::default();
+        assert!(charts.ingest(page(vec![report("a", "b", 98)], 0, 1)));
+
+        let mut invalid = page(vec![report("a", "wrong", 100)], 0, 1);
+        invalid.entries[0].submitted_at_tick = submitted;
+        assert!(
+            !charts.ingest(invalid),
+            "accepted submission tick {submitted}"
+        );
+
+        let mut replacement = page(vec![report("a", "c", 99)], 0, 1);
+        replacement.current_tick = 101;
+        replacement.entries[0].submitted_at_tick = 101;
+        assert!(charts.ingest(replacement));
+        let view = charts.project("p".into(), "f".into(), &GalaxyData::default());
+        assert_eq!(view.galaxy.system_records["a"].connections, ["c"]);
+        assert_eq!(view.poi_reading("a", "belt"), Reading::Stale(99));
+    }
+}
+
+#[test]
 fn intel_orders_chart_and_poi_updates_independently() {
     let mut charts = Charts::default();
     assert!(charts.ingest(page(vec![report("a", "b", 98)], 0, 1)));
