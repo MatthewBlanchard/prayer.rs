@@ -138,6 +138,121 @@ fn restore_player(socket: &TestSocket, change: &str) {
     }
 }
 
+async fn intel_fixture() -> (RuntimeService, Uuid, spacemolt_lib_rs::Account, TestSocket) {
+    let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let service = RuntimeService::with_spacemolt_client(
+        Arc::new(spacemolt_lib_rs::SpacemoltClient::default()),
+        "ws://mock".into(),
+        crate::RuntimeServiceOptions {
+            knowledge_state_path: path.join("knowledge.json"),
+            session_state_path: path.join("sessions.json"),
+            ..Default::default()
+        },
+    );
+    let id = service
+        .create_session_with_label(Some("Pilot".into()))
+        .unwrap();
+    let (account, socket) =
+        seeded_test_account_with_socket(None, json!({"player":{"id":"p","faction_id":"f"}})).await;
+    let handle = service.get_session(id).await.unwrap();
+    {
+        let mut session = handle.lock().await;
+        session.has_state = true;
+        session.bot_id = Some("p".into());
+        session.spacemolt_account = Some(account.clone());
+        session.bot_state_mut().player.id = Some("p".into());
+        session.bot_state_mut().player.faction_id = Some("f".into());
+    }
+    (service, id, account, socket)
+}
+
+#[tokio::test]
+async fn intel_rate_limit_never_retries_even_after_faction_change() {
+    for (action, revoke) in [
+        ("query_intel", true),
+        ("info", true),
+        ("query_intel", false),
+        ("info", false),
+    ] {
+        let (service, id, account, socket) = intel_fixture().await;
+        if action == "query_intel" {
+            let requested = account.authenticated_player().map(|(_, version)| version);
+            service
+                .get_session(id)
+                .await
+                .unwrap()
+                .lock()
+                .await
+                .observe_intel_access(&account, requested, Some(&info()));
+        }
+        tokio::join!(
+            async {
+                if action == "query_intel" {
+                    assert!(service.refresh_intel_page(id).await.unwrap());
+                } else {
+                    assert!(service.refresh_faction_knowledge(id).await.is_err());
+                }
+            },
+            async {
+                let frame = socket.wait_for_action(action).await;
+                socket.server_send(RawFrame {
+                    kind: "error".into(),
+                    request_id: frame.request_id,
+                    payload: Some(json!({"code":"rate_limited","message":"Retry in 0 seconds."})),
+                });
+                if !revoke {
+                    return;
+                }
+                // Change identity before the query future can process the error.
+                socket.server_send(RawFrame {
+                    kind: "action_result".into(),
+                    request_id: None,
+                    payload: Some(json!({"result":{"player":{"id":"p","faction_id":"other"}}})),
+                });
+                assert_eq!(
+                    account
+                        .authenticated_player()
+                        .unwrap()
+                        .0
+                        .faction_id
+                        .as_deref(),
+                    Some("other")
+                );
+            }
+        );
+        assert!(!service.refresh_intel_page(id).await.unwrap());
+        assert_eq!(
+            socket.sent().len(),
+            1,
+            "{action} retried (revoked: {revoke})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn intel_stale_identity_cannot_send_even_after_faction_is_restored() {
+    let (_, _, account, socket) = intel_fixture().await;
+    let (_, version) = account.authenticated_player().unwrap();
+    restore_player(&socket, "faction_restored");
+    assert!(account.own_faction_info_once(version).await.is_err());
+    assert!(account
+        .query_intel_page_once(
+            version,
+            spacemolt_lib_rs::commands::SpacemoltIntelQueryIntelParams {
+                limit: Some(1),
+                offset: Some(0),
+                source_faction_id: None,
+                poi_type: None,
+                resource_type: None,
+                system_id: None,
+                system_name: None,
+            }
+        )
+        .await
+        .is_err());
+    assert!(socket.sent().is_empty());
+}
+
 #[tokio::test]
 async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
     for change in [
@@ -162,33 +277,10 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
         "no_service",
         "missing_id",
     ] {
-        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
-        let service = RuntimeService::with_spacemolt_client(
-            Arc::new(spacemolt_lib_rs::SpacemoltClient::default()),
-            "ws://mock".into(),
-            crate::RuntimeServiceOptions {
-                knowledge_state_path: path.join("knowledge.json"),
-                session_state_path: path.join("sessions.json"),
-                ..Default::default()
-            },
-        );
-        let id = service
-            .create_session_with_label(Some("Pilot".into()))
-            .unwrap();
-        let (account, socket) =
-            seeded_test_account_with_socket(None, json!({"player":{"id":"p","faction_id":"f"}}))
-                .await;
+        let (service, id, account, socket) = intel_fixture().await;
         let handle = service.get_session(id).await.unwrap();
         let mut access = info();
         let requested = account.authenticated_player().map(|(_, version)| version);
-        {
-            let mut session = handle.lock().await;
-            session.has_state = true;
-            session.bot_id = Some("p".into());
-            session.spacemolt_account = Some(account.clone());
-            session.bot_state_mut().player.id = Some("p".into());
-            session.bot_state_mut().player.faction_id = Some("f".into());
-        }
         assert!(!service.refresh_intel_page(id).await.unwrap());
         let during_info = matches!(change, "info_rank_restored" | "info_faction_restored");
         let (hydrated, ()) = tokio::join!(service.refresh_faction_knowledge(id), async {

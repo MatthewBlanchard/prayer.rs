@@ -170,7 +170,8 @@ impl RuntimeService {
                 .clone()
                 .ok_or(SdkError::SessionNotFound)?;
             let offset = session.intel.charts.offset;
-            let query = account.commands().spacemolt_intel().query_intel_page(Some(
+            let query = account.query_intel_page_once(
+                grant.identity.version,
                 SpacemoltIntelQueryIntelParams {
                     limit: Some(PAGE_SIZE),
                     offset: Some(offset),
@@ -180,7 +181,7 @@ impl RuntimeService {
                     system_id: None,
                     system_name: None,
                 },
-            ));
+            );
             (account, grant, query, permit)
         };
         let result = tokio::time::timeout(Duration::from_secs(3), query).await;

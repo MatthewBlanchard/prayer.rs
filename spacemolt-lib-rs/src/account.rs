@@ -168,6 +168,7 @@ pub struct Account {
     inner: Arc<Mutex<AccountInner>>,
     socket_factory: Option<Arc<dyn SocketFactory>>,
     market_read: Option<Arc<MarketRead>>,
+    query_identity: Option<PlayerIdentityVersion>,
 }
 
 #[derive(Clone)]
@@ -278,6 +279,7 @@ impl Account {
             opts,
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
+            query_identity: None,
             socket_factory: Some(Arc::new(TokioWebSocketFactory)),
         }
     }
@@ -291,6 +293,7 @@ impl Account {
             opts,
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
+            query_identity: None,
             socket_factory: Some(socket_factory),
         }
     }
@@ -535,6 +538,43 @@ impl Account {
             .try_lock()
             .ok()?
             .watched_market_generation(player, poi, base)
+    }
+
+    // The caller must renew eligibility before trying again. Keep the shared
+    // account's retry policy intact for ordinary commands.
+    fn scoped_read(&self, version: PlayerIdentityVersion) -> crate::commands::Commands {
+        let mut scoped = self.clone();
+        scoped.opts.max_rate_limit_retries = 0;
+        scoped.query_identity = Some(version);
+        crate::commands::Commands::new(scoped)
+    }
+
+    /// Read the authenticated player's faction once for eligibility verification.
+    pub fn own_faction_info_once(
+        &self,
+        version: PlayerIdentityVersion,
+    ) -> crate::commands::CommandFuture<
+        crate::commands::TypedQueryResult<crate::schema::FactionInfoResponse>,
+    > {
+        self.scoped_read(version).spacemolt_faction().info(Some(
+            crate::commands::SpacemoltFactionInfoParams {
+                limit: None,
+                offset: None,
+                id: None,
+            },
+        ))
+    }
+
+    /// Read one intel page only under the identity that verified access.
+    pub fn query_intel_page_once(
+        &self,
+        version: PlayerIdentityVersion,
+        params: crate::commands::SpacemoltIntelQueryIntelParams,
+    ) -> crate::commands::CommandFuture<crate::commands::TypedQueryResult<crate::schema::IntelPage>>
+    {
+        self.scoped_read(version)
+            .spacemolt_intel()
+            .query_intel_page(Some(params))
     }
 
     /// Send a single item query without changing retry policy on shared handles.
@@ -1208,6 +1248,17 @@ impl Account {
             } else {
                 self.inner.lock().expect("account")
             };
+            if let Some(version) = self.query_identity {
+                if !inner.authenticated
+                    || inner.generation != version.connection
+                    || inner.cache.identity_version != version.player
+                {
+                    return ready_err(ClientError::Server(SpacemoltError::new(
+                        "identity_changed",
+                        "authenticated player identity changed before query",
+                    )));
+                }
+            }
             let Some(socket) = inner.socket.clone() else {
                 return ready_err(ClientError::ConnectionClosed(ConnectionClosedError::new(
                     "cannot send before connect",
