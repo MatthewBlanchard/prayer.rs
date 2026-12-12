@@ -86,6 +86,9 @@ where
     let pending = account.query(tool, action, payload);
     Box::pin(async move {
         let mut result = pending.await?;
+        if (tool, action) == ("spacemolt_battle", "log") {
+            normalize_replay_lists(&mut result);
+        }
         if let Some(id) = job_facility {
             // Match into_typed's envelope selection before structured content is decoded.
             let reply = result
@@ -102,6 +105,63 @@ where
         }
         typed_query_result(result)
     })
+}
+
+// Empty replay collections can be null on the wire. Keep the page, tick
+// snapshots and participant rosters strict so an incomplete replay fails.
+fn normalize_replay_lists(result: &mut QueryResult) {
+    let reply = result
+        .structured_content
+        .as_mut()
+        .unwrap_or(&mut result.result);
+    let Some(entries) = reply.get_mut("entries").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for tick in entries {
+        empty_lists(
+            tick,
+            &[
+                "artillery",
+                "attacks",
+                "autopilot",
+                "boarding",
+                "burns",
+                "captures",
+                "commands",
+                "flee",
+                "fuel",
+                "joins",
+                "kills",
+                "mines",
+                "personnel_casualties",
+                "regen",
+                "zone_moves",
+            ],
+        );
+        if let Some(rows) = tick.get_mut("attacks").and_then(Value::as_array_mut) {
+            for attack in rows {
+                empty_lists(attack, &["weapons", "defense_components"]);
+            }
+        }
+        if let Some(rows) = tick.get_mut("snapshots").and_then(Value::as_array_mut) {
+            for snapshot in rows {
+                empty_lists(snapshot, &["modules"]);
+            }
+        }
+        for key in ["battle_ended", "recovered_summary"] {
+            if let Some(summary) = tick.get_mut(key) {
+                empty_lists(summary, &["captures", "participant_names"]);
+            }
+        }
+    }
+}
+
+fn empty_lists(row: &mut Value, keys: &[&str]) {
+    for key in keys {
+        if let Some(value @ Value::Null) = row.get_mut(*key) {
+            *value = Value::Array(Vec::new());
+        }
+    }
 }
 
 fn mutate_command<T>(
@@ -186,3 +246,69 @@ fn decode_error(err: serde_json::Error) -> ClientError {
 }
 
 include!(concat!(env!("OUT_DIR"), "/commands.gen.rs"));
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample() -> Value {
+        json!({
+            "battle_id":"example","status":"completed","total_ticks":1,"has_more":false,
+            "entries":[{"battle_id":"example","system_id":"sample","tick":1,
+                "snapshots":[],"commands":null,
+                "attacks":[{"attacker_id":"a","target_id":"b","zone_distance":1,
+                    "weapons":null,"defense_components":null,"raw_damage":1,"weapon_skill_pct":0,
+                    "landed_damage":1,"hit_chance":1.0,"hit_success":true,"final_damage":1,
+                    "shield_damage":0,"hull_damage":1,"damage_type":"energy"}],
+                "personnel_casualties":[{"target_id":"b","casualties_occurred":true,
+                    "incapacitated":false}]}]
+        })
+    }
+
+    #[test]
+    fn nullable_replay_lists_in_both_envelopes() {
+        for structured in [true, false] {
+            let mut result = QueryResult {
+                result: if structured { Value::Null } else { sample() },
+                structured_content: structured.then(sample),
+            };
+            normalize_replay_lists(&mut result);
+            let page = typed_query_result::<GetBattleLogResponse>(result)
+                .unwrap()
+                .into_typed()
+                .unwrap();
+            let tick = &page.entries[0];
+            assert!(tick.commands.is_empty());
+            assert!(tick.attacks[0].weapons.is_empty());
+            assert_eq!(tick.attacks[0].hull_damage, 1);
+            assert!(tick.personnel_casualties[0].casualties_occurred);
+        }
+    }
+
+    #[test]
+    fn invalid_replay_data_is_still_rejected() {
+        for path in [
+            "/entries",
+            "/entries/0/snapshots",
+            "/entries/0/attacks/0/weapons",
+            "/entries/0/personnel_casualties/0/casualties_occurred",
+        ] {
+            let mut page = sample();
+            *page.pointer_mut(path).unwrap() = if path.ends_with("weapons") {
+                json!({})
+            } else {
+                Value::Null
+            };
+            let mut result = QueryResult {
+                result: page,
+                structured_content: None,
+            };
+            normalize_replay_lists(&mut result);
+            assert!(
+                serde_json::from_value::<GetBattleLogResponse>(result.result).is_err(),
+                "{path}"
+            );
+        }
+    }
+}
