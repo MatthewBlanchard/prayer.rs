@@ -15,9 +15,10 @@ use std::time::Duration;
 
 pub use prayer_actions::{
     Action, BuyRequest, CommissionShipRequest, CraftRequest, FacilityAccessRequest,
-    FacilityNameRequest, FacilityOutputPriceRequest, FacilityUpgradeRequest, FindRequest, GoTarget,
-    ItemId, RecycleRequest, RunId, SayRequest, SellRequest, ServiceTransferRequest, TradeItem,
-    TradeOfferRequest, TransferEndpoint, TransferItem, TransferRequest, TransferSubject,
+    FacilityJobAddRequest, FacilityNameRequest, FacilityOutputPriceRequest, FacilityUpgradeRequest,
+    FindRequest, GoTarget, ItemId, RecycleRequest, RunId, SayRequest, SellRequest,
+    ServiceTransferRequest, TradeItem, TradeOfferRequest, TransferEndpoint, TransferItem,
+    TransferRequest, TransferSubject,
 };
 use prayer_actions::{ActionEnvelope, ActionOrigin};
 use prayer_runtime::execution::ActionBatchOutcome;
@@ -91,7 +92,7 @@ pub struct OverrideOptions {
 }
 
 /// Terminal result of a submitted typed-action batch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ActionRunOutcome {
     Succeeded,
@@ -104,6 +105,10 @@ pub enum ActionRunOutcome {
     },
     Halted {
         reason: String,
+    },
+    /// The facility accepted a job. Production may still be pending.
+    Queued {
+        receipt: Box<spacemolt_lib_rs::schema::CraftJobResponse>,
     },
 }
 /// Terminal result of a submitted PrayerLang script.
@@ -134,6 +139,7 @@ pub enum ScriptErrorKind {
 impl From<ActionBatchOutcome> for ActionRunOutcome {
     fn from(value: ActionBatchOutcome) -> Self {
         match value {
+            ActionBatchOutcome::Queued { receipt } => Self::Queued { receipt },
             ActionBatchOutcome::Succeeded => Self::Succeeded,
             ActionBatchOutcome::Failed {
                 action_index,
@@ -1220,6 +1226,11 @@ impl BotHandle {
         self.inner.ensure_running()?;
         let actions = actions.into_iter().collect::<Vec<_>>();
         validate_action_batch(&actions)?;
+        if matches!(actions.as_slice(), [Action::FacilityJobAdd(_)]) {
+            return Err(SdkError::BadRequest(
+                "facility_job_add requires an action run".into(),
+            ));
+        }
         self.inner
             .service
             .submit_action_override(self.inner.id.into_uuid(), actions, options)
@@ -1492,6 +1503,9 @@ fn validate_action_batch(actions: &[Action]) -> Result<(), SdkError> {
         ));
     }
     for action in actions {
+        if actions.len() != 1 && matches!(action, Action::FacilityJobAdd(_)) {
+            return Err(SdkError::BadRequest("submit facility_job_add alone".into()));
+        }
         prayer_runtime::resolve_action(action.clone())
             .map_err(|error| SdkError::BadRequest(error.to_string()))?;
     }

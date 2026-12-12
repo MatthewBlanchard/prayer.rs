@@ -38,16 +38,19 @@ pub struct PersistedExecutionRun {
     pub action_run: Option<PersistedActionRun>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedActionRun {
     pub run_id: RunId,
     pub actions: Vec<prayer_actions::ActionEnvelope>,
     pub outcome: Option<ActionBatchOutcome>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ActionBatchOutcome {
+    Queued {
+        receipt: Box<spacemolt_lib_rs::schema::CraftJobResponse>,
+    },
     Succeeded,
     Failed {
         action_index: usize,

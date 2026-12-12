@@ -115,6 +115,7 @@ export declare const actions: {
     readonly factionFacilityDismantle: (request: {
         facility_id: string;
     }) => Action;
+    readonly facilityJobAdd: (request: import("./generated/types.js").FacilityJobAddRequest) => Action;
     readonly facilitySetAccess: (request: import("./generated/types.js").FacilityAccessRequest) => Action;
     readonly facilitySetOutputPrice: (request: import("./generated/types.js").FacilityOutputPriceRequest) => Action;
     readonly facilitySetName: (request: import("./generated/types.js").FacilityNameRequest) => Action;
@@ -941,6 +942,9 @@ export type Action = {
 } | {
     "request": SayRequest;
     "type": "say";
+} | {
+    "request": FacilityJobAddRequest;
+    "type": "facility_job_add";
 };
 export interface ActionOverrideRequest {
     "actions": Array<Action>;
@@ -958,6 +962,9 @@ export type ActionRunOutcome = {
 } | {
     "reason": string;
     "status": "halted";
+} | {
+    "receipt": CraftJobResponse;
+    "status": "queued";
 };
 export interface ActionRunReceipt {
     "botId": string;
@@ -1476,6 +1483,12 @@ export interface FacilityHelpResponse {
     "help": string;
 }
 export type FacilityHelpResponseAction = "help";
+export interface FacilityJobAddRequest {
+    "deliver_to"?: string | null;
+    "facility_id": string;
+    "recipe_id": string;
+    "source"?: string | null;
+}
 export interface FacilityJobListResponse {
     "action": FacilityJobListResponseAction;
     "facility_id": string;

@@ -34,6 +34,8 @@ test("connect negotiates v1 and constructors emit exact wire actions", async () 
   ]);
   assert.deepEqual(go({ system: "alpha" }), { type: "go", request: { destination: { kind: "system", value: "alpha" } } });
   assert.deepEqual(go({ kind: "coordinate", x: 3, y: -2 }), { type: "go", request: { destination: { kind: "coordinate", x: 3, y: -2 } } });
+  const job = { facility_id: "f", recipe_id: "r", deliver_to: "faction" };
+  assert.deepEqual(actions.facilityJobAdd(job), { type: "facility_job_add", request: job });
   assert.deepEqual(wait(3), { type: "wait", request: { ticks: 3 } });
   assert.deepEqual(mine(), { type: "mine", request: { resource: null } });
   assert.deepEqual(mine("iron"), { type: "mine", request: { resource: "iron" } });
@@ -155,7 +157,7 @@ test("complete action helper catalog emits canonical wire actions", () => {
     "undock", "dock", "wait", "mine", "go", "halt", "transfer", "setHome", "find", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
     "acceptMission", "abandonMission", "declineMission", "completeMission", "loadPassenger", "unloadPassenger", "buy", "sell", "cancelBuy", "cancelSell",
     "factionCreate", "factionInvite", "factionAcceptInvite", "factionKick", "factionSetRole", "foundStation", "facilityBuild", "factionFacilityBuild", "facilityUpgrade",
-    "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",
+    "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "facilityJobAdd", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",
     "repair", "repairModule", "recycle", "refuel", "selfDestruct", "switchShip", "renameShip", "installMod", "uninstallMod", "buyShip", "buyListedShip",
     "commissionShip", "sellShip", "scrapShip", "listShipForSale", "refitShip", "cancelCommission", "supplyCommission", "cancelShipListing", "placeShipBuyOrder",
     "cancelShipBuyOrder", "sellShipToOrder", "cancelOrder", "modifyOrder", "craft", "cancelCraftJob", "salvageWreck", "towWreck", "scrapWreck", "sellWreck",

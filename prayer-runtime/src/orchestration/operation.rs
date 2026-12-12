@@ -14,6 +14,7 @@ pub const TICK_PAUSE: Duration = Duration::from_secs(10);
 /// One executable intent produced by the planner.
 #[derive(Debug)]
 pub enum RuntimeOperation {
+    FacilityJobAdd(prayer_actions::FacilityJobAddRequest),
     SpaceMoltAction {
         /// Generated SpaceMolt action key in `tool/action` form.
         action: String,

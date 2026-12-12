@@ -601,7 +601,11 @@ class ActionVariant94(WireModel):
     request: SayRequest = Field(...)
     type: Literal['say'] = Field(...)
 
-class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91 | ActionVariant92 | ActionVariant93 | ActionVariant94']):
+class ActionVariant95(WireModel):
+    request: FacilityJobAddRequest = Field(...)
+    type: Literal['facility_job_add'] = Field(...)
+
+class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91 | ActionVariant92 | ActionVariant93 | ActionVariant94 | ActionVariant95']):
     model_config = ConfigDict(frozen=True)
 
 class ActionOverrideRequest(WireModel):
@@ -624,7 +628,11 @@ class ActionRunOutcomeVariant4(WireModel):
     reason: str = Field(...)
     status: Literal['halted'] = Field(...)
 
-class ActionRunOutcome(RootModel['ActionRunOutcomeVariant1 | ActionRunOutcomeVariant2 | ActionRunOutcomeVariant3 | ActionRunOutcomeVariant4']):
+class ActionRunOutcomeVariant5(WireModel):
+    receipt: CraftJobResponse = Field(...)
+    status: Literal['queued'] = Field(...)
+
+class ActionRunOutcome(RootModel['ActionRunOutcomeVariant1 | ActionRunOutcomeVariant2 | ActionRunOutcomeVariant3 | ActionRunOutcomeVariant4 | ActionRunOutcomeVariant5']):
     model_config = ConfigDict(frozen=True)
 
 class ActionRunReceipt(WireModel):
@@ -1192,6 +1200,12 @@ class FacilityHelpResponse(WireModel):
 
 class FacilityHelpResponseAction(RootModel["Literal['help']"]):
     model_config = ConfigDict(frozen=True)
+
+class FacilityJobAddRequest(WireModel):
+    deliver_to: str | None = Field(None)
+    facility_id: str = Field(...)
+    recipe_id: str = Field(...)
+    source: str | None = Field(None)
 
 class FacilityJobListResponse(WireModel):
     action: FacilityJobListResponseAction = Field(...)
@@ -3066,6 +3080,7 @@ FacilityFactionUpgradeResponse.model_rebuild()
 FacilityFactionUpgradeResponseAction.model_rebuild()
 FacilityHelpResponse.model_rebuild()
 FacilityHelpResponseAction.model_rebuild()
+FacilityJobAddRequest.model_rebuild()
 FacilityJobListResponse.model_rebuild()
 FacilityJobListResponseAction.model_rebuild()
 FacilityListForSaleResponse.model_rebuild()

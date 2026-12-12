@@ -3,6 +3,16 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Queue one forward production run. Quantity and direction are fixed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FacilityJobAddRequest {
+    pub facility_id: String,
+    pub recipe_id: String,
+    pub source: Option<String>,
+    pub deliver_to: Option<String>,
+}
+
 /// Current persisted action-envelope schema.
 pub const ACTION_SCHEMA_VERSION: u32 = 6;
 
@@ -510,6 +520,7 @@ pub enum Action {
         distress_type: Option<String>,
     },
     Say(SayRequest),
+    FacilityJobAdd(FacilityJobAddRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

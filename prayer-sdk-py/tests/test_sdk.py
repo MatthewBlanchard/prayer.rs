@@ -14,7 +14,7 @@ from prayer_sdk import (
     PrayerConnectionError,
     PrayerTimeoutError,
 )
-from prayer_sdk.actions import ACTION_TYPES, dock, go, mine, refuel, scan, undock, wait
+from prayer_sdk.actions import ACTION_TYPES, dock, facility_job_add, go, mine, refuel, scan, undock, wait
 
 META = {"apiVersion": "1.0", "serverVersion": "test", "actionSchemaVersion": 5,
         "capabilities": []}
@@ -34,6 +34,10 @@ async def test_connect_negotiates_and_actions_have_exact_wire_shape() -> None:
         {"type": "go", "request": {"destination": {"kind": "poi", "value": "sol"}}},
         {"type": "dock"},
     ]
+    assert _plain(facility_job_add(facility_id="f", recipe_id="r", source="faction")) == {
+        "type": "facility_job_add",
+        "request": {"facility_id": "f", "recipe_id": "r", "source": "faction", "deliver_to": None},
+    }
     assert _plain(wait(3)) == {"type": "wait", "request": {"ticks": 3}}
     assert _plain(mine()) == {"type": "mine", "request": {"resource": None}}
     assert _plain(scan()) == {"type": "scan", "request": {"target": None}}

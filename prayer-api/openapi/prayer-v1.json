@@ -2251,6 +2251,24 @@
               "type"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
+                "$ref": "#/components/schemas/FacilityJobAddRequest"
+              },
+              "type": {
+                "enum": [
+                  "facility_job_add"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2347,6 +2365,25 @@
             },
             "required": [
               "reason",
+              "status"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The facility accepted a job. Production may still be pending.",
+            "properties": {
+              "receipt": {
+                "$ref": "#/components/schemas/CraftJobResponse"
+              },
+              "status": {
+                "enum": [
+                  "queued"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "receipt",
               "status"
             ],
             "type": "object"
@@ -5170,6 +5207,35 @@
           "help"
         ],
         "type": "string"
+      },
+      "FacilityJobAddRequest": {
+        "additionalProperties": false,
+        "description": "Queue one forward production run. Quantity and direction are fixed.",
+        "properties": {
+          "deliver_to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "facility_id": {
+            "type": "string"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "facility_id",
+          "recipe_id"
+        ],
+        "type": "object"
       },
       "FacilityJobListResponse": {
         "additionalProperties": false,

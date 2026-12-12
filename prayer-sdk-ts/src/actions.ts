@@ -69,6 +69,7 @@ export const actions = {
   foundStation: requested("found_station"),
   facilityBuild: requested("facility_build"), factionFacilityBuild: requested("faction_facility_build"), facilityUpgrade: requested("facility_upgrade"),
   factionFacilityUpgrade: requested("faction_facility_upgrade"), facilityDismantle: requested("facility_dismantle"), factionFacilityDismantle: requested("faction_facility_dismantle"),
+  facilityJobAdd: requested("facility_job_add"),
   facilitySetAccess: requested("facility_set_access"), facilitySetOutputPrice: requested("facility_set_output_price"), facilitySetName: requested("facility_set_name"),
   useItem: requested("use_item"), repair: nullableRequested("repair"), repairModule: requested("repair_module"), recycle: requested("recycle"), refuel: nullableRequested("refuel"),
   selfDestruct: unit("self_destruct"), switchShip: requested("switch_ship"), renameShip: requested("rename_ship"), installMod: requested("install_mod"), uninstallMod: requested("uninstall_mod"),

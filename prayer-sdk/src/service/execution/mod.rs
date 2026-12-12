@@ -19,6 +19,65 @@ impl StepReadState {
     }
 }
 
+async fn enqueue_job(
+    account: &Account,
+    request: prayer_actions::FacilityJobAddRequest,
+) -> Result<spacemolt_lib_rs::schema::CraftJobResponse, OperationFailure> {
+    use spacemolt_lib_rs::commands::{
+        CraftJobResponse, CraftJobResponseAction, CraftJobResponseMode,
+        SpacemoltFacilityJobAddParams,
+    };
+    use spacemolt_lib_rs::errors::ClientError;
+
+    let result = account
+        .commands()
+        .spacemolt_facility()
+        .job_add(SpacemoltFacilityJobAddParams {
+            facility_id: request.facility_id.clone(),
+            recipe_id: request.recipe_id.clone(),
+            direction: Some("forward".into()),
+            quantity: Some(1),
+            source: request.source,
+            deliver_to: request.deliver_to,
+            items: None,
+            label: None,
+            package_id: None,
+            target: None,
+        })
+        .await
+        .map_err(|error| match error {
+            ClientError::Server(e) => {
+                OperationFailure::Policy(format!("{}: {}", e.code, e.message))
+            }
+            other => OperationFailure::Client(other),
+        })?;
+
+    // The generated method leaves details untyped. The pinned schema permits
+    // both craft and job_add for a forward job, including craft in its example.
+    let ambiguous = || {
+        OperationFailure::Policy(
+            "Unconfirmed facility enqueue: check the queue before resubmitting".into(),
+        )
+    };
+    let receipt: CraftJobResponse =
+        serde_json::from_value(result.details.ok_or_else(ambiguous)?).map_err(|_| ambiguous())?;
+    if result.command != "job_add"
+        || result.delta.get("error").is_some_and(|e| !e.is_null())
+        || !matches!(
+            receipt.action,
+            CraftJobResponseAction::Craft | CraftJobResponseAction::JobAdd
+        )
+        || receipt.mode != CraftJobResponseMode::Craft
+        || receipt.job_id.trim().is_empty()
+        || receipt.facility_id != request.facility_id
+        || receipt.recipe != request.recipe_id
+        || receipt.runs != 1
+    {
+        return Err(ambiguous());
+    }
+    Ok(receipt)
+}
+
 impl RuntimeService {
     pub async fn execute_step(&self, id: Uuid) -> Result<StepResponse, SdkError> {
         self.execute_step_inner(id, None).await
@@ -59,7 +118,7 @@ impl RuntimeService {
         // Phase 1c: apply prefetched state, then decide the next command.
         self.refresh_managed_players_knowledge().await;
 
-        let (command, current_state, active_command, mining_blacklist) = {
+        let (command, current_state, active_command, mining_blacklist, job_claim) = {
             let session = self.get_session(id).await?;
             let mut session = session.lock().await;
             drop(prefetched_state);
@@ -110,7 +169,16 @@ impl RuntimeService {
 
             let active_command = session.engine.active_command_state();
             let mining_blacklist = std::collections::HashSet::new();
-            (command, current_state, active_command, mining_blacklist)
+            let job_claim = (command.action == "facility_job_add")
+                .then(|| session.engine.normal_lane_claim())
+                .flatten();
+            (
+                command,
+                current_state,
+                active_command,
+                mining_blacklist,
+                job_claim,
+            )
         }; // lock released — snapshot reads can proceed during command I/O
 
         // Phase 2: plan and execute the command tick without holding the
@@ -136,6 +204,7 @@ impl RuntimeService {
         let mut paused_step = false;
         let mut resume_after_ms: Option<u64> = None;
         let mut mission_refresh_forced = false;
+        let mut queued_job = None;
         let mut craft_enqueue_message: Option<String> = None;
         let tick_result: Result<EngineExecutionResult, OperationFailure> = 'tick: {
             let mut last: Option<ApiOutcome> = None;
@@ -145,6 +214,39 @@ impl RuntimeService {
                     &command.action,
                 );
                 match planner.next_with_context(&read_context, last.take()) {
+                    Ok(RuntimeOperation::FacilityJobAdd(request)) => {
+                        let account = match self.spacemolt_account(id).await {
+                            Ok(account) => account,
+                            Err(error) => {
+                                break 'tick Err(OperationFailure::Policy(error.to_string()))
+                            }
+                        };
+                        let receipt =
+                            match await_with_halt(&mut halt_rx, enqueue_job(&account, request))
+                                .await
+                            {
+                                Ok(Ok(receipt)) => receipt,
+                                Ok(Err(error)) => break 'tick Err(error),
+                                Err(()) => return Ok(halted_step_response()),
+                            };
+                        self.invalidate_facility_snapshot_for_poi(
+                            current_state.bot.location.poi_id.as_deref(),
+                        );
+                        self.invalidate_owned_facility_snapshots(
+                            current_state.bot.player.id.as_deref(),
+                            current_state.bot.player.faction_id.as_deref(),
+                        );
+                        let message = format!(
+                            "Queued facility job {}: {}",
+                            receipt.job_id, receipt.message
+                        );
+                        queued_job = Some(Box::new(receipt));
+                        break 'tick Ok(EngineExecutionResult {
+                            completed: true,
+                            halt_script: false,
+                            result_message: Some(message),
+                        });
+                    }
                     Ok(RuntimeOperation::SpaceMoltAction { action, payload }) => {
                         let Some(definition) = spacemolt_lib_rs::actions::find_action(&action)
                         else {
@@ -393,7 +495,14 @@ impl RuntimeService {
         let outcome = match tick_result {
             Ok(result) => {
                 let message = result.result_message.clone();
-                if paused_step {
+                // Commit the native receipt before any further fallible reads.
+                if queued_job.is_some() {
+                    CommandOutcome::Success {
+                        result,
+                        state_after: Box::new(current_state.clone()),
+                        message,
+                    }
+                } else if paused_step {
                     CommandOutcome::Paused {
                         result,
                         state_after: Box::new(current_state.clone()),
@@ -434,6 +543,11 @@ impl RuntimeService {
         // Phase 3: re-acquire lock, apply results.
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
+        // A cancellation can release the lane during I/O. Never attribute a
+        // late receipt or rejection to a replacement run.
+        if job_claim.is_some() && session.engine.normal_lane_claim() != job_claim {
+            return Ok(halted_step_response());
+        }
         if mission_refresh_forced {}
         let command_text = if command.args.is_empty() {
             command.action.clone()
@@ -448,7 +562,7 @@ impl RuntimeService {
                 result,
                 state_after,
                 message,
-            } => (result, state_after, true, message, None),
+            } => (result, state_after, queued_job.is_none(), message, None),
             CommandOutcome::Paused {
                 result,
                 state_after,
@@ -514,9 +628,12 @@ impl RuntimeService {
         session
             .engine
             .set_active_command_state(planner.continuation());
-        session
-            .engine
-            .execute_result(&command, result.clone(), state_after.context());
+        session.engine.execute_result_with_receipt(
+            &command,
+            result.clone(),
+            state_after.context(),
+            queued_job,
+        );
         session.push_status(format!(
             "{command_text} - {}",
             message.clone().unwrap_or_else(|| "done".to_string())
@@ -701,7 +818,10 @@ impl RuntimeService {
                 snapshot.is_finished
                     || matches!(
                         session.engine.action_run_outcome(),
-                        Some(prayer_runtime::execution::ActionBatchOutcome::Succeeded)
+                        Some(
+                            prayer_runtime::execution::ActionBatchOutcome::Succeeded
+                                | prayer_runtime::execution::ActionBatchOutcome::Queued { .. }
+                        )
                     )
             };
             (snapshot, completed)

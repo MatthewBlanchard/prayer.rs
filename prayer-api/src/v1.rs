@@ -1118,6 +1118,16 @@ async fn start_action_run(
         )));
     }
     let key = idempotency_key(&headers, request.idempotency_key.as_deref())?;
+    if key.is_none()
+        && request
+            .actions
+            .iter()
+            .any(|a| matches!(a.0, Action::FacilityJobAdd(_)))
+    {
+        return Err(V1Error::Validation(
+            "facility_job_add requires an idempotency key".into(),
+        ));
+    }
     let fingerprint = serde_json::to_string(&request.actions)
         .map_err(|error| V1Error::Internal(error.to_string()))?;
     let idempotency_key = key.map(|key| (bot_id.clone(), key, "action"));
@@ -1260,7 +1270,8 @@ async fn action_run_response(
     Ok(match run.status().await? {
         RunStatus::Running => V1ActionRunResponse::Running { run: identity(1) },
         RunStatus::Terminal(outcome) => match outcome {
-            prayer_sdk::ActionRunOutcome::Succeeded => V1ActionRunResponse::Succeeded {
+            prayer_sdk::ActionRunOutcome::Queued { .. }
+            | prayer_sdk::ActionRunOutcome::Succeeded => V1ActionRunResponse::Succeeded {
                 run: identity(2),
                 outcome,
             },
@@ -1714,6 +1725,66 @@ mod tests {
             Action::try_from(transfer),
             Ok(Action::Transfer(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn facility_job_add_reuses_the_action_key_and_rejects_changed_intent() {
+        let store =
+            IdempotencyStore::new(std::env::temp_dir().join(format!("{}.json", Uuid::new_v4())));
+        let app = router_with_store(test_sdk().await, store, AuthState { token: None });
+        let submit = |request: Value, key: Option<&str>| {
+            let mut post = Request::builder()
+                .method("POST")
+                .uri("/api/v1/bots/bot-1/action-runs")
+                .header("content-type", "application/json");
+            if let Some(key) = key {
+                post = post.header("idempotency-key", key);
+            }
+            app.clone().oneshot(
+                post.body(Body::from(
+                    json!({
+                        "actions":[{"type":"facility_job_add","request":request}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+            )
+        };
+        let request = json!({"facility_id":"f","recipe_id":"r"});
+        let key = Some("job-attempt");
+        assert_eq!(
+            submit(request.clone(), None).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        for invalid in [
+            json!({"facility_id":"f"}),
+            json!({"recipe_id":"r"}),
+            json!({"facility_id":"f","recipe_id":"r","quantity":2}),
+            json!({"facility_id":"f","recipe_id":"r","direction":"reverse"}),
+        ] {
+            assert_eq!(
+                submit(invalid, key).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+        for recipe in [" ", "pack_package", "unpack_package"] {
+            let invalid = json!({"facility_id":"f","recipe_id":recipe});
+            assert_eq!(
+                submit(invalid, key).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let first = submit(request.clone(), key).await.unwrap();
+        assert_eq!(first.status(), StatusCode::ACCEPTED);
+        let retry = submit(request, key).await.unwrap();
+        assert_eq!(retry.status(), StatusCode::OK);
+        let first = json(first).await;
+        assert!(first["runId"].is_string());
+        assert_eq!(first["runId"], json(retry).await["runId"]);
+        let changed = submit(json!({"facility_id":"g","recipe_id":"r"}), key)
+            .await
+            .unwrap();
+        assert_eq!(changed.status(), StatusCode::CONFLICT);
     }
 
     #[test]

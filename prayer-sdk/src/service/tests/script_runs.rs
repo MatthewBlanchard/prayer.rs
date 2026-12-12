@@ -15,6 +15,13 @@ fn isolated_sdk() -> PrayerSdk {
 }
 
 async fn script_bot() -> (PrayerSdk, BotHandle, Uuid, TestSocket) {
+    bot_with_job_response("action_result", serde_json::json!({})).await
+}
+
+async fn bot_with_job_response(
+    kind: &'static str,
+    payload: serde_json::Value,
+) -> (PrayerSdk, BotHandle, Uuid, TestSocket) {
     let sdk = isolated_sdk();
     let id = sdk.service().create_session();
     let (account, socket) = seeded_test_account_with_socket(
@@ -39,6 +46,14 @@ async fn script_bot() -> (PrayerSdk, BotHandle, Uuid, TestSocket) {
         loop {
             for request in server.sent().into_iter().skip(cursor) {
                 cursor += 1;
+                if request.action == "job_add" {
+                    server.server_send(RawFrame {
+                        kind: kind.into(),
+                        request_id: request.request_id,
+                        payload: Some(payload.clone()),
+                    });
+                    continue;
+                }
                 let response = match request.action.as_str() {
                     "list_ships" => serde_json::json!({
                         "active_ship_class":"test","active_ship_id":"ship","count":1,
@@ -57,6 +72,94 @@ async fn script_bot() -> (PrayerSdk, BotHandle, Uuid, TestSocket) {
         }
     });
     (sdk, bot, id, socket)
+}
+
+#[tokio::test]
+async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
+    use serde_json::json;
+    let receipt = json!({
+        "action":"craft","kind":"job","mode":"craft","job_id":"j","recipe":"r",
+        "facility_id":"f","runs":1,"effective_time_per_run":2.0,"est_completion_tick":12,
+        "venue":"test","venue_type":"station","escrowed":{"fee":3},"message":"accepted",
+        "produces":[{"item_id":"plate","name":"Plate","quantity":8},
+                    {"item_id":"slag","name":"Slag","quantity":2}]
+    });
+    let success = json!({"command":"job_add","tick":10,"result":{"details":receipt}});
+    let invalid = |field: &str, value: serde_json::Value| {
+        let mut frame = success.clone();
+        frame["result"]["details"][field] = value;
+        ("action_result", frame, Some("Unconfirmed"))
+    };
+    for (kind, payload, expected_error) in [
+        invalid("facility_id", json!("other")),
+        invalid("recipe", json!("other")),
+        invalid("runs", json!(2)),
+        invalid("mode", json!("recycle")),
+        invalid("kind", json!("queue")),
+        invalid("action", json!("recycle")),
+        invalid("job_id", json!(" ")),
+        ("action_result", success.clone(), None),
+        (
+            "action_result",
+            json!({"command":"job_add","tick":10,"result":{}}),
+            Some("Unconfirmed"),
+        ),
+        (
+            "action_error",
+            json!({"command":"job_add","tick":10,"code":"no_service","message":"Unavailable"}),
+            Some("no_service: Unavailable"),
+        ),
+    ] {
+        let (_sdk, bot, _, socket) = bot_with_job_response(kind, payload).await;
+        let action = Action::FacilityJobAdd(crate::FacilityJobAddRequest {
+            facility_id: "f".into(),
+            recipe_id: "r".into(),
+            source: Some("faction:inputs".into()),
+            deliver_to: Some("storage".into()),
+        });
+        assert!(bot
+            .start_actions([action.clone(), Action::Dock])
+            .await
+            .is_err());
+        assert!(bot.queue().await.unwrap().owner.is_none());
+        let run = bot.start_actions([action]).await.unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(3), run.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            bot.action_run(run.id().clone())
+                .await
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            outcome
+        );
+        match (outcome, expected_error) {
+            (ActionRunOutcome::Queued { receipt: actual }, None) => {
+                assert_eq!(json!(actual), receipt)
+            }
+            (ActionRunOutcome::Failed { message, .. }, Some(error)) => {
+                assert!(message.contains(error), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(bot.queue().await.unwrap().owner.is_none());
+        let calls: Vec<_> = socket
+            .sent()
+            .into_iter()
+            .filter(|r| r.action == "job_add" || r.action == "craft")
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tool, "spacemolt_facility");
+        assert_eq!(calls[0].action, "job_add");
+        assert_eq!(
+            calls[0].payload,
+            Some(json!({"facility_id":"f","recipe_id":"r","quantity":1,
+            "direction":"forward","source":"faction:inputs","deliver_to":"storage"}))
+        );
+    }
 }
 
 async fn check_script(source: &str, after_action: bool) {

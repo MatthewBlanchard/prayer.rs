@@ -16,6 +16,13 @@ def action(type: str, request: Mapping[str, Any] | None = None, *, include_reque
     return MappingProxyType(value)
 
 
+def facility_job_add(*, facility_id: str, recipe_id: str, source: str | None = None,
+                     deliver_to: str | None = None) -> Action:
+    """Queue one forward run at the given facility."""
+    return action("facility_job_add", {"facility_id": facility_id, "recipe_id": recipe_id,
+                                       "source": source, "deliver_to": deliver_to})
+
+
 def undock() -> Action: return action("undock")
 def dock() -> Action: return action("dock")
 def wait(ticks: int) -> Action: return action("wait", {"ticks": ticks})
@@ -53,7 +60,7 @@ ACTION_TYPES = (
     "accept_mission abandon_mission decline_mission complete_mission load_passenger unload_passenger buy sell "
     "cancel_buy cancel_sell faction_create faction_invite faction_accept_invite faction_kick faction_set_role found_station "
     "facility_build faction_facility_build facility_upgrade faction_facility_upgrade facility_dismantle "
-    "faction_facility_dismantle facility_set_access facility_set_output_price facility_set_name use_item repair "
+    "faction_facility_dismantle facility_set_access facility_set_output_price facility_set_name facility_job_add use_item repair "
     "repair_module recycle refuel self_destruct switch_ship rename_ship install_mod uninstall_mod buy_ship "
     "buy_listed_ship commission_ship sell_ship scrap_ship list_ship_for_sale refit_ship cancel_commission "
     "supply_commission cancel_ship_listing place_ship_buy_order cancel_ship_buy_order sell_ship_to_order "
@@ -65,7 +72,7 @@ ACTION_TYPES = (
 ).split()
 
 for _type in ACTION_TYPES:
-    if _type not in {"undock", "dock", "wait", "mine", "go"}:
+    if _type not in {"undock", "dock", "wait", "mine", "go", "facility_job_add"}:
         globals()[_type] = _named_helper(_type)
 
 actions = MappingProxyType({name: globals()[name] for name in ACTION_TYPES})

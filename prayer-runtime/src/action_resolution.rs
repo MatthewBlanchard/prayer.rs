@@ -110,6 +110,25 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
                 integer(request.price)?,
             ],
         ),
+        Action::FacilityJobAdd(request) => {
+            if request.facility_id.trim().is_empty()
+                || request.recipe_id.trim().is_empty()
+                || matches!(request.recipe_id.trim(), "pack_package" | "unpack_package")
+                || [&request.source, &request.deliver_to]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.trim().is_empty())
+            {
+                return Err(ActionBridgeError::Invalid(
+                    "facility_job_add requires a facility ID, ordinary recipe ID and nonblank routes".into(),
+                ));
+            }
+            one(
+                "facility_job_add",
+                serde_json::to_string(&request)
+                    .map_err(|e| ActionBridgeError::Invalid(e.to_string()))?,
+            )
+        }
         Action::FacilitySetName(request) => (
             "facility_set_name".into(),
             any_args(vec![request.facility_id, request.custom_name]),

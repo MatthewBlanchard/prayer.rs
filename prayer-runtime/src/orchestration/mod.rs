@@ -228,6 +228,12 @@ impl CommandPlanner {
         }
 
         match action.as_str() {
+            "facility_job_add" => {
+                let request = required_text_arg(&self.command, 0, "facility_job_add")?;
+                serde_json::from_str(request)
+                    .map(RuntimeOperation::FacilityJobAdd)
+                    .map_err(|e| OperationFailure::InvalidIntent(e.to_string()))
+            }
             "wait" => Ok(self.start_wait()),
             "go" => self.start_go(state),
             "refuel" if self.command.args.is_empty() => self.start_refuel(state),

@@ -252,6 +252,28 @@ fn typed_action_uses_the_existing_planner_path() {
 }
 
 #[test]
+fn craft_with_facility_id_still_uses_craft() {
+    let mut planner = CommandPlanner::from_action(
+        Action::Craft(prayer_actions::CraftRequest {
+            recipe_id: "r".into(),
+            quantity: 7,
+            facility_id: Some("f".into()),
+            source: None,
+            destination: None,
+            preset: None,
+        }),
+        None,
+        HashSet::new(),
+    )
+    .unwrap();
+    let (action, payload) = expect_api_call(planner.next(&docked_state("s", "p"), None).unwrap());
+    assert_eq!(action, "spacemolt/craft");
+    let payload = payload.unwrap();
+    assert_eq!(payload["facility_id"], "f");
+    assert_eq!(payload["quantity"], 7);
+}
+
+#[test]
 fn targetless_scan_uses_area_scan_mutation() {
     let mut p = planner("scan", vec![]);
     let (action, payload) = expect_api_call(p.next(&PlanningState::default(), None).unwrap());

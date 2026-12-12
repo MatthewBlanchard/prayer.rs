@@ -580,6 +580,16 @@ impl RuntimeEngine {
         result: EngineExecutionResult,
         state: ExecutionReadContext<'_>,
     ) {
+        self.execute_result_with_receipt(command, result, state, None);
+    }
+
+    pub fn execute_result_with_receipt(
+        &mut self,
+        command: &ResolvedAction,
+        result: EngineExecutionResult,
+        state: ExecutionReadContext<'_>,
+        receipt: Option<Box<spacemolt_lib_rs::schema::CraftJobResponse>>,
+    ) {
         let lane = if self.scheduler.snapshot().interrupt.is_some() {
             Lane::Interrupt
         } else {
@@ -617,7 +627,10 @@ impl RuntimeEngine {
                     let drained = self.scheduler.snapshot().pending.is_empty();
                     if drained {
                         if let Some(run) = self.action_run.as_mut() {
-                            run.outcome = Some(ActionBatchOutcome::Succeeded);
+                            run.outcome = Some(match receipt {
+                                Some(receipt) => ActionBatchOutcome::Queued { receipt },
+                                None => ActionBatchOutcome::Succeeded,
+                            });
                         }
                         if let Some(claim) = self.queue_claim.take() {
                             let _ = self.scheduler.release(&claim);
