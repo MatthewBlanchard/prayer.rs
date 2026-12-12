@@ -223,7 +223,12 @@ test("default browser fetch is invoked with the global receiver", async () => {
 
 test("request timeout aborts an unresponsive fetch", async () => {
   const fetch = async (_input, init) => new Promise((_resolve, reject) => {
-    init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    // Model an outstanding request that keeps Node alive until it is aborted.
+    const deadline = setTimeout(() => reject(new Error("request was never aborted")), 1000);
+    init.signal.addEventListener("abort", () => {
+      clearTimeout(deadline);
+      reject(init.signal.reason);
+    }, { once: true });
   });
   await assert.rejects(() => Prayer.connect({ baseUrl: "http://test/", fetch, timeoutMs: 5 }), PrayerTimeoutError);
 });

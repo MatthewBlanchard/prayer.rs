@@ -13,6 +13,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
 #[derive(Parser)]
 #[command(about = "Cross-platform Prayer workspace orchestration")]
 struct Cli {
@@ -96,7 +99,7 @@ fn main() -> Result<()> {
 }
 
 fn prerequisites() -> Result<()> {
-    for tool in ["cargo", "node", "npm", "python3"] {
+    for tool in ["cargo", "node", NPM, PYTHON] {
         let status = Command::new(tool)
             .arg("--version")
             .status()
@@ -111,11 +114,11 @@ fn prerequisites() -> Result<()> {
 fn bootstrap(root: &Path) -> Result<()> {
     validate_version("cargo", &["--version"], 1, 78, None)?;
     validate_version("node", &["--version"], 22, 0, None)?;
-    validate_version("npm", &["--version"], 10, 0, Some(12))?;
+    validate_version(NPM, &["--version"], 10, 0, Some(12))?;
     let sdk = root.join("prayer-sdk-ts");
-    run_in(sdk.clone(), "npm", &["ci"])?;
-    run_in(sdk, "npm", &["run", "build"])?;
-    run_in(root.join("reference-client-ts"), "npm", &["ci"])?;
+    run_in(sdk.clone(), NPM, &["ci"])?;
+    run_in(sdk, NPM, &["run", "build"])?;
+    run_in(root.join("reference-client-ts"), NPM, &["ci"])?;
     match env::var("SPACEMOLT_CLERK_API_KEY") {
         Ok(value) if !value.trim().is_empty() => {
             println!("SpaceMolt credentials detected; live services may be started.")
@@ -204,12 +207,8 @@ fn generate(root: &Path) -> Result<()> {
                 .unwrap(),
         ],
     )?;
-    run_in(root.join("prayer-sdk-ts"), "npm", &["run", "generate"])?;
-    run_in(
-        root.join("prayer-sdk-py"),
-        "python3",
-        &["scripts/generate.py"],
-    )
+    run_in(root.join("prayer-sdk-ts"), NPM, &["run", "generate"])?;
+    run_in(root.join("prayer-sdk-py"), PYTHON, &["scripts/generate.py"])
 }
 
 fn generated(root: &Path) -> Vec<(PathBuf, &'static str)> {
@@ -305,7 +304,7 @@ fn generate_to(root: &Path, destination: &Path) -> Result<()> {
     )?;
     run_in(
         root.join("prayer-sdk-py"),
-        "python3",
+        PYTHON,
         &[
             "scripts/generate.py",
             openapi.to_str().unwrap(),
@@ -346,21 +345,17 @@ fn compile_and_test(root: &Path) -> Result<()> {
             "fixtures/rust-sdk-consumer/Cargo.toml",
         ],
     )?;
-    run_in(root.join("prayer-sdk-ts"), "npm", &["run", "check"])?;
-    run_in(root.join("prayer-sdk-ts"), "npm", &["test"])?;
-    run_in(root.join("prayer-sdk-ts"), "npm", &["run", "test:package"])?;
+    run_in(root.join("prayer-sdk-ts"), NPM, &["run", "check"])?;
+    run_in(root.join("prayer-sdk-ts"), NPM, &["test"])?;
+    run_in(root.join("prayer-sdk-ts"), NPM, &["run", "test:package"])?;
     run_in(
         root.join("prayer-sdk-py"),
-        "python3",
+        PYTHON,
         &["scripts/check_generated.py"],
     )?;
-    run_in(
-        root.join("prayer-sdk-py"),
-        "python3",
-        &["-m", "pytest", "-q"],
-    )?;
-    run_in(root.join("reference-client-ts"), "npm", &["run", "build"])?;
-    run_in(root.join("reference-client-ts"), "npm", &["test"])
+    run_in(root.join("prayer-sdk-py"), PYTHON, &["-m", "pytest", "-q"])?;
+    run_in(root.join("reference-client-ts"), NPM, &["run", "build"])?;
+    run_in(root.join("reference-client-ts"), NPM, &["test"])
 }
 
 fn run(program: &str, args: &[&str]) -> Result<()> {
@@ -396,11 +391,11 @@ fn run_services(root: &Path, client: Option<Client>) -> Result<()> {
         wait_for_port("127.0.0.1:7777", "Prayer API")?;
         match client {
             Some(Client::Web) => {
-                let mut client_command = Command::new("npm");
+                let mut client_command = Command::new(NPM);
                 client_command
                     .current_dir("reference-client-ts")
                     .args(["run", "dev"]);
-                wait_logged(&mut client_command, "npm", &run_logs.join("client.log"))
+                wait_logged(&mut client_command, NPM, &run_logs.join("client.log"))
             }
             None => api
                 .wait()

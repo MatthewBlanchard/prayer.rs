@@ -1762,8 +1762,7 @@ mod architecture_tests {
     fn isolated_options(name: &str) -> PrayerSdkOptions {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root =
-            std::path::PathBuf::from("/tmp").join(format!("prayer-sdk-{name}-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("prayer-sdk-{name}-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
         options.runtime.local_auth_bypass = true;
@@ -1986,7 +1985,9 @@ mod architecture_tests {
         let manifest =
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
                 .expect("SDK manifest");
-        let source = crate_text(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+        // Locating temporary files does not read application configuration.
+        let source = crate_text(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+            .replace("std::env::temp_dir()", "");
 
         assert!(!manifest.contains("axum"));
         assert!(!manifest.lines().any(|line| {
@@ -2032,8 +2033,7 @@ mod architecture_tests {
     async fn non_http_consumer_can_create_and_read_a_session() {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-sdk-embedding-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("prayer-sdk-embedding-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
 
@@ -2055,8 +2055,7 @@ mod architecture_tests {
     async fn cached_state_exposes_shared_facility_instances_without_refreshing() {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-sdk-cached-state-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("prayer-sdk-cached-state-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
         let sdk = PrayerSdk::new(options);
@@ -2085,8 +2084,7 @@ mod architecture_tests {
     async fn script_and_typed_actions_share_one_exclusive_lane() {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-sdk-action-lane-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("prayer-sdk-action-lane-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
         let sdk = PrayerSdk::new(options);
@@ -2125,8 +2123,8 @@ mod architecture_tests {
     async fn client_overrides_share_one_exclusive_lane() {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-sdk-override-lane-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("prayer-sdk-override-lane-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
         let sdk = PrayerSdk::new(options);
@@ -2160,8 +2158,8 @@ mod architecture_tests {
     async fn aggregate_state_is_cache_only_and_reuses_canonical_arcs() {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-sdk-aggregate-state-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("prayer-sdk-aggregate-state-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
         let sdk = PrayerSdk::new(options);
@@ -2213,8 +2211,7 @@ mod architecture_tests {
     async fn fleet_snapshot_keeps_two_bots_distinct_and_reports_versions() {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-sdk-two-bots-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("prayer-sdk-two-bots-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
         let sdk = PrayerSdk::new(options);
@@ -2288,8 +2285,8 @@ mod architecture_tests {
     async fn consumer_owned_snapshot_does_not_hold_runtime_locks() {
         let client = Arc::new(SpacemoltClient::default());
         let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-sdk-lock-free-snapshot-{}", Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("prayer-sdk-lock-free-snapshot-{}", Uuid::new_v4()));
         options.runtime.knowledge_state_path = root.join("knowledge.json");
         options.runtime.session_state_path = root.join("sessions.json");
         let sdk = PrayerSdk::new(options);

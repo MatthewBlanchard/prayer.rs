@@ -19,8 +19,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install "./prayer-sdk-py[test]"
       - run: cargo xtask bootstrap
-      - run: cargo xtask build
+      - run: cargo xtask build --offline
       - name: Verify generated files and worktree stay clean
         shell: pwsh
         run: |

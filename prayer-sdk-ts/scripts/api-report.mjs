@@ -8,11 +8,12 @@ const declarations = [
   "transport.d.ts", "index.d.ts", "api.d.ts",
   "types.d.ts", "generated/api.d.ts", "generated/types.d.ts",
 ];
+const readReportText = (path) => readFileSync(path, "utf8").replaceAll("\r\n", "\n");
 const report = declarations.map((file) =>
-  `// ${file}\n${readFileSync(resolve(root, "dist/src", file), "utf8").trim()}\n`,
+  `// ${file}\n${readReportText(resolve(root, "dist/src", file)).trim()}\n`,
 ).join("\n");
 const destination = resolve(root, "api-report.d.ts");
 if (process.argv.includes("--write")) writeFileSync(destination, report);
-else if (readFileSync(destination, "utf8") !== report) {
+else if (readReportText(destination) !== report) {
   throw new Error("TypeScript public API changed; review it and run `npm run api:report`");
 }

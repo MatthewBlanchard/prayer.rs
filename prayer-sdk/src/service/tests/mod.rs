@@ -984,7 +984,7 @@ fn knowledge_persistence_pending_slot_keeps_only_newest_version() {
 
 #[test]
 fn knowledge_persistence_worker_never_replaces_newer_file_with_older_snapshot() {
-    let dir = std::path::PathBuf::from("/tmp").join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "prayerrs-knowledge-persistence-test-{}",
         Uuid::new_v4()
     ));
