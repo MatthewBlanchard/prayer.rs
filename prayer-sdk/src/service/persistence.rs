@@ -873,6 +873,44 @@ impl SessionStore {
         })
     }
 
+    pub(super) async fn checkpoint_facility_dispatch(
+        &self,
+        id: Uuid,
+        claim: &prayer_scheduler::QueueClaim,
+    ) -> Result<bool, SdkError> {
+        let _writer = self.writer.lock().await;
+        let mut records = self.records(Some(id)).await;
+        let handle = self
+            .sessions
+            .read()
+            .get(&id)
+            .cloned()
+            .ok_or(SdkError::SessionNotFound)?;
+        let mut session = handle.lock().await;
+        if !session.engine.begin_facility_dispatch(claim) {
+            return Ok(false);
+        }
+        records.push(Self::record(id, &session)?);
+        let path = &self.session_state_path;
+        // Flush only this write-ahead checkpoint, under the session writer.
+        let persist = || -> io::Result<()> {
+            save_runtime_sessions(path, records)?;
+            fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
+            #[cfg(unix)]
+            fs::File::open(
+                path.parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new(".")),
+            )?
+            .sync_all()?;
+            Ok(())
+        };
+        persist().map_err(|error| {
+            SdkError::InvalidRuntimeState(format!("facility dispatch checkpoint failed: {error}"))
+        })?;
+        Ok(true)
+    }
+
     pub(super) async fn checkpoint_script_exit(
         &self,
         id: Uuid,

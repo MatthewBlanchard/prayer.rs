@@ -133,6 +133,18 @@ pub fn render_action(action: &Action) -> String {
                 request.price.to_string(),
             ],
         ),
+        Action::FacilityJobAdd(request) => {
+            let mut args = vec![request.facility_id.clone(), request.recipe_id.clone()];
+            for (name, value) in [
+                ("source", &request.source),
+                ("deliver_to", &request.deliver_to),
+            ] {
+                if let Some(value) = value {
+                    args.extend([name.into(), value.clone()]);
+                }
+            }
+            statement("facility_job_add", args)
+        }
         Action::FacilitySetName(request) => statement(
             "facility_set_name",
             vec![request.facility_id.clone(), request.custom_name.clone()],

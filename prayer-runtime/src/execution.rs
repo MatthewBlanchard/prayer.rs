@@ -38,16 +38,29 @@ pub struct PersistedExecutionRun {
     pub action_run: Option<PersistedActionRun>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedActionRun {
     pub run_id: RunId,
     pub actions: Vec<prayer_actions::ActionEnvelope>,
+    /// Write-ahead fence for a non-replayable facility enqueue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facility_dispatch: Option<FacilityDispatch>,
     pub outcome: Option<ActionBatchOutcome>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FacilityDispatch {
+    Pending,
+    Started,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ActionBatchOutcome {
+    Queued {
+        receipt: Box<spacemolt_lib_rs::schema::CraftJobResponse>,
+    },
     Succeeded,
     Failed {
         action_index: usize,
@@ -210,6 +223,7 @@ mod tests {
             action_run: Some(PersistedActionRun {
                 run_id: "request-7".into(),
                 actions: Vec::new(),
+                facility_dispatch: None,
                 outcome: None,
             }),
         };

@@ -376,6 +376,14 @@ impl std::fmt::Debug for Account {
 }
 
 impl Account {
+    /// Share the connection and mutation lane, but do not retry rate limits
+    /// on commands issued through this handle.
+    pub fn without_rate_limit_retries(&self) -> Self {
+        let mut account = self.clone();
+        account.opts.max_rate_limit_retries = 0;
+        account
+    }
+
     /// Create a disconnected account handle.
     pub fn new(opts: AccountOptions) -> Self {
         Self {

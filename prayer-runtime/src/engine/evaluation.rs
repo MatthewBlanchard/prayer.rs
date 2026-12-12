@@ -580,6 +580,16 @@ impl RuntimeEngine {
         result: EngineExecutionResult,
         state: ExecutionReadContext<'_>,
     ) {
+        self.execute_result_with_receipt(command, result, state, None);
+    }
+
+    pub fn execute_result_with_receipt(
+        &mut self,
+        command: &ResolvedAction,
+        result: EngineExecutionResult,
+        state: ExecutionReadContext<'_>,
+        receipt: Option<Box<spacemolt_lib_rs::schema::CraftJobResponse>>,
+    ) {
         let lane = if self.scheduler.snapshot().interrupt.is_some() {
             Lane::Interrupt
         } else {
@@ -617,7 +627,10 @@ impl RuntimeEngine {
                     let drained = self.scheduler.snapshot().pending.is_empty();
                     if drained {
                         if let Some(run) = self.action_run.as_mut() {
-                            run.outcome = Some(ActionBatchOutcome::Succeeded);
+                            run.outcome = Some(match receipt {
+                                Some(receipt) => ActionBatchOutcome::Queued { receipt },
+                                None => ActionBatchOutcome::Succeeded,
+                            });
                         }
                         if let Some(claim) = self.queue_claim.take() {
                             let _ = self.scheduler.release(&claim);
@@ -684,8 +697,28 @@ impl RuntimeEngine {
         let claim = self.scheduler.claim(QueueOwner::Manual { run_id: run_id.clone() })
             .map_err(|error| EngineError::InvalidState(error.to_string()))?;
         self.queue_claim = Some(claim.clone());
-        self.action_run = Some(PersistedActionRun { run_id, actions: Vec::new(), outcome: None });
+        self.action_run = Some(PersistedActionRun {
+            run_id,
+            actions: Vec::new(),
+            facility_dispatch: None,
+            outcome: None,
+        });
         Ok(claim)
+    }
+
+    /// Reserve this exact manual run before checkpointing its single send.
+    pub fn begin_facility_dispatch(&mut self, claim: &QueueClaim) -> bool {
+        let Some(run) = self.action_run.as_mut() else {
+            return false;
+        };
+        if self.queue_claim.as_ref() != Some(claim)
+            || run.outcome.is_some()
+            || run.facility_dispatch != Some(FacilityDispatch::Pending)
+        {
+            return false;
+        }
+        run.facility_dispatch = Some(FacilityDispatch::Started);
+        true
     }
 
     pub fn submit_action_batch(&mut self, claim: &QueueClaim, actions: Vec<ActionEnvelope>) -> Result<(), EngineError> {
@@ -697,6 +730,9 @@ impl RuntimeEngine {
             return Err(EngineError::InvalidState("action batch was already submitted".into()));
         }
         self.scheduler.append(claim, actions.clone()).map_err(|error| EngineError::InvalidState(error.to_string()))?;
+        if actions.len() == 1 && matches!(actions[0].action, prayer_actions::Action::FacilityJobAdd(_)) {
+            run.facility_dispatch = Some(FacilityDispatch::Pending);
+        }
         run.actions = actions;
         Ok(())
     }

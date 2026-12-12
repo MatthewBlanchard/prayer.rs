@@ -88,6 +88,47 @@ let outcome = run.wait().await?;
 Runs can be inspected, awaited, reattached by ID, or cancelled. Prayer
 executes their actions through a durable, exclusive lane for that bot.
 
+#### Queue one job at an explicit facility
+
+Build the action offline with either SDK. Both examples use placeholder IDs.
+
+```python
+from prayer_sdk.actions import facility_job_add
+
+job = facility_job_add(facility_id="facility-1", recipe_id="recipe-1")
+# With a connected bot, persist a unique key for this intent before submitting.
+# run = await bot.start_actions(job, idempotency_key=key)
+# result = await run.wait()
+```
+
+```ts
+import { actions } from "@prayer/sdk";
+
+const job = actions.facilityJobAdd({ facility_id: "facility-1", recipe_id: "recipe-1" });
+// const run = await bot.startActions(job, { idempotencyKey: key });
+// const result = await run.wait();
+```
+
+Submit `facility_job_add` alone via the normal action-run API with an
+`Idempotency-Key`. Reuse the key and identical request on retry or reattach
+by run ID. A successful enqueue has run status `succeeded` and outcome status
+`queued`. Read `outcome.receipt.job_id` and the native production estimate.
+Check the facility queue separately for completion or an unconfirmed result
+before considering another submission. A new key starts a new intent.
+
+Prayer reserves the key before scheduling and saves a dispatch marker before
+sending. A rate limit ends this attempt. If the host restarts after marking
+dispatch but before saving a receipt, the run fails as unconfirmed. The job
+may already be queued. Recovery never sends it again.
+
+This typed action sends one forward `spacemolt_facility/job_add` with quantity
+fixed at 1. The pinned endpoint describes output units rounded up to runs,
+while its field describes runs. A run can produce multiple units. Optional
+`source` and `deliver_to` pass through unchanged. Omit them for server defaults.
+Package recipes, reverse jobs, overrides and PrayerLang input are unsupported.
+The server can reject the request, including with `no_service`. Prayer never
+falls back to `craft`. Existing `craft` with `facility_id` still uses `spacemolt/craft`.
+
 ### PrayerLang
 
 PrayerLang is a strictly linear list of commands. Clients resolve dynamic
