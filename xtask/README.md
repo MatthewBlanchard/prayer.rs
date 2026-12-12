@@ -4,16 +4,16 @@ The `xtask` crate is Prayer's cross-platform workspace task runner. Invoke it
 from the repository root as `cargo xtask <command>`; it changes to the workspace
 root before doing any work.
 
-Rust 1.88 or newer, Node.js 22 or newer, and npm 10 or 11 must be available on
-`PATH` for every command.
+Put Rust 1.88 or newer, Node.js 22 or newer, npm 10 or 11, and Python 3.11–3.13
+on `PATH`. The task runner uses `python` on Windows and `python3` elsewhere.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
 | `cargo xtask bootstrap` | Install locked dependencies for the TypeScript SDK and reference client, then build the SDK. |
-| `cargo xtask generate` | Regenerate Prayer's OpenAPI document and generated TypeScript SDK files. |
-| `cargo xtask check` | Verify generated files are current, then build, test, and document the Rust and TypeScript workspace. |
+| `cargo xtask generate` | Regenerate Prayer's OpenAPI document and the TypeScript and Python SDK files. |
+| `cargo xtask check` | Verify generated files are current, then run the Rust, TypeScript, and Python checks. |
 | `cargo xtask build` | Refresh the SpaceMolt OpenAPI specification, regenerate contracts, and run the complete checks. |
 | `cargo xtask build --offline` | Run the complete build with the checked-in SpaceMolt specification. |
 | `cargo xtask run` | Build and run the Prayer API on `127.0.0.1:7777`. |
@@ -35,9 +35,10 @@ options are `--guides-only`, `--openapi-only`, `--base-url <URL>`, and
 - `PRAYER_LOG_RETENTION_DAYS` controls age-based pruning (default: `14`).
 - `PRAYER_LOG_TOTAL_MB` caps retained run logs (default: `500`).
 
-Start a fresh checkout with:
+Activate a Python virtual environment and run these commands from the repository root.
 
 ```console
+python -m pip install "./prayer-sdk-py[test]"
 cargo xtask bootstrap
 cargo xtask check
 ```

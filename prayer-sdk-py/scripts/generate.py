@@ -202,8 +202,8 @@ def api_source(spec: dict[str, Any]) -> str:
 def main() -> None:
     spec = json.loads(SPEC.read_text(encoding="utf-8"))
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "models.py").write_text(model_source(spec), encoding="utf-8")
-    (OUT / "api.py").write_text(api_source(spec), encoding="utf-8")
+    (OUT / "models.py").write_text(model_source(spec), encoding="utf-8", newline="\n")
+    (OUT / "api.py").write_text(api_source(spec), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":
