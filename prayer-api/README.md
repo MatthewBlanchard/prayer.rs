@@ -56,3 +56,17 @@ cargo check -p prayer-api
 
 Handlers adapt HTTP contracts to `PrayerSdk`/`PrayerAdministration`; they do not
 call SpaceMolt session transport directly.
+
+## Look up an action submission
+
+Send `GET /api/v1/bots/{botId}/action-run-receipt` with
+`Authorization: Bearer <token>` and a single `Idempotency-Key` header containing
+the original action submission key. This route requires a configured
+`PRAYER_API_TOKEN` even on loopback. Missing, blank, repeated or non-ASCII
+key headers return HTTP 422.
+
+A successful response uses `Cache-Control: no-store` and
+contains `botId` and `runId`. A null run ID means no matching action record
+is visible to this API process. Submission can precede persistence, so a miss
+never authorizes replay. Use the action-run status endpoint to verify the
+outcome of a known run.
