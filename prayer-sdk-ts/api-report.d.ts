@@ -468,7 +468,7 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionOverrideRequest, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite } from "./types.js";
+import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
@@ -494,6 +494,7 @@ export declare class PrayerApi {
     registerBot(body: RegisterBotRequest, options?: RequestOptions): Promise<RegisterBotResponse>;
     getBot(botId: string, options?: RequestOptions): Promise<BotSummary>;
     executeActionOverride(botId: string, body: ActionOverrideRequest, options?: RequestOptions): Promise<OverrideResponse>;
+    getActionRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
     startActionRun(botId: string, body: ActionRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ActionRunResponse>;
     getActionRun(botId: string, runId: string, options?: RequestOptions): Promise<ActionRunResponse>;
     cancelActionRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ActionRunResponse>;
@@ -957,6 +958,10 @@ export type ActionRunOutcome = {
     "reason": string;
     "status": "halted";
 };
+export interface ActionRunReceipt {
+    "botId": string;
+    "runId": string | null;
+}
 export interface ActionRunRequest {
     "actions": Array<Action>;
     "idempotencyKey"?: string | null;

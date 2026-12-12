@@ -73,6 +73,19 @@ pub fn openapi_v1() -> Value {
         json!({"get":operation("getBotOverrideQueue", "Read the bot override queue", "QueueLane")}),
     );
     paths.insert("/api/v1/bots/{botId}/halt".into(), json!({"post":{"operationId":"haltBot","summary":"Halt bot execution","requestBody":{"required":false,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CancelRequest"}}}},"responses":{"204":{"description":"Halted"}}}}));
+    let mut receipt = operation(
+        "getActionRunReceipt",
+        "Look up a submitted action by key. A null runId never authorizes replay.",
+        "ActionRunReceipt",
+    );
+    receipt["security"] = json!([{"bearerAuth":[]}]);
+    receipt["responses"]["401"] = errors["401"].clone();
+    receipt["responses"]["422"] = errors["422"].clone();
+    receipt["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1}}]);
+    paths.insert(
+        "/api/v1/bots/{botId}/action-run-receipt".into(),
+        json!({"get":receipt}),
+    );
     paths.insert(
         "/api/v1/bots/{botId}/action-runs".into(),
         json!({"post":run_submit("startActionRun", "Submit typed action run", "ActionRunRequest", "ActionRunResponse", errors.clone())}),
@@ -262,6 +275,8 @@ fn schemas() -> Value {
         "ScriptOverrideRequest",
     );
     insert_schema::<crate::contracts::V1OverrideResponse>(&mut schemas, "OverrideResponse");
+    insert_schema::<crate::contracts::ActionRunReceipt>(&mut schemas, "ActionRunReceipt");
+    schemas.get_mut("ActionRunReceipt").unwrap()["required"] = json!(["botId", "runId"]);
     insert_schema::<crate::contracts::V1ActionRunResponse>(&mut schemas, "ActionRunResponse");
     insert_schema::<crate::contracts::V1ScriptRunResponse>(&mut schemas, "ScriptRunResponse");
     insert_schema::<crate::contracts::V1QueueResponse>(&mut schemas, "QueueResponse");
@@ -445,7 +460,7 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 34);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 35);
     }
 
     #[test]

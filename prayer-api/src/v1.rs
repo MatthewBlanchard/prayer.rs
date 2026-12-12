@@ -425,16 +425,30 @@ pub fn build_v1_router(sdk: Arc<PrayerSdk>) -> Router {
                 .join("Prayer")
                 .join("api-v1-idempotency.json")
         });
-    let state = V1State {
-        sdk,
-        idempotency: IdempotencyStore::new(idempotency_path),
-        world_history: Arc::new(Mutex::new(VecDeque::new())),
-        world_domains: Arc::new(Mutex::new(WorldDomainCache::default())),
-    };
     let auth = AuthState {
         token: std::env::var("PRAYER_API_TOKEN")
             .ok()
             .filter(|token| !token.trim().is_empty()),
+    };
+    router_with_store(sdk, IdempotencyStore::new(idempotency_path), auth)
+}
+
+fn router_with_store(
+    sdk: Arc<PrayerSdk>,
+    idempotency: IdempotencyStore,
+    auth: AuthState,
+) -> Router {
+    let state = V1State {
+        sdk,
+        idempotency,
+        world_history: Arc::new(Mutex::new(VecDeque::new())),
+        world_domains: Arc::new(Mutex::new(WorldDomainCache::default())),
+    };
+    // The other v1 routes allow tokenless loopback access. Receipts require a token.
+    let receipt = if auth.token.is_some() {
+        get(action_run_receipt)
+    } else {
+        get(|| async { V1Error::Unauthorized.into_response() })
     };
     Router::new()
         .route("/api/v1/meta", get(meta))
@@ -450,6 +464,7 @@ pub fn build_v1_router(sdk: Arc<PrayerSdk>) -> Router {
             get(get_override_queue),
         )
         .route("/api/v1/bots/:bot_id/halt", post(halt_bot))
+        .route("/api/v1/bots/:bot_id/action-run-receipt", receipt)
         .route("/api/v1/bots/:bot_id/action-runs", post(start_action_run))
         .route(
             "/api/v1/bots/:bot_id/action-overrides",
@@ -1027,6 +1042,29 @@ fn idempotency_key(headers: &HeaderMap, body: Option<&str>) -> Result<Option<Str
         return Err(V1Error::IdempotencyConflict);
     }
     Ok(header.or(body))
+}
+
+async fn action_run_receipt(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, V1Error> {
+    if headers.get_all("idempotency-key").iter().nth(1).is_some() {
+        return Err(V1Error::Validation("Expected one Idempotency-Key".into()));
+    }
+    let key = idempotency_key(&headers, None)?
+        .ok_or_else(|| V1Error::Validation("Idempotency-Key is required".into()))?;
+    let run_id = state
+        .idempotency
+        .records
+        .lock()
+        .await
+        .get(&(bot_id.clone(), key, "action"))
+        .map(|record| record.run_id.0.clone());
+    Ok((
+        [("cache-control", "no-store")],
+        Json(ActionRunReceipt { bot_id, run_id }),
+    ))
 }
 
 async fn start_action_run(
@@ -1630,6 +1668,97 @@ mod tests {
                 .run_id,
             RunId("run".into())
         );
+    }
+
+    #[tokio::test]
+    async fn action_receipt_reads_only_the_exact_persisted_action_key() {
+        let path = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
+        let store = IdempotencyStore::new(path.clone());
+        for (kind, key) in [("script", "other"), ("action", "a/b")] {
+            store
+                .insert_and_persist(
+                    ("bot".into(), key.into(), kind),
+                    IdempotencyRecord {
+                        fingerprint: "opaque".into(),
+                        run_id: RunId("original".into()),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let store = IdempotencyStore::new(path.clone());
+        let sdk = test_sdk().await;
+        let app = router_with_store(
+            sdk.clone(),
+            store.clone(),
+            AuthState {
+                token: Some("test-token".into()),
+            },
+        );
+        let without_auth = router_with_store(sdk, store.clone(), AuthState { token: None });
+        let request = || Request::builder().uri("/api/v1/bots/bot/action-run-receipt");
+        for (router, token) in [
+            (&app, None),
+            (&app, Some("Bearer wrong")),
+            (&without_auth, Some("Bearer test-token")),
+        ] {
+            let mut req = request().header("Idempotency-Key", "a/b");
+            if let Some(token) = token {
+                req = req.header("Authorization", token);
+            }
+            let response = router
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        for (bot, key, expected) in [
+            ("bot", "a/b", Some("original")),
+            ("another", "a/b", None),
+            ("bot", "other", None),
+            ("bot", "missing", None),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/bots/{bot}/action-run-receipt"))
+                        .header("Authorization", "Bearer test-token")
+                        .header("Idempotency-Key", key)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            assert_eq!(json(response).await, json!({"botId":bot,"runId":expected}));
+        }
+        for req in [
+            request(),
+            request().header("Idempotency-Key", "   "),
+            request().header("Idempotency-Key", &b"\xff"[..]),
+            request()
+                .header("Idempotency-Key", "a/b")
+                .header("Idempotency-Key", "other"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    req.header("Authorization", "Bearer test-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        assert!(store.flights.lock().await.is_empty());
+        assert_eq!(store.records.lock().await.len(), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

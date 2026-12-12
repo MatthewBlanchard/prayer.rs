@@ -239,3 +239,10 @@ pub struct EmptyRequest {}
 pub struct MarketMovementTransitionRequest {
     pub reason: String,
 }
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionRunReceipt {
+    pub bot_id: String,
+    pub run_id: Option<String>,
+}
