@@ -116,6 +116,11 @@ by run ID. A successful enqueue has run status `succeeded` and outcome status
 Check the facility queue separately for completion or an unconfirmed result
 before considering another submission. A new key starts a new intent.
 
+Prayer reserves the key before scheduling and saves a dispatch marker before
+sending. A rate limit ends this attempt. If the host restarts after marking
+dispatch but before saving a receipt, the run fails as unconfirmed. The job
+may already be queued. Recovery never sends it again.
+
 This typed action sends one forward `spacemolt_facility/job_add` with quantity
 fixed at 1. The pinned endpoint describes output units rounded up to runs,
 while its field describes runs. A run can produce multiple units. Optional

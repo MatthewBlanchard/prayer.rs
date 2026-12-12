@@ -1160,11 +1160,36 @@ impl BotHandle {
         &self,
         actions: impl IntoIterator<Item = Action>,
     ) -> Result<ActionRunHandle, SdkError> {
+        self.start_actions_with_reservation(actions, |_| async { Ok(()) })
+            .await
+    }
+
+    /// Reserve an idempotency mapping after validation and lane acquisition,
+    /// before any runner can see the batch. The host must drive this to completion.
+    pub async fn start_actions_with_reservation<F, Fut>(
+        &self,
+        actions: impl IntoIterator<Item = Action>,
+        reserve: F,
+    ) -> Result<ActionRunHandle, SdkError>
+    where
+        F: FnOnce(RunId) -> Fut,
+        Fut: std::future::Future<Output = Result<(), SdkError>>,
+    {
         self.inner.ensure_running()?;
         let actions: Vec<Action> = actions.into_iter().collect();
         validate_action_batch(&actions)?;
         let lane = self.inner.try_acquire_action_lane().await?;
         let run_id = lane.run_id();
+        if let Err(error) = reserve(run_id.clone()).await {
+            lane.service
+                .cancel_action_run(
+                    lane.session_id.into_uuid(),
+                    &run_id,
+                    "action reservation failed".into(),
+                )
+                .await?;
+            return Err(error);
+        }
         let prayerlang = actions
             .iter()
             .map(prayer_lang::render_action)

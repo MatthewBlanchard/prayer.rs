@@ -30,6 +30,7 @@ async fn enqueue_job(
     use spacemolt_lib_rs::errors::ClientError;
 
     let result = account
+        .without_rate_limit_retries()
         .commands()
         .spacemolt_facility()
         .job_add(SpacemoltFacilityJobAddParams {
@@ -221,6 +222,22 @@ impl RuntimeService {
                                 break 'tick Err(OperationFailure::Policy(error.to_string()))
                             }
                         };
+                        let Some(claim) = job_claim.as_ref() else {
+                            break 'tick Err(OperationFailure::Policy(
+                                "Missing facility action claim".into(),
+                            ));
+                        };
+                        match self
+                            .session_store
+                            .checkpoint_facility_dispatch(id, claim)
+                            .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => return Ok(halted_step_response()),
+                            Err(error) => {
+                                break 'tick Err(OperationFailure::Policy(error.to_string()))
+                            }
+                        }
                         let receipt =
                             match await_with_halt(&mut halt_rx, enqueue_job(&account, request))
                                 .await
@@ -634,6 +651,13 @@ impl RuntimeService {
             state_after.context(),
             queued_job,
         );
+        // Publish the rejection with the lane release. A replacement run can
+        // take the lane as soon as this lock drops.
+        if job_claim.is_some() {
+            if let Some(error) = &step_error {
+                session.engine.fail_action_run(error.clone())?;
+            }
+        }
         session.push_status(format!(
             "{command_text} - {}",
             message.clone().unwrap_or_else(|| "done".to_string())
@@ -750,7 +774,11 @@ impl RuntimeService {
             if step.error.is_some() || step.halted {
                 error = step.error.clone();
                 halt_message = step.result_message.clone();
-                if let Some(message) = step.error.clone() {
+                if let Some(message) = step
+                    .error
+                    .clone()
+                    .filter(|_| step.command_action.as_deref() != Some("facility_job_add"))
+                {
                     let session = self.get_session(id).await?;
                     session.lock().await.engine.fail_action_run(message)?;
                     self.persist_sessions("after action batch failure").await;

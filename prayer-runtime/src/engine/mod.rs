@@ -5,8 +5,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::execution::{
-    ActionBatchOutcome, ManualRunCheckpoint, PersistedActionRun, PersistedExecutionRun,
-    PersistedProducer, PrayerLangRunCheckpoint, EXECUTION_RUN_SCHEMA_VERSION,
+    ActionBatchOutcome, FacilityDispatch, ManualRunCheckpoint, PersistedActionRun,
+    PersistedExecutionRun, PersistedProducer, PrayerLangRunCheckpoint,
+    EXECUTION_RUN_SCHEMA_VERSION,
 };
 use crate::read_context::{ExecutionReadContext, ExecutionRuntimeState};
 use prayer_actions::{

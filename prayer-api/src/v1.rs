@@ -76,16 +76,17 @@ type IdempotencyKey = (String, String, &'static str);
 struct IdempotencyStore {
     records: Arc<Mutex<HashMap<IdempotencyKey, IdempotencyRecord>>>,
     flights: Arc<Mutex<HashMap<IdempotencyKey, Weak<Mutex<()>>>>>,
-    persistence: Arc<Mutex<()>>,
+    load_failed: bool,
     path: Arc<std::path::PathBuf>,
 }
 
 impl IdempotencyStore {
     fn new(path: std::path::PathBuf) -> Self {
+        let records = load_idempotency(&path);
         Self {
-            records: Arc::new(Mutex::new(load_idempotency(&path))),
+            load_failed: records.is_err(),
+            records: Arc::new(Mutex::new(records.unwrap_or_default())),
             flights: Arc::new(Mutex::new(HashMap::new())),
-            persistence: Arc::new(Mutex::new(())),
             path: Arc::new(path),
         }
     }
@@ -102,8 +103,11 @@ impl IdempotencyStore {
         lock.lock_owned().await
     }
 
-    async fn get(&self, key: &IdempotencyKey) -> Option<IdempotencyRecord> {
-        self.records.lock().await.get(key).cloned()
+    async fn get(&self, key: &IdempotencyKey) -> Result<Option<IdempotencyRecord>, V1Error> {
+        if self.load_failed {
+            return Err(V1Error::Internal("Idempotency index unavailable".into()));
+        }
+        Ok(self.records.lock().await.get(key).cloned())
     }
 
     async fn insert_and_persist(
@@ -111,13 +115,34 @@ impl IdempotencyStore {
         key: IdempotencyKey,
         record: IdempotencyRecord,
     ) -> Result<(), V1Error> {
-        self.records.lock().await.insert(key, record);
-        let _persistence = self.persistence.lock().await;
-        let snapshot = self.records.lock().await.clone();
+        // Already-started runs must remain discoverable in memory on write failure.
+        self.write_mapping(key, record, false).await
+    }
+
+    async fn write_mapping(
+        &self,
+        key: IdempotencyKey,
+        record: IdempotencyRecord,
+        reservation: bool,
+    ) -> Result<(), V1Error> {
+        if self.load_failed {
+            return Err(V1Error::Internal("Idempotency index unavailable".into()));
+        }
+        // Keep serialization ownership through rename even on client disconnect.
+        let mut records = self.records.clone().lock_owned().await;
         let path = Arc::clone(&self.path);
-        tokio::task::spawn_blocking(move || persist_idempotency(&path, &snapshot))
-            .await
-            .map_err(|error| V1Error::Internal(error.to_string()))?
+        tokio::task::spawn_blocking(move || {
+            records.insert(key.clone(), record);
+            if let Err(error) = persist_idempotency(&path, &records) {
+                if reservation {
+                    records.remove(&key);
+                }
+                return Err(error);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| V1Error::Internal(error.to_string()))?
     }
 }
 
@@ -560,14 +585,14 @@ async fn add_request_id(request: axum::http::Request<Body>, next: Next) -> Respo
 
 fn load_idempotency(
     path: &std::path::Path,
-) -> HashMap<(String, String, &'static str), IdempotencyRecord> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return HashMap::new();
+) -> std::io::Result<HashMap<IdempotencyKey, IdempotencyRecord>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(error),
     };
-    let Ok(records) = serde_json::from_slice::<Vec<PersistedIdempotencyRecord>>(&bytes) else {
-        return HashMap::new();
-    };
-    records
+    let records = serde_json::from_slice::<Vec<PersistedIdempotencyRecord>>(&bytes)?;
+    Ok(records
         .into_iter()
         .filter_map(|record| {
             let kind = match record.kind.as_str() {
@@ -583,7 +608,7 @@ fn load_idempotency(
                 },
             ))
         })
-        .collect()
+        .collect())
 }
 
 fn persist_idempotency(
@@ -605,13 +630,21 @@ fn persist_idempotency(
         std::fs::create_dir_all(parent).map_err(|error| V1Error::Internal(error.to_string()))?;
     }
     let temp = path.with_extension("tmp");
-    std::fs::write(
-        &temp,
-        serde_json::to_vec_pretty(&records)
-            .map_err(|error| V1Error::Internal(error.to_string()))?,
-    )
-    .map_err(|error| V1Error::Internal(error.to_string()))?;
-    std::fs::rename(temp, path).map_err(|error| V1Error::Internal(error.to_string()))
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temp)?;
+        std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(&records)?)?;
+        file.sync_all()?;
+        std::fs::rename(temp, path)?;
+        #[cfg(unix)]
+        std::fs::File::open(
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new(".")),
+        )?
+        .sync_all()?;
+        Ok(())
+    };
+    write().map_err(|error| V1Error::Internal(error.to_string()))
 }
 
 async fn meta() -> Json<V1MetaResponse> {
@@ -1094,11 +1127,9 @@ async fn action_run_receipt(
         .ok_or_else(|| V1Error::Validation("Idempotency-Key is required".into()))?;
     let run_id = state
         .idempotency
-        .records
-        .lock()
-        .await
         .get(&(bot_id.clone(), key, "action"))
-        .map(|record| record.run_id.0.clone());
+        .await?
+        .map(|record| record.run_id.0);
     Ok((
         [("cache-control", "no-store")],
         Json(ActionRunReceipt { bot_id, run_id }),
@@ -1136,7 +1167,7 @@ async fn start_action_run(
         None => None,
     };
     if let Some(key) = idempotency_key.as_ref() {
-        if let Some(existing) = state.idempotency.get(key).await {
+        if let Some(existing) = state.idempotency.get(key).await? {
             if existing.fingerprint != fingerprint {
                 return Err(V1Error::IdempotencyConflict);
             }
@@ -1154,6 +1185,39 @@ async fn start_action_run(
         .map(Action::try_from)
         .collect::<Result<Vec<_>, _>>()?;
     let bot = state.sdk.bot(bot_id.clone()).await?;
+    if matches!(actions.as_slice(), [Action::FacilityJobAdd(_)]) {
+        let key =
+            idempotency_key.ok_or_else(|| V1Error::Validation("Missing action key".into()))?;
+        let store = state.idempotency.clone();
+        // A dropped HTTP connection must not strand the lane mid-reservation.
+        let run = tokio::spawn(async move {
+            let _guard = _flight;
+            bot.start_actions_with_reservation(actions, |run_id| async move {
+                store
+                    .write_mapping(
+                        key,
+                        IdempotencyRecord {
+                            fingerprint,
+                            run_id,
+                        },
+                        true,
+                    )
+                    .await
+                    .map_err(|_| {
+                        SdkError::InvalidRuntimeState(
+                            "Could not persist facility action key".into(),
+                        )
+                    })
+            })
+            .await
+        })
+        .await
+        .map_err(|error| V1Error::Internal(error.to_string()))??;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(action_run_response(bot_id, &run).await?),
+        ));
+    }
     let run = bot.start_actions(actions).await?;
     if let Some(key) = idempotency_key {
         state
@@ -1309,7 +1373,7 @@ async fn start_script_run(
         None => None,
     };
     if let Some(key) = idempotency_key.as_ref() {
-        if let Some(existing) = state.idempotency.get(key).await {
+        if let Some(existing) = state.idempotency.get(key).await? {
             if existing.fingerprint != fingerprint {
                 return Err(V1Error::IdempotencyConflict);
             }
@@ -1729,10 +1793,14 @@ mod tests {
 
     #[tokio::test]
     async fn facility_job_add_reuses_the_action_key_and_rejects_changed_intent() {
-        let store =
-            IdempotencyStore::new(std::env::temp_dir().join(format!("{}.json", Uuid::new_v4())));
-        let app = router_with_store(test_sdk().await, store, AuthState { token: None });
-        let submit = |request: Value, key: Option<&str>| {
+        let path = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
+        let sdk = test_sdk().await;
+        let app = router_with_store(
+            sdk.clone(),
+            IdempotencyStore::new(path.clone()),
+            AuthState { token: None },
+        );
+        let submit = |app: &Router, request: Value, key: Option<&str>| {
             let mut post = Request::builder()
                 .method("POST")
                 .uri("/api/v1/bots/bot-1/action-runs")
@@ -1753,7 +1821,7 @@ mod tests {
         let request = json!({"facility_id":"f","recipe_id":"r"});
         let key = Some("job-attempt");
         assert_eq!(
-            submit(request.clone(), None).await.unwrap().status(),
+            submit(&app, request.clone(), None).await.unwrap().status(),
             StatusCode::UNPROCESSABLE_ENTITY
         );
         for invalid in [
@@ -1763,25 +1831,58 @@ mod tests {
             json!({"facility_id":"f","recipe_id":"r","direction":"reverse"}),
         ] {
             assert_eq!(
-                submit(invalid, key).await.unwrap().status(),
+                submit(&app, invalid, key).await.unwrap().status(),
                 StatusCode::UNPROCESSABLE_ENTITY
             );
         }
         for recipe in [" ", "pack_package", "unpack_package"] {
             let invalid = json!({"facility_id":"f","recipe_id":recipe});
             assert_eq!(
-                submit(invalid, key).await.unwrap().status(),
+                submit(&app, invalid, key).await.unwrap().status(),
                 StatusCode::BAD_REQUEST
             );
         }
-        let first = submit(request.clone(), key).await.unwrap();
+        // Simulate a failed atomic write, then retry the same key on the same host.
+        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        let failed = submit(&app, request.clone(), key).await.unwrap();
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(sdk
+            .bot("bot-1")
+            .await
+            .unwrap()
+            .queue()
+            .await
+            .unwrap()
+            .owner
+            .is_none());
+        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+        let first = submit(&app, request.clone(), key).await.unwrap();
         assert_eq!(first.status(), StatusCode::ACCEPTED);
-        let retry = submit(request, key).await.unwrap();
+        let reloaded = router_with_store(
+            sdk.clone(),
+            IdempotencyStore::new(path.clone()),
+            AuthState { token: None },
+        );
+        let same_host = submit(&app, request.clone(), key).await.unwrap();
+        assert_eq!(same_host.status(), StatusCode::OK);
+        let retry = submit(&reloaded, request, key).await.unwrap();
         assert_eq!(retry.status(), StatusCode::OK);
         let first = json(first).await;
         assert!(first["runId"].is_string());
         assert_eq!(first["runId"], json(retry).await["runId"]);
-        let changed = submit(json!({"facility_id":"g","recipe_id":"r"}), key)
+        assert_eq!(first["runId"], json(same_host).await["runId"]);
+        std::fs::write(&path, b"[").unwrap();
+        let damaged = router_with_store(
+            sdk,
+            IdempotencyStore::new(path.clone()),
+            AuthState { token: None },
+        );
+        let rejected = submit(&damaged, json!({"facility_id":"f","recipe_id":"r"}), key)
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read(path).unwrap(), b"[");
+        let changed = submit(&app, json!({"facility_id":"g","recipe_id":"r"}), key)
             .await
             .unwrap();
         assert_eq!(changed.status(), StatusCode::CONFLICT);
@@ -1800,7 +1901,7 @@ mod tests {
             },
         );
         persist_idempotency(&path, &index).expect("persist");
-        let restored = load_idempotency(&path);
+        let restored = load_idempotency(&path).unwrap();
         assert_eq!(
             restored
                 .get(&("bot".into(), "key".into(), "action"))
@@ -1975,7 +2076,7 @@ mod tests {
                 .expect("persist idempotency record");
         }
 
-        assert_eq!(load_idempotency(&path).len(), 8);
+        assert_eq!(load_idempotency(&path).unwrap().len(), 8);
     }
 
     #[test]

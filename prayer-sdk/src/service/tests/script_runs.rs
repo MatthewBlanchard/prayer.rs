@@ -47,6 +47,9 @@ async fn bot_with_job_response(
             for request in server.sent().into_iter().skip(cursor) {
                 cursor += 1;
                 if request.action == "job_add" {
+                    if kind == "hold" {
+                        continue;
+                    }
                     server.server_send(RawFrame {
                         kind: kind.into(),
                         request_id: request.request_id,
@@ -91,6 +94,11 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
         ("action_result", frame, Some("Unconfirmed"))
     };
     for (kind, payload, expected_error) in [
+        (
+            "error",
+            json!({"code":"rate_limited","message":"Too many requests. Retry in 0 seconds."}),
+            Some("rate_limited"),
+        ),
         invalid("facility_id", json!("other")),
         invalid("recipe", json!("other")),
         invalid("runs", json!(2)),
@@ -110,7 +118,7 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
             Some("no_service: Unavailable"),
         ),
     ] {
-        let (_sdk, bot, _, socket) = bot_with_job_response(kind, payload).await;
+        let (sdk, bot, _, socket) = bot_with_job_response(kind, payload).await;
         let action = Action::FacilityJobAdd(crate::FacilityJobAddRequest {
             facility_id: "f".into(),
             recipe_id: "r".into(),
@@ -138,7 +146,25 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
         );
         match (outcome, expected_error) {
             (ActionRunOutcome::Queued { receipt: actual }, None) => {
-                assert_eq!(json!(actual), receipt)
+                assert_eq!(json!(actual), receipt);
+                let record =
+                    super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
+                        .unwrap()
+                        .pop()
+                        .unwrap();
+                let restored = isolated_sdk();
+                restored
+                    .service()
+                    .restore_persisted_session(record)
+                    .await
+                    .unwrap();
+                let restored_bot = restored.bot("test").await.unwrap();
+                let restored_run = restored_bot.action_run(run.id().clone()).await.unwrap();
+                assert_eq!(
+                    restored_run.status().await.unwrap(),
+                    RunStatus::Terminal(ActionRunOutcome::Queued { receipt: actual })
+                );
+                assert!(restored_bot.queue().await.unwrap().owner.is_none());
             }
             (ActionRunOutcome::Failed { message, .. }, Some(error)) => {
                 assert!(message.contains(error), "{message}")
@@ -160,6 +186,121 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
             "direction":"forward","source":"faction:inputs","deliver_to":"storage"}))
         );
     }
+}
+
+fn facility_action() -> Action {
+    Action::FacilityJobAdd(crate::FacilityJobAddRequest {
+        facility_id: "f".into(),
+        recipe_id: "r".into(),
+        source: None,
+        deliver_to: None,
+    })
+}
+
+#[tokio::test]
+async fn facility_job_add_interrupted_after_send_never_replays() {
+    let (sdk, bot, id, socket) = bot_with_job_response("hold", serde_json::Value::Null).await;
+    let run = bot.start_actions([facility_action()]).await.unwrap();
+    let request = socket.wait_for_action("job_add").await;
+    // Read the last actual checkpoint while the upstream reply is outstanding.
+    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let action = record
+        .execution
+        .as_ref()
+        .unwrap()
+        .action_run
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        action.facility_dispatch,
+        Some(prayer_runtime::execution::FacilityDispatch::Started)
+    );
+    assert!(action.outcome.is_none());
+    // Free the transport slot so the original pending request cannot mask replay.
+    socket.server_send(RawFrame {
+        kind: "error".into(),
+        request_id: request.request_id,
+        payload: Some(serde_json::json!({"code":"no_service","message":"Unavailable"})),
+    });
+    run.wait().await.unwrap();
+    let session = sdk.service().get_session(id).await.unwrap();
+    let account = session.lock().await.spacemolt_account.clone();
+    let restored = isolated_sdk();
+    let service = restored.service();
+    let resume = service.restore_persisted_session(record).await.unwrap();
+    service
+        .get_session(id)
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .spacemolt_account = account;
+    if let Some(id) = resume {
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            service.execute_registered_script_run(id, "test restore", true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    let restored_bot = restored.bot("test").await.unwrap();
+    let restored_run = restored_bot.action_run(run.id().clone()).await.unwrap();
+    assert!(matches!(restored_run.status().await.unwrap(),
+        RunStatus::Terminal(ActionRunOutcome::Failed { message, .. }) if message.contains("Unconfirmed")));
+    assert!(restored_bot.queue().await.unwrap().owner.is_none());
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|r| r.action == "job_add")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn facility_job_add_reservation_precedes_scheduling_and_recovers_an_empty_claim() {
+    let (sdk, bot, _, socket) = script_bot().await;
+    let path = &sdk.service().options.session_state_path;
+    let result = bot.start_actions_with_reservation([facility_action()], |run_id| async move {
+        let record = super::super::load_runtime_sessions(path).unwrap().pop().unwrap();
+        let restored = isolated_sdk();
+        assert!(restored.service().restore_persisted_session(record).await.unwrap().is_none());
+        let restored_bot = restored.bot("test").await.unwrap();
+        let run = restored_bot.action_run(run_id).await.unwrap();
+        assert!(matches!(run.status().await.unwrap(),
+            RunStatus::Terminal(ActionRunOutcome::Failed { message, .. }) if message.contains("before scheduling")));
+        assert!(restored_bot.queue().await.unwrap().owner.is_none());
+        Err(crate::SdkError::InvalidRuntimeState("reservation failed".into()))
+    }).await;
+    assert!(result.is_err());
+    assert!(bot.queue().await.unwrap().owner.is_none());
+    assert!(!socket.sent().iter().any(|r| r.action == "job_add"));
+}
+
+#[tokio::test]
+async fn facility_job_add_checkpoint_failure_releases_lane_without_sending() {
+    let (sdk, bot, _, socket) = script_bot().await;
+    std::fs::create_dir_all(
+        sdk.service()
+            .options
+            .session_state_path
+            .with_extension("tmp"),
+    )
+    .unwrap();
+    let run = bot.start_actions([facility_action()]).await.unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(3), run.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, ActionRunOutcome::Failed { message, .. }
+        if message.contains("checkpoint failed")));
+    assert!(bot.queue().await.unwrap().owner.is_none());
+    assert!(!socket.sent().iter().any(|r| r.action == "job_add"));
 }
 
 async fn check_script(source: &str, after_action: bool) {

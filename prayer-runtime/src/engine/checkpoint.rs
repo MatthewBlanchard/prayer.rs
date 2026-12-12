@@ -118,6 +118,19 @@ impl RuntimeEngine {
             self.scheduler = scheduler;
             self.queue_claim = producer.claim;
             self.action_run = run.action_run;
+            if let Some(action) = self.action_run.as_ref().filter(|a| a.outcome.is_none()) {
+                // A pre-fence checkpoint cannot prove that the job was never sent.
+                if action.facility_dispatch != Some(FacilityDispatch::Pending)
+                    && action.actions.iter().any(|a| matches!(a.action, prayer_actions::Action::FacilityJobAdd(_)))
+                {
+                    self.fail_action_run(
+                        "Unconfirmed facility enqueue: check the queue before resubmitting".into(),
+                    )?;
+                } else if action.actions.is_empty() {
+                    // An interrupted key reservation has no executable batch.
+                    self.fail_action_run("Action submission interrupted before scheduling".into())?;
+                }
+            }
             return Ok(());
         }
         let PersistedProducer::PrayerLang(producer) = run.producer else {
