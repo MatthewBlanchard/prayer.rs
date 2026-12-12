@@ -589,7 +589,8 @@ pub struct RuntimeService {
     shutting_down: AtomicBool,
     shutdown_notify: Notify,
     background_workers: ParkingMutex<Vec<tokio::task::JoinHandle<()>>>,
-    sessions: RwLock<HashMap<Uuid, Arc<Mutex<SessionHandle>>>>,
+    sessions: SessionMap,
+    session_store: Arc<SessionStore>,
     commander_state_sequence: AtomicU64,
     roster_sequence: AtomicU64,
     session_change_sequences: ParkingMutex<HashMap<Uuid, u64>>,
@@ -666,6 +667,7 @@ impl RuntimeService {
             Some(knowledge_state.knowledge_version),
         );
         let session_state_path = options.session_state_path.clone();
+        let sessions = SessionMap::default();
         let (account_state_tx, account_state_rx) = tokio::sync::mpsc::unbounded_channel();
         let (market_update_tx, market_update_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
@@ -673,7 +675,13 @@ impl RuntimeService {
             shutting_down: AtomicBool::new(false),
             shutdown_notify: Notify::new(),
             background_workers: ParkingMutex::new(Vec::new()),
-            sessions: RwLock::new(HashMap::new()),
+            session_store: Arc::new(SessionStore {
+                sessions: Arc::clone(&sessions),
+                session_state_path: session_state_path.clone(),
+                persistence_telemetry: Arc::clone(&persistence_telemetry),
+                writer: Mutex::new(()),
+            }),
+            sessions,
             commander_state_sequence: AtomicU64::new(1),
             roster_sequence: AtomicU64::new(1),
             session_change_sequences: ParkingMutex::new(HashMap::new()),

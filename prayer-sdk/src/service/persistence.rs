@@ -824,43 +824,83 @@ pub fn save_runtime_sessions(
     Ok(())
 }
 
-impl RuntimeService {
-    pub async fn persisted_session_records(&self) -> Vec<PersistedRuntimeSession> {
+pub(super) type SessionMap = Arc<RwLock<HashMap<Uuid, Arc<Mutex<SessionHandle>>>>>;
+
+// Guards can outlive their caller. Share the same writer with their exit path
+// so an older snapshot cannot overwrite a terminal checkpoint.
+pub(super) struct SessionStore {
+    pub(super) sessions: SessionMap,
+    pub(super) session_state_path: PathBuf,
+    pub(super) persistence_telemetry: Arc<PersistenceTelemetry>,
+    pub(super) writer: Mutex<()>,
+}
+
+impl SessionStore {
+    async fn records(&self, except: Option<Uuid>) -> Vec<PersistedRuntimeSession> {
         let entries: Vec<(Uuid, Arc<Mutex<SessionHandle>>)> = self
             .sessions
             .read()
             .iter()
+            .filter(|(id, _)| Some(**id) != except)
             .map(|(id, session)| (*id, session.clone()))
             .collect();
         let mut out = Vec::with_capacity(entries.len());
         for (id, session) in entries {
             let session = session.lock().await;
-            out.push(PersistedRuntimeSession {
-                id,
-                label: session.label.clone(),
-                bot_id: session.bot_id.as_ref().map(ToString::to_string),
-                created_utc: session.created_utc,
-                last_updated_utc: session.last_updated_utc,
-                execution: Some(match session.engine.execution_checkpoint() {
-                    Ok(execution) => execution,
-                    Err(error) => {
-                        warn!(session_id = %id, %error, "skipping session with invalid execution checkpoint");
-                        continue;
-                    }
-                }),
-                script_execution: session.script_execution.clone(),
-                current_control_input: session.current_control_input.clone(),
-                status_lines: session.status_lines.clone(),
-                spacemolt_account_selector: session.spacemolt_account_selector.clone(),
-                spacemolt_base_url: session.spacemolt_base_url.clone(),
-            });
+            match Self::record(id, &session) {
+                Ok(record) => out.push(record),
+                Err(error) => {
+                    warn!(session_id = %id, %error, "skipping session with invalid execution checkpoint")
+                }
+            }
         }
-        out.sort_by(|a, b| a.created_utc.cmp(&b.created_utc));
         out
     }
 
-    pub async fn persist_sessions(&self, context: &'static str) {
-        let records = self.persisted_session_records().await;
+    fn record(id: Uuid, session: &SessionHandle) -> Result<PersistedRuntimeSession, SdkError> {
+        Ok(PersistedRuntimeSession {
+            id,
+            label: session.label.clone(),
+            bot_id: session.bot_id.as_ref().map(ToString::to_string),
+            created_utc: session.created_utc,
+            last_updated_utc: session.last_updated_utc,
+            execution: Some(session.engine.execution_checkpoint()?),
+            script_execution: session.script_execution.clone(),
+            current_control_input: session.current_control_input.clone(),
+            status_lines: session.status_lines.clone(),
+            spacemolt_account_selector: session.spacemolt_account_selector.clone(),
+            spacemolt_base_url: session.spacemolt_base_url.clone(),
+        })
+    }
+
+    pub(super) async fn checkpoint_script_exit(
+        &self,
+        id: Uuid,
+        handle: &Arc<Mutex<SessionHandle>>,
+        finish: impl FnOnce(&mut SessionHandle) -> Result<bool, SdkError>,
+    ) -> Result<(), SdkError> {
+        let _writer = self.writer.lock().await;
+        // Gather the other sessions first. No await or reentrant snapshot
+        // between changing the receipt and publishing the checkpoint.
+        let mut records = self.records(Some(id)).await;
+        let mut session = handle.lock().await;
+        if !self
+            .sessions
+            .read()
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, handle))
+        {
+            return Ok(());
+        }
+        if finish(&mut session)? {
+            records.push(Self::record(id, &session)?);
+            self.save(records, "after script exit");
+        }
+        Ok(())
+    }
+
+    fn save(&self, mut records: Vec<PersistedRuntimeSession>, context: &'static str) {
+        records.sort_by_key(|record| record.created_utc);
         if let Err(err) = save_runtime_sessions(&self.session_state_path, records) {
             let failures = self
                 .persistence_telemetry
@@ -875,6 +915,20 @@ impl RuntimeService {
                 "runtime session store save failed"
             );
         }
+    }
+}
+
+impl RuntimeService {
+    pub async fn persisted_session_records(&self) -> Vec<PersistedRuntimeSession> {
+        let mut records = self.session_store.records(None).await;
+        records.sort_by_key(|record| record.created_utc);
+        records
+    }
+
+    pub async fn persist_sessions(&self, context: &'static str) {
+        let _writer = self.session_store.writer.lock().await;
+        self.session_store
+            .save(self.session_store.records(None).await, context);
     }
 
     /// Restore persisted runtime sessions and kick non-halted scripts once.

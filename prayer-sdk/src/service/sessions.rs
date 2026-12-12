@@ -30,6 +30,7 @@ pub struct SessionHandle {
 
 #[derive(Debug, Clone)]
 pub struct ScriptRunInfo {
+    execution_id: Uuid,
     origin: &'static str,
     started_utc: DateTime<Utc>,
     halt_tx: watch::Sender<bool>,
@@ -98,46 +99,48 @@ fn fleet_execution_projection(
 pub struct ScriptRunGuard {
     active_script_runs: Arc<ParkingMutex<HashMap<Uuid, ScriptRunInfo>>>,
     id: Uuid,
-    origin: &'static str,
-    started_utc: DateTime<Utc>,
     session: Arc<Mutex<SessionHandle>>,
     execution_id: Uuid,
     action_generation: Option<u64>,
     released: bool,
+    store: Option<Arc<SessionStore>>,
 }
 
 impl Drop for ScriptRunGuard {
     fn drop(&mut self) {
         if !self.released {
             let mut active_runs = self.active_script_runs.lock();
-            let should_remove = active_runs.get(&self.id).is_some_and(|run| {
-                run.origin == self.origin && run.started_utc == self.started_utc
-            });
+            let should_remove = active_runs
+                .get(&self.id)
+                .is_some_and(|run| run.execution_id == self.execution_id);
             if should_remove {
                 active_runs.remove(&self.id);
             }
         }
+        let Some(store) = self.store.take() else {
+            return;
+        };
+        let id = self.id;
         let session = Arc::clone(&self.session);
         let execution_id = self.execution_id;
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
         runtime.spawn(async move {
-            let mut session = session.lock().await;
-            let last_line = session.engine.snapshot().current_script_line;
-            if let Some(execution) = session.script_execution.as_mut() {
-                if execution.id == execution_id
-                    && matches!(execution.state, ScriptExecutionStateDto::Running { .. })
-                {
-                    execution.state = ScriptExecutionStateDto::Stopped {
-                        current_line: None,
-                        last_line,
-                        outcome: ScriptOutcomeDto::Error {
+            if let Err(error) = store
+                .checkpoint_script_exit(id, &session, |session| {
+                    session.finish_execution(
+                        execution_id,
+                        ScriptOutcomeDto::Error {
                             kind: ScriptErrorKindDto::RunnerExited,
                             message: "Script runner exited before completing".into(),
                         },
-                    };
-                }
+                        true,
+                    )
+                })
+                .await
+            {
+                warn!(%id, %error, "could not finalize dropped script runner");
             }
         });
     }
@@ -154,6 +157,32 @@ pub struct ActorObservationMeta {
     pub observed_at_utc: Option<DateTime<Utc>>,
 }
 impl SessionHandle {
+    pub(super) fn finish_execution(
+        &mut self,
+        execution_id: Uuid,
+        outcome: ScriptOutcomeDto,
+        release_on_error: bool,
+    ) -> Result<bool, SdkError> {
+        let Some(execution) = self.script_execution.as_mut().filter(|execution| {
+            execution.id == execution_id
+                && matches!(execution.state, ScriptExecutionStateDto::Running { .. })
+        }) else {
+            return Ok(false);
+        };
+        let last_line = self.engine.snapshot().current_script_line;
+        if let (true, Some(run_id), ScriptOutcomeDto::Error { message, .. }) =
+            (release_on_error, &execution.run_id, &outcome)
+        {
+            self.engine.fail_script(run_id, message)?;
+        }
+        execution.state = ScriptExecutionStateDto::Stopped {
+            current_line: None,
+            last_line,
+            outcome,
+        };
+        Ok(true)
+    }
+
     pub fn bot_state_mut(&mut self) -> &mut BotState {
         Arc::make_mut(&mut self.actor.observed)
     }
@@ -624,6 +653,18 @@ impl RuntimeService {
         origin: &'static str,
     ) -> Result<ScriptRunGuard, SdkError> {
         let session_handle = self.get_session(id).await?;
+        let mut session = session_handle.lock().await;
+        self.begin_script_run_locked(id, origin, &session_handle, &mut session)
+    }
+
+    fn begin_script_run_locked(
+        &self,
+        id: Uuid,
+        origin: &'static str,
+        session_handle: &Arc<Mutex<SessionHandle>>,
+        session: &mut SessionHandle,
+    ) -> Result<ScriptRunGuard, SdkError> {
+        let execution_id = Uuid::new_v4();
         let (halt_tx, _halt_rx) = watch::channel(false);
         let started_utc = Utc::now();
         {
@@ -637,6 +678,7 @@ impl RuntimeService {
             active_runs.insert(
                 id,
                 ScriptRunInfo {
+                    execution_id,
                     origin,
                     started_utc,
                     halt_tx,
@@ -644,7 +686,6 @@ impl RuntimeService {
                 },
             );
         }
-        let mut session = session_handle.lock().await;
         let current_line = session.engine.snapshot().current_script_line;
         let run_id = session
             .engine
@@ -654,46 +695,34 @@ impl RuntimeService {
                 _ => None,
             });
         let execution_script = session.current_control_input.clone();
-        let execution_id = match session.script_execution.as_mut() {
-            Some(execution)
-                if matches!(execution.state, ScriptExecutionStateDto::Running { .. }) =>
-            {
-                execution.state = ScriptExecutionStateDto::Running {
+        // A manual or interrupt-only runner must not overwrite the last
+        // script receipt. Every new runner has its own finalization token.
+        let last_script = session
+            .script_execution
+            .as_ref()
+            .and_then(|e| e.run_id.as_ref());
+        if run_id.is_some() || last_script.is_none() {
+            session.script_execution = Some(ScriptExecutionDto {
+                id: execution_id,
+                run_id,
+                script: execution_script,
+                frame_kind: Some("main".into()),
+                frame_name: None,
+                state: ScriptExecutionStateDto::Running {
                     current_line,
                     last_line: None,
                     outcome: None,
-                };
-                execution.run_id = run_id.clone();
-                execution.script = execution_script.clone();
-                execution.id
-            }
-            _ => {
-                let execution_id = Uuid::new_v4();
-                session.script_execution = Some(ScriptExecutionDto {
-                    id: execution_id,
-                    run_id,
-                    script: execution_script,
-                    frame_kind: Some("main".into()),
-                    frame_name: None,
-                    state: ScriptExecutionStateDto::Running {
-                        current_line,
-                        last_line: None,
-                        outcome: None,
-                    },
-                });
-                execution_id
-            }
-        };
-        drop(session);
+                },
+            });
+        }
         Ok(ScriptRunGuard {
             active_script_runs: Arc::clone(&self.active_script_runs),
             id,
-            origin,
-            started_utc,
-            session: session_handle,
+            session: Arc::clone(session_handle),
             execution_id,
             action_generation: origin.starts_with("sdk action").then_some(0),
             released: false,
+            store: Some(Arc::clone(&self.session_store)),
         })
     }
 
@@ -756,7 +785,7 @@ impl RuntimeService {
 
     pub async fn notify_script_halt(&self, id: Uuid) {
         if let Some(run) = self.active_script_runs.lock().get(&id) {
-            let _ = run.halt_tx.send(true);
+            run.halt_tx.send_replace(true);
         }
     }
 
@@ -788,9 +817,6 @@ impl RuntimeService {
             }
             break result;
         };
-        let session = self.get_session(id).await?;
-        let mut session = session.lock().await;
-        let last_line = session.engine.snapshot().current_script_line;
         let outcome = match &result {
             Ok(response) if response.error.is_some() => ScriptOutcomeDto::Error {
                 kind: ScriptErrorKindDto::Runtime,
@@ -814,16 +840,20 @@ impl RuntimeService {
                 message: err.to_string(),
             },
         };
-        if let Some(execution) = session.script_execution.as_mut() {
-            if matches!(execution.state, ScriptExecutionStateDto::Running { .. }) {
-                execution.state = ScriptExecutionStateDto::Stopped {
-                    current_line: None,
-                    last_line,
-                    outcome,
-                };
-            }
-        }
-        drop(session);
+        // The step-until-pause API keeps its cursor for a later resume.
+        let paused = !poll_across_waits
+            && matches!(&result, Ok(response)
+            if response.error.is_none() && !response.completed && !response.halted && response.halt_message.is_none());
+        let handle = Arc::clone(&run_guard.session);
+        self.session_store
+            .checkpoint_script_exit(id, &handle, |session| {
+                let changed = session.finish_execution(run_guard.execution_id, outcome, !paused)?;
+                // Unregister before releasing the session to a terminal poll.
+                run_guard.store = None;
+                drop(run_guard);
+                Ok(changed)
+            })
+            .await?;
         result
     }
 
@@ -833,6 +863,16 @@ impl RuntimeService {
         origin: &'static str,
     ) -> Result<(), SdkError> {
         let run_guard = self.begin_script_run(id, origin).await?;
+        self.spawn_registered_runner(id, origin, run_guard);
+        Ok(())
+    }
+
+    fn spawn_registered_runner(
+        self: &Arc<Self>,
+        id: Uuid,
+        origin: &'static str,
+        run_guard: ScriptRunGuard,
+    ) {
         let service = Arc::clone(self);
         self.spawn_background(async move {
             let started = Instant::now();
@@ -861,7 +901,6 @@ impl RuntimeService {
             }
             service.archive_current_action_run(id).await;
         });
-        Ok(())
     }
 
     pub async fn start_script_runner(
@@ -1018,16 +1057,37 @@ impl RuntimeService {
 
     /// Set active script for a session.
     pub async fn set_script(&self, id: Uuid, script: String) -> Result<String, SdkError> {
-        if let Some(existing) = self.script_run_info(id).await {
-            return Err(SdkError::BadRequest(format!(
-                "script already running for session {id} via {} since {}; halt it before loading a new script",
-                existing.origin, existing.started_utc
-            )));
-        }
+        let (_, normalized, _) = self.load_script(id, script, None).await?;
+        Ok(normalized)
+    }
+
+    pub(crate) async fn start_sdk_script(
+        self: &Arc<Self>,
+        id: Uuid,
+        script: String,
+    ) -> Result<(prayer_actions::RunId, String), SdkError> {
+        let origin = "sdk script";
+        let (run_id, normalized, guard) = self.load_script(id, script, Some(origin)).await?;
+        self.spawn_registered_runner(id, origin, guard.expect("runner requested"));
+        Ok((run_id, normalized))
+    }
+
+    async fn load_script(
+        &self,
+        id: Uuid,
+        script: String,
+        origin: Option<&'static str>,
+    ) -> Result<(prayer_actions::RunId, String, Option<ScriptRunGuard>), SdkError> {
         let mut refreshed_after_stale_identity = false;
-        let normalized = loop {
-            let session = self.get_session(id).await?;
-            let mut session = session.lock().await;
+        let loaded = loop {
+            let handle = self.get_session(id).await?;
+            let mut session = handle.lock().await;
+            if let Some(existing) = self.active_script_runs.lock().get(&id) {
+                return Err(SdkError::BadRequest(format!(
+                    "script already running for session {id} via {} since {}; halt it before loading a new script",
+                    existing.origin, existing.started_utc
+                )));
+            }
             if let Some(claim) = session.engine.normal_lane_claim() {
                 if matches!(
                     claim.owner,
@@ -1054,6 +1114,7 @@ impl RuntimeService {
                         world: &world,
                         runtime: &runtime,
                     });
+            let previous = session.engine.terminal_action_run().cloned();
             let normalized = match session.engine.set_script(&script, state_snapshot) {
                 Ok(normalized) => normalized,
                 Err(err)
@@ -1070,10 +1131,25 @@ impl RuntimeService {
             session.current_control_input = Some(script);
             session.push_status("Script loaded and activated");
             session.last_updated_utc = Utc::now();
-            break normalized;
+            if let Some(run) = previous {
+                self.action_run_history
+                    .lock()
+                    .insert((id, run.run_id.0.clone()), run);
+            }
+            let Some(QueueOwner::PrayerLang { run_id }) =
+                session.engine.normal_lane_claim().map(|claim| claim.owner)
+            else {
+                return Err(SdkError::InvalidRuntimeState(
+                    "script lane claim was not installed".into(),
+                ));
+            };
+            let guard = origin
+                .map(|origin| self.begin_script_run_locked(id, origin, &handle, &mut session))
+                .transpose()?;
+            break (run_id, normalized, guard);
         };
         self.persist_sessions("after script update").await;
-        Ok(normalized)
+        Ok(loaded)
     }
 
     pub async fn engine_snapshot_response(
@@ -1363,7 +1439,13 @@ impl RuntimeService {
         let reason = reason.unwrap_or_else(|| "halt requested".to_string());
         session.engine.clear(&reason);
         let last_line = session.engine.snapshot().current_script_line;
-        if let Some(execution) = session.script_execution.as_mut() {
+        let active = self.active_script_runs.lock().get(&id).cloned();
+        if let Some(execution) = session.script_execution.as_mut().filter(|execution| {
+            active
+                .as_ref()
+                .is_some_and(|run| run.execution_id == execution.id)
+                && matches!(execution.state, ScriptExecutionStateDto::Running { .. })
+        }) {
             execution.state = ScriptExecutionStateDto::Stopped {
                 current_line: None,
                 last_line,
@@ -1376,7 +1458,9 @@ impl RuntimeService {
         session.push_status(reason);
         session.last_updated_utc = Utc::now();
         drop(session);
-        self.notify_script_halt(id).await;
+        if let Some(run) = active {
+            run.halt_tx.send_replace(true);
+        }
         self.persist_sessions("after halt").await;
         Ok(())
     }
@@ -1607,14 +1691,7 @@ impl RuntimeService {
         let Ok(session) = self.get_session(id).await else {
             return;
         };
-        let run = session
-            .lock()
-            .await
-            .engine
-            .execution_checkpoint()
-            .ok()
-            .and_then(|checkpoint| checkpoint.action_run)
-            .filter(|run| run.outcome.is_some());
+        let run = session.lock().await.engine.terminal_action_run().cloned();
         if let Some(run) = run {
             self.action_run_history
                 .lock()
