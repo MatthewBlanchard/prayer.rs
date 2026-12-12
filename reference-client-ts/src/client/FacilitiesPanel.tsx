@@ -92,6 +92,7 @@ function dedupeFacilities(rows: FacilityInfo[]): FacilityInfo[] {
 
 function resultMessage(result: ActionRunOutcome | undefined): string {
   if (!result || result.status === "succeeded") return "Facility action completed.";
+  if (result.status === "queued") return `Facility job ${result.receipt.job_id} queued.`;
   return "message" in result ? result.message : result.reason;
 }
 
