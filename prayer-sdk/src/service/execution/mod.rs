@@ -586,10 +586,13 @@ impl RuntimeService {
         let mut halt_rx = self.script_halt_receiver(id).await;
         debug!("script run started");
 
-        let state_before = {
+        let (state_before, script_claim) = {
             let session = self.get_session(id).await?;
             let session = session.lock().await;
-            if session.has_state {
+            let script_claim = session.engine.normal_lane_claim().filter(|claim| {
+                matches!(claim.owner, prayer_scheduler::QueueOwner::PrayerLang { .. })
+            });
+            let state = if session.has_state {
                 let knowledge = self.knowledge_state.read();
                 Some(ScriptDiffSnapshot::from_scopes(
                     &session.actor.observed,
@@ -597,7 +600,8 @@ impl RuntimeService {
                 ))
             } else {
                 None
-            }
+            };
+            (state, script_claim)
         };
 
         loop {
@@ -615,6 +619,9 @@ impl RuntimeService {
                 Err(err) => return Err(err),
             };
             if !step.executed {
+                if step.halted {
+                    halt_message = step.result_message;
+                }
                 debug!(
                     step = steps_executed,
                     halted = step.halted,
@@ -682,16 +689,22 @@ impl RuntimeService {
             "script run finished"
         );
 
-        let snapshot = self.snapshot(id).await?;
-        let action_run_completed = {
+        let (snapshot, completed) = {
             let session = self.get_session(id).await?;
             let session = session.lock().await;
-            session.engine.action_run_outcome().is_some_and(|outcome| {
-                matches!(
-                    outcome,
-                    prayer_runtime::execution::ActionBatchOutcome::Succeeded
-                )
-            })
+            let snapshot = session.engine.snapshot();
+            // A script produces work lazily. An idle scheduler or another
+            // batch's receipt says nothing about its terminal state.
+            let completed = if let Some(claim) = script_claim {
+                snapshot.is_finished && session.engine.normal_lane_claim().as_ref() != Some(&claim)
+            } else {
+                snapshot.is_finished
+                    || matches!(
+                        session.engine.action_run_outcome(),
+                        Some(prayer_runtime::execution::ActionBatchOutcome::Succeeded)
+                    )
+            };
+            (snapshot, completed)
         };
         let diff = {
             let session = self.get_session(id).await?;
@@ -710,7 +723,7 @@ impl RuntimeService {
         Ok(ExecuteScriptResponse {
             steps_executed,
             halted: snapshot.is_halted,
-            completed: snapshot.is_finished || action_run_completed,
+            completed,
             error,
             halt_message,
             diff,

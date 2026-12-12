@@ -191,6 +191,10 @@ enum PrayerLangDecision {
 
 impl PrayerLangRun {
     fn decide(&mut self, state: ExecutionReadContext<'_>) -> Result<PrayerLangDecision, EngineError> {
+        // The last completed command already retired the linear cursor.
+        if self.is_finished {
+            return Ok(PrayerLangDecision::Complete);
+        }
         let Some(program) = self.analyzed_script.as_ref() else {
             self.is_finished = true;
             return Ok(PrayerLangDecision::Complete);
@@ -236,6 +240,9 @@ impl PrayerLangRun {
     fn load(&mut self, script: &str, state: Option<ExecutionReadContext<'_>>) -> Result<String, EngineError> {
         let initial = AstProgram::parse(script)
             .map_err(|diagnostics| EngineError::Parse(render_diags(script, &diagnostics)))?;
+        if initial.statements.is_empty() {
+            return Err(EngineError::Parse("script must contain a command".into()));
+        }
         let normalized = initial.normalize();
         let parsed = AstProgram::parse(&normalized)
             .map_err(|diagnostics| EngineError::Parse(render_diags(&normalized, &diagnostics)))?;
@@ -407,6 +414,9 @@ impl RuntimeEngine {
         state: Option<ExecutionReadContext<'_>>,
     ) -> Result<String, EngineError> {
         let normalized = self.producer.load(script, state)?;
+        // A previous manual batch must not select the scheduler-only path
+        // or supply an outcome for the newly installed producer.
+        self.action_run = None;
         self.scheduler = Scheduler::new();
         self.action_sequence = 0;
         self.queue_claim = Some(
@@ -482,8 +492,11 @@ impl RuntimeEngine {
                 Ok(Some(command))
             }
             PrayerLangDecision::Complete => {
-                if let Some(claim) = self.queue_claim.take() {
-                    self.scheduler.release(&claim).map_err(|error| EngineError::InvalidState(error.to_string()))?;
+                if let Some(claim) = self.queue_claim.as_ref().filter(|claim| {
+                    matches!(claim.owner, QueueOwner::PrayerLang { .. })
+                }) {
+                    self.scheduler.release(claim).map_err(|error| EngineError::InvalidState(error.to_string()))?;
+                    self.queue_claim = None;
                 }
                 self.events.push(RuntimeEvent::Halted("script complete".into()));
                 Ok(None)
@@ -695,6 +708,27 @@ impl RuntimeEngine {
         }
         self.scheduler.append_interrupts(actions)
             .map_err(|error| EngineError::InvalidState(error.to_string()))
+    }
+
+    /// Stop only the failed producer, leaving interrupts and newer owners alone.
+    pub fn fail_script(&mut self, run_id: &RunId, message: &str) -> Result<(), EngineError> {
+        let Some(claim) = self.queue_claim.as_ref() else {
+            return Ok(());
+        };
+        if matches!(&claim.owner, QueueOwner::PrayerLang { run_id: current } if current == run_id) {
+            self.scheduler.cancel(claim, message)
+                .map_err(|error| EngineError::InvalidState(error.to_string()))?;
+            self.queue_claim = None;
+            self.producer.is_finished = true;
+            self.producer.frames.clear();
+            self.producer.current_script_line = None;
+        }
+        Ok(())
+    }
+
+    /// Retain a finished batch in the caller's history when changing producers.
+    pub fn terminal_action_run(&self) -> Option<&PersistedActionRun> {
+        self.action_run.as_ref().filter(|run| run.outcome.is_some())
     }
 
     pub fn action_run(&self, run_id: &RunId) -> Option<PersistedActionRun> {

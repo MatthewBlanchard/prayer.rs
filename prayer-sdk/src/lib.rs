@@ -1568,29 +1568,9 @@ impl SdkSessionHandle {
         script: impl Into<String>,
     ) -> Result<(RunId, String), SdkError> {
         self.ensure_running()?;
-        let normalized = self
-            .service
-            .set_script(self.id.into_uuid(), script.into())
-            .await?;
-        let run_id = self
-            .service
-            .get_session(self.id.into_uuid())
-            .await?
-            .lock()
-            .await
-            .engine
-            .normal_lane_claim()
-            .and_then(|claim| match claim.owner {
-                QueueOwner::PrayerLang { run_id } => Some(run_id),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                SdkError::InvalidRuntimeState("script lane claim was not installed".into())
-            })?;
         self.service
-            .start_script_runner(self.id.into_uuid(), "sdk script")
-            .await?;
-        Ok((run_id, normalized))
+            .start_sdk_script(self.id.into_uuid(), script.into())
+            .await
     }
 
     async fn halt(&self, reason: Option<String>) -> Result<(), SdkError> {
