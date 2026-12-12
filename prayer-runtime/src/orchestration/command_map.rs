@@ -111,7 +111,6 @@ fn docking_requirement(key: &str) -> DockingRequirement {
     match key {
         "spacemolt/accept_mission"
         | "spacemolt/decline_mission"
-        | "spacemolt/repair_module"
         | "spacemolt/recycle"
         | "spacemolt/load_passenger"
         | "spacemolt/unload_passenger"
@@ -199,23 +198,9 @@ fn payload_name<'a>(command: &str, index: usize, dsl_name: &'a str) -> &'a str {
         ("citizenship_apply" | "citizenship_withdraw" | "citizenship_renounce", 0) => "target",
         ("trade_accept", 0) => "trade_id",
         ("scan_poi", 0) => "poi_id",
-        (
-            "faction_withdraw_invite"
-            | "faction_propose_ally"
-            | "faction_accept_ally"
-            | "faction_remove_ally"
-            | "faction_declare_war"
-            | "faction_propose_peace"
-            | "faction_accept_peace"
-            | "faction_set_enemy"
-            | "faction_remove_enemy"
-            | "faction_cancel_mission",
-            0,
-        ) => "id",
+        ("faction_withdraw_invite" | "faction_cancel_mission", 0) => "id",
         ("faction_prepay_tax", 0) => "amount",
-        ("faction_declare_war" | "faction_propose_peace", 1) => "text",
         ("install_mod" | "uninstall_mod", 0) => "module_id",
-        ("repair_module", 0) => "id",
         ("recycle", 0) => "id",
         ("buy_ship" | "buy_listed_ship", 0) => "listing_id",
         ("commission_ship", 0) => "id",
@@ -312,14 +297,6 @@ mod coverage_tests {
             "trade_accept",
             "faction_leave",
             "faction_withdraw_invite",
-            "faction_propose_ally",
-            "faction_accept_ally",
-            "faction_remove_ally",
-            "faction_declare_war",
-            "faction_propose_peace",
-            "faction_accept_peace",
-            "faction_set_enemy",
-            "faction_remove_enemy",
             "faction_prepay_tax",
             "faction_cancel_mission",
             "espionage",
@@ -334,5 +311,23 @@ mod coverage_tests {
                 "{command}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn retired_actions_cannot_be_dispatched_or_silently_redirected() {
+    for name in [
+        "repair_module",
+        "faction_propose_ally",
+        "faction_accept_ally",
+        "faction_remove_ally",
+        "faction_declare_war",
+        "faction_propose_peace",
+        "faction_accept_peace",
+        "faction_set_enemy",
+        "faction_remove_enemy",
+    ] {
+        assert!(resolve_command(name).is_err(), "{name}");
     }
 }

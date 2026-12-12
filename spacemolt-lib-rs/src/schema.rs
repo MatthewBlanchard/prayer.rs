@@ -58,8 +58,9 @@ impl CatalogResponseItemsItem {
             Self::Item(value) => &value.id,
             Self::Module(value) => &value.id,
             Self::ShipClass(value) => &value.id,
+            Self::MobileBaseShipClass(value) => &value.id,
             Self::Skill(value) => &value.id,
-            Self::Recipe(value) => &value.id,
+            Self::CatalogRecipe(value) => &value.id,
             Self::FacilityDefinition(value) => &value.id,
         }
     }
@@ -70,8 +71,9 @@ impl CatalogResponseItemsItem {
             Self::Item(value) => &value.name,
             Self::Module(value) => &value.name,
             Self::ShipClass(value) => &value.name,
+            Self::MobileBaseShipClass(value) => &value.name,
             Self::Skill(value) => &value.name,
-            Self::Recipe(value) => &value.name,
+            Self::CatalogRecipe(value) => &value.name,
             Self::FacilityDefinition(value) => &value.name,
         }
     }

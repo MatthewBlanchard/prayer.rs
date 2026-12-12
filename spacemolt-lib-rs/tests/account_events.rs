@@ -115,7 +115,8 @@ fn observation_snapshot() -> Value {
         "active_scan": false,
         "unknown_signature": false,
         "nearby": [{ "player_id": "p1", "username": "Nova", "in_combat": false }],
-        "system_agents": [],
+        "ship_counts": {"earth_station": 1},
+        "offline_collapsed": 4,
         "cloaked_contacts": []
     })
 }
@@ -286,12 +287,25 @@ async fn subscribe_observation_bridges_presence_into_location() {
             "poi_id": "earth_station",
             "system_id": "sol",
             "tick": 5,
+            "active_scan": false,
             "unknown_signature": false,
             "nearby_changed": [{ "player_id": "p2", "username": "Rex", "in_combat": true }],
             "nearby_departed": ["p1"]
         })),
     });
 
+    let view = account.observation().expect("observation");
+    assert_eq!(view.ship_counts.get("earth_station"), Some(&1));
+    assert_eq!(account.state_snapshot()["location"]["offline_collapsed"], 4);
+    socket.server_send(RawFrame {
+        kind: "observation_update".into(),
+        request_id: None,
+        payload: Some(json!({
+            "poi_id": "earth_station", "system_id": "sol", "tick": 6,
+            "active_scan": false, "unknown_signature": false, "ship_counts": {}
+        })),
+    });
+    assert!(account.observation().unwrap().ship_counts.is_empty());
     assert_eq!(
         account.state_snapshot()["location"]["nearby_players"][0]["username"],
         "Rex"
@@ -308,6 +322,18 @@ async fn subscribe_observation_bridges_presence_into_location() {
         .expect("serialize observed player")["username"],
         "Rex"
     );
+    for poi in ["old_station", "earth_station"] {
+        socket.server_send(RawFrame {
+            kind: "observation_update".into(),
+            request_id: None,
+            payload: Some(json!({
+                "poi_id": poi, "system_id": "sol", "tick": 7,
+                "unknown_signature": false, "active_scan": false, "ended": true
+            })),
+        });
+        assert_eq!(account.observation_subscribed(), poi != "earth_station");
+        assert_eq!(account.observation().is_some(), poi != "earth_station");
+    }
 }
 
 #[tokio::test]
@@ -417,4 +443,30 @@ async fn reconnect_restores_active_market_subscription_before_reconnected_event(
         .expect("reconnected notification");
     assert!(account.market_subscribed());
     assert!(account.market("earth_station").is_some());
+}
+
+#[tokio::test]
+async fn recipient_refuel_updates_cached_ship_and_notifies_listeners() {
+    let (account, socket) = connected().await;
+    socket.server_send(RawFrame {
+        kind: "action_result".into(),
+        request_id: None,
+        payload: Some(json!({"result":{"ship":{"id":"ship-a","fuel":75,"max_fuel":100}}})),
+    });
+    let changed = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&changed);
+    account.on_state_change(move |sections| recorded.lock().unwrap().extend_from_slice(sections));
+    for _ in 0..2 {
+        socket.server_send(RawFrame {
+            kind: "refueled_by".into(),
+            request_id: None,
+            payload: Some(json!({"source_player_id":"donor","source_username":"Donor",
+                                 "fuel":10,"fuel_now":85,"fuel_max":100})),
+        });
+        assert_eq!(
+            account.state_snapshot()["ship"],
+            json!({"id":"ship-a","fuel":85,"max_fuel":100})
+        );
+    }
+    assert!(changed.lock().unwrap().contains(&StateSection::Ship));
 }

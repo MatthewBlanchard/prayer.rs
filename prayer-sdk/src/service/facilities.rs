@@ -323,14 +323,13 @@ impl RuntimeService {
                 Some(spacemolt_lib_rs::schema::FacilityResponse::FacilityFactionOwnedResponse(
                     spacemolt_lib_rs::schema::FacilityFactionOwnedResponse {
                         faction_id,
-                        total_rent_per_cycle,
-                        arrears_owed,
+                        faction_rent,
                         ..
                     },
                 )) => (
                     Some(faction_id.clone()),
-                    Some(*total_rent_per_cycle),
-                    *arrears_owed,
+                    Some(faction_rent.total_rent_per_cycle),
+                    faction_rent.arrears_owed,
                 ),
                 _ => (None, None, None),
             };

@@ -180,8 +180,17 @@ struct MarketRead {
     generation: u64,
 }
 
+#[derive(Default)]
+struct WalletSync {
+    revision: u64,
+    pending: bool,
+    last_fill: i64,
+    retry_at: Option<std::time::Instant>,
+}
+
 struct AccountInner {
     generation: u64,
+    wallet: WalletSync,
     cache: StateCache,
     correlator: Correlator,
     emitter: TypedEmitter,
@@ -718,6 +727,7 @@ impl Account {
         }));
         scoped.commands().spacemolt_market().view_market_depth(Some(
             crate::commands::SpacemoltMarketViewMarketParams {
+                base_id: None,
                 item_id: Some(item.into()),
                 since: None,
                 category: None,
@@ -825,6 +835,41 @@ impl Account {
     pub fn skills(&self) -> Option<HashMap<String, crate::schema::V2GameStateSkillsValue>> {
         self.state().skills().ok().flatten()
     }
+    /// Catch a missed push on reconnect, once per new personal fill.
+    pub fn observe_exchange_fill(&self, id: i64) {
+        let mut inner = self.inner.lock().expect("account");
+        if id > inner.wallet.last_fill {
+            inner.wallet.last_fill = id;
+            inner.wallet.invalidate();
+        }
+    }
+
+    /// Drain coalesced fill notifications. Never derive cash from trade totals.
+    pub async fn reconcile_wallet(&self) -> Result<(), ClientError> {
+        let revision = {
+            let mut inner = self.inner.lock().expect("account");
+            let now = std::time::Instant::now();
+            if !inner.wallet.pending || inner.wallet.retry_at.is_some_and(|t| now < t) {
+                return Ok(());
+            }
+            inner.wallet.retry_at = Some(now + Duration::from_secs(15));
+            inner.wallet.revision
+        };
+        let response = self.query("spacemolt", "get_player", None).await?;
+        let state = response
+            .structured_content
+            .as_ref()
+            .unwrap_or(&response.result);
+        let mut inner = self.inner.lock().expect("account");
+        if inner.wallet.revision == revision {
+            let changed = inner.apply_balance(state);
+            if !changed.is_empty() {
+                emit_state_change(&inner.state_listeners, &changed);
+            }
+        }
+        Ok(())
+    }
+
     pub fn credits(&self) -> Option<i64> {
         self.state().credits()
     }
@@ -844,7 +889,7 @@ impl Account {
             if snapshot.is_object() {
                 let (listeners, changed) = {
                     let mut inner = account.inner.lock().expect("account");
-                    let changed = inner.cache.seed(&snapshot);
+                    let changed = inner.seed_snapshot(&snapshot);
                     apply_silent_subscription_drops(&mut inner);
                     (inner.state_listeners.clone(), changed)
                 };
@@ -895,6 +940,7 @@ impl Account {
                         ("get_active_missions", &[StateSection::Missions][..])
                     }
                 };
+                let wallet_revision = account.inner.lock().expect("account").wallet.revision;
                 let result = account.query("spacemolt", action, None).await?;
                 let snapshot = result
                     .structured_content
@@ -903,7 +949,25 @@ impl Account {
                 let (listeners, changed) = {
                     let mut inner = account.inner.lock().expect("account");
                     let mut changed = Vec::new();
+                    if inner.wallet.revision == wallet_revision
+                        && matches!(action, "get_ship" | "get_cargo" | "get_location")
+                    {
+                        changed.extend(inner.apply_balance(&snapshot));
+                    }
                     for candidate in returned.iter().copied() {
+                        if candidate == StateSection::Player {
+                            if inner.wallet.revision != wallet_revision {
+                                continue;
+                            }
+                            if snapshot
+                                .pointer("/player/credits")
+                                .and_then(Value::as_i64)
+                                .is_some()
+                            {
+                                inner.wallet.revision = inner.wallet.revision.wrapping_add(1);
+                                inner.wallet.pending = false;
+                            }
+                        }
                         let value = lean_section_value(candidate, &snapshot);
                         if let Some(value) = value {
                             changed.extend(inner.cache.replace_section(
@@ -1177,7 +1241,7 @@ impl Account {
         };
         let changed = {
             let mut inner = self.inner.lock().expect("account");
-            inner.cache.seed(&snapshot)
+            inner.seed_snapshot(&snapshot)
         };
         if !changed.is_empty() {
             let listeners = self.inner.lock().expect("account").state_listeners.clone();
@@ -1668,9 +1732,11 @@ impl Account {
                     None,
                 )));
             };
-            let rx = inner
-                .correlator
-                .await_mutation(request_id.clone(), Some(on_ack));
+            let rx = inner.correlator.await_mutation_for(
+                request_id.clone(),
+                Some(on_ack),
+                tool == "spacemolt_facility" && action == "job_add",
+            );
             if let Err(err) = socket.send(InboundFrame {
                 tool,
                 action,
@@ -2245,9 +2311,67 @@ impl AccountInner {
     }
 }
 
+impl WalletSync {
+    fn invalidate(&mut self) {
+        self.pending = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
+
+impl AccountInner {
+    fn seed_snapshot(&mut self, snapshot: &Value) -> Vec<StateSection> {
+        // A complete snapshot supersedes any wallet read started before it.
+        self.wallet.revision = self.wallet.revision.wrapping_add(1);
+        if snapshot
+            .pointer("/player/credits")
+            .and_then(Value::as_i64)
+            .is_some()
+        {
+            self.wallet.pending = false;
+        }
+        self.cache.seed(snapshot)
+    }
+
+    // Only the V2 state envelope carries a balance. Never read details.credits,
+    // total_earned, escrow or an exchange notification as an absolute balance.
+    fn apply_balance(&mut self, state: &Value) -> Vec<StateSection> {
+        let Some(credits) = state
+            .pointer("/player/credits")
+            .or_else(|| state.get("credits"))
+            .and_then(Value::as_i64)
+        else {
+            return Vec::new();
+        };
+        let Some(player) = self.cache.player().ok().flatten() else {
+            return Vec::new();
+        };
+        if let Some(id) = state
+            .pointer("/player/id")
+            .or_else(|| state.get("id"))
+            .and_then(Value::as_str)
+        {
+            if player.id.as_deref() != Some(id) {
+                return Vec::new();
+            }
+        }
+        self.wallet.revision = self.wallet.revision.wrapping_add(1);
+        self.wallet.pending = false;
+        if player.credits == Some(credits) {
+            return Vec::new();
+        }
+        self.cache.patch_section(
+            StateSection::Player,
+            [("credits".to_owned(), Value::from(credits))]
+                .into_iter()
+                .collect(),
+        )
+    }
+}
+
 impl Default for AccountInner {
     fn default() -> Self {
         Self {
+            wallet: WalletSync::default(),
             cache: StateCache::default(),
             generation: 0,
             correlator: Correlator::default(),
@@ -2303,7 +2427,7 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
                     resolve_pending_auth(&mut inner, pending, payload.clone());
                     return;
                 }
-                inner.cache.seed(payload);
+                inner.seed_snapshot(payload);
                 inner.authenticated = true;
             }
             return;
@@ -2367,6 +2491,26 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
             );
             if let Some(delta) = delta {
                 let mut changed = inner.cache.apply_delta(delta);
+                let balance = inner.apply_balance(delta);
+                merge_changed(&mut changed, balance);
+                if matches!(
+                    command.rsplit('/').next(),
+                    Some(
+                        "buy"
+                            | "sell"
+                            | "create_buy_order"
+                            | "create_sell_order"
+                            | "cancel_order"
+                            | "modify_order"
+                    )
+                ) && delta
+                    .pointer("/player/credits")
+                    .or_else(|| delta.get("credits"))
+                    .and_then(Value::as_i64)
+                    .is_none()
+                {
+                    inner.wallet.invalidate();
+                }
                 if delta.get(StateSection::Location.as_str()).is_some() {
                     apply_silent_subscription_drops(&mut inner);
                     merge_changed(&mut changed, bridge_observation_to_location(&mut inner));
@@ -2388,6 +2532,27 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
                 );
             }
         }
+        "exchange_fill" => {
+            inner.wallet.invalidate();
+            emit_state_change(&inner.state_listeners, &[StateSection::Player]);
+        }
+        "refueled_by" => {
+            if let Some(update) = frame.payload.as_ref().and_then(|payload| {
+                serde_json::from_value::<crate::schema::NotificationRefueledBy>(payload.clone())
+                    .ok()
+            }) {
+                let changed = inner.cache.patch_section(
+                    StateSection::Ship,
+                    serde_json::Map::from_iter([
+                        ("fuel".to_owned(), Value::from(update.fuel_now)),
+                        ("max_fuel".to_owned(), Value::from(update.fuel_max)),
+                    ]),
+                );
+                if !changed.is_empty() {
+                    emit_state_change(&inner.state_listeners, &changed);
+                }
+            }
+        }
         "market_update" => {
             if let Some(payload) = frame.payload.as_ref() {
                 if let Ok(update) = serde_json::from_value(payload.clone()) {
@@ -2397,12 +2562,28 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
         }
         "observation_update" => {
             if let Some(payload) = frame.payload.as_ref() {
-                if let Ok(update) = serde_json::from_value(payload.clone()) {
-                    inner.observation_cache.apply_update(update);
-                }
-                let changed = bridge_observation_to_location(&mut inner);
-                if !changed.is_empty() {
-                    emit_state_change(&inner.state_listeners, &changed);
+                if let Ok(update) = serde_json::from_value::<
+                    crate::schema::NotificationObservationUpdate,
+                >(payload.clone())
+                {
+                    // A late terminal frame must not clear a new watch at another POI.
+                    if inner.subscribed_observation_poi_id.as_deref()
+                        == Some(update.poi_id.as_str())
+                    {
+                        inner
+                            .observation_cache
+                            .apply_update(update, payload.get("ship_counts").is_some());
+                        if inner.observation_cache.current().is_none() {
+                            inner.observation_subscribed = false;
+                            inner.observation_active_scan = false;
+                            inner.subscribed_observation_poi_id = None;
+                        } else {
+                            let changed = bridge_observation_to_location(&mut inner);
+                            if !changed.is_empty() {
+                                emit_state_change(&inner.state_listeners, &changed);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2467,17 +2648,19 @@ fn bridge_observation_to_location(inner: &mut AccountInner) -> Vec<StateSection>
     let Some(view) = inner.observation_cache.current() else {
         return Vec::new();
     };
-    let nearby_players = view
-        .nearby
-        .values()
-        .filter_map(|player| serde_json::to_value(player).ok())
-        .collect::<Vec<_>>();
-    let mut patch = serde_json::Map::new();
-    patch.insert(
-        "nearby_player_count".to_string(),
-        Value::from(nearby_players.len()),
-    );
-    patch.insert("nearby_players".to_string(), Value::Array(nearby_players));
+    let mut players: Vec<_> = view.nearby.values().collect();
+    players.sort_by_key(|p| (p.offline.unwrap_or(false), &p.username));
+    let patch = serde_json::json!({
+        "nearby_player_count": players.len(), "nearby_players": players,
+        "nearby_pirate_count": view.pirates.len(), "nearby_pirates": view.pirates.values().collect::<Vec<_>>(),
+        "nearby_empire_npc_count": view.empire_npcs.len(), "nearby_empire_npcs": view.empire_npcs.values().collect::<Vec<_>>(),
+        "nearby_prize_count": view.prizes.len(), "nearby_prizes": view.prizes.values().collect::<Vec<_>>(),
+        "nearby_repeaters": view.repeaters.values().collect::<Vec<_>>(),
+        "offline_collapsed": view.offline_collapsed, "unknown_signature": view.unknown_signature,
+    });
+    let Value::Object(patch) = patch else {
+        unreachable!()
+    };
     inner.cache.patch_section(StateSection::Location, patch)
 }
 
@@ -2502,7 +2685,7 @@ fn resolve_pending_auth(inner: &mut AccountInner, pending: PendingAuth, state: V
     inner.login_payload = Some(state.clone());
     match pending.tx {
         PendingAuthTx::Login(tx) => {
-            let changed = inner.cache.seed(&state);
+            let changed = inner.seed_snapshot(&state);
             inner.authenticated = true;
             if !changed.is_empty() {
                 emit_state_change(&inner.state_listeners, &changed);
@@ -2511,7 +2694,7 @@ fn resolve_pending_auth(inner: &mut AccountInner, pending: PendingAuth, state: V
         }
         PendingAuthTx::Register(tx) => {
             if let Some(registered) = pending.registered {
-                let changed = inner.cache.seed(&state);
+                let changed = inner.seed_snapshot(&state);
                 inner.authenticated = true;
                 if !changed.is_empty() {
                     emit_state_change(&inner.state_listeners, &changed);

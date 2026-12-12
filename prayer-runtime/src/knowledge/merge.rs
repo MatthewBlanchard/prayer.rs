@@ -18,10 +18,10 @@ pub fn merge_agent_sighting(
             let mut updated = fresh.clone();
             updated.first_seen_unix = existing.first_seen_unix.min(fresh.first_seen_unix);
             updated.times_seen = existing.times_seen.saturating_add(1);
-            if updated.contact.player_id.is_none() {
+            if updated.contact.player_id.is_empty() {
                 updated.contact.player_id = existing.contact.player_id.clone();
             }
-            if updated.contact.username.is_none() {
+            if updated.contact.username.is_empty() {
                 updated.contact.username = existing.contact.username.clone();
             }
             let observable_changed = {

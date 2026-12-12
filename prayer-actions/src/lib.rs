@@ -382,6 +382,8 @@ pub enum Action {
         quantity: u64,
     },
     Repair(ServiceTransferRequest),
+    // Retain deserialization of old queues without advertising retired commands.
+    #[schemars(skip)]
     RepairModule {
         module: String,
     },
@@ -480,29 +482,38 @@ pub enum Action {
     FactionWithdrawInvite {
         player: String,
     },
+    // Retain deserialization of old queues without advertising retired commands.
+    #[schemars(skip)]
     FactionProposeAlly {
         faction: String,
     },
+    #[schemars(skip)]
     FactionAcceptAlly {
         faction: String,
     },
+    #[schemars(skip)]
     FactionRemoveAlly {
         faction: String,
     },
+    #[schemars(skip)]
     FactionDeclareWar {
         faction: String,
         reason: Option<String>,
     },
+    #[schemars(skip)]
     FactionProposePeace {
         faction: String,
         message: Option<String>,
     },
+    #[schemars(skip)]
     FactionAcceptPeace {
         faction: String,
     },
+    #[schemars(skip)]
     FactionSetEnemy {
         faction: String,
     },
+    #[schemars(skip)]
     FactionRemoveEnemy {
         faction: String,
     },

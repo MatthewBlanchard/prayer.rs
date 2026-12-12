@@ -422,7 +422,7 @@ pub fn project_survey_system_galaxy(
             ..Default::default()
         },
     );
-    for key in ["newly_revealed", "already_revealed"] {
+    for key in ["deposits", "newly_revealed", "already_revealed"] {
         for poi in details
             .get(key)
             .and_then(serde_json::Value::as_array)
@@ -431,7 +431,9 @@ pub fn project_survey_system_galaxy(
         {
             if let Some(mut record) = poi_record_from_json(system_id, poi, observed_at, false) {
                 record.resources = resources_from_json(poi.get("resources"));
-                record.resources_complete = true;
+                record.resources_complete = poi
+                    .get("resources")
+                    .is_some_and(serde_json::Value::is_array);
                 galaxy.poi_records.insert(record.id.clone(), record);
             }
         }
@@ -843,7 +845,7 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::json;
-    use spacemolt_lib_rs::state::{MarketBook, ObservationView, ObservedPlayer};
+    use spacemolt_lib_rs::state::{MarketBook, ObservationView};
 
     #[test]
     fn projects_core_status_from_account_sections() {
@@ -870,8 +872,8 @@ mod tests {
                 "docked_at": "earth_station",
                 "poi_type": "station",
                 "resources": [
-                    {"item_id": "iron_ore", "item_name": "Iron Ore"},
-                    {"item_id": "copper_ore", "item_name": "Copper Ore"}
+                    {"item_id": "iron_ore", "item_name": "Iron Ore", "richness": 100, "remaining": 50},
+                    {"item_id": "copper_ore", "item_name": "Copper Ore", "richness": 100, "remaining": 50}
                 ]
             },
             "cargo": [{ "item_id": "iron_ore", "quantity": 7 }]
@@ -907,7 +909,7 @@ mod tests {
         cache.seed(&json!({
             "player": { "id": "player_1", "username": "Scout" },
             "skills": {
-                "mining": { "name": "Mining", "level": 4, "xp": 120, "nextLevelXp": 200 }
+                "mining": { "name": "Mining", "level": 4, "xp": 120, "next_level_xp": 200 }
             },
             "modules": [
                 { "module_id": "mod_1", "type_id": "afterburner" }
@@ -1110,19 +1112,14 @@ mod tests {
                 tick: 42,
                 nearby: HashMap::from([(
                     "player_2".to_string(),
-                    ObservedPlayer::NearbyUpdate(
-                        serde_json::from_value(serde_json::json!({
-                            "player_id": "player_2",
-                            "username": "Neighbor",
-                            "in_combat": false
-                        }))
-                        .expect("valid nearby player"),
-                    ),
+                    serde_json::from_value(serde_json::json!({
+                        "player_id": "player_2",
+                        "username": "Neighbor",
+                        "in_combat": false
+                    }))
+                    .expect("valid nearby player"),
                 )]),
-                system: HashMap::new(),
-                cloaked: HashMap::new(),
-                unknown_signature: false,
-                active_scan: false,
+                ..Default::default()
             },
         );
 
@@ -1267,6 +1264,10 @@ mod tests {
         };
         let survey = project_executed_command(&survey).expect("typed survey");
         let galaxy = survey[0].world.galaxy.as_ref();
+        assert_eq!(
+            galaxy.poi_records["chart"].resources[0].resource_id,
+            "copper_ore"
+        );
         assert_eq!(
             galaxy.poi_records["deep"].resources[0].resource_id,
             "iridium"

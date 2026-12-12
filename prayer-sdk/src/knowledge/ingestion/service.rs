@@ -217,6 +217,10 @@ impl RuntimeService {
             SdkError::BadRequest("SpaceMolt account is not connected".to_string())
         })?;
 
+        // Missing cash deltas must not fail or repeat a successful mutation.
+        if let Err(error) = account.reconcile_wallet().await {
+            tracing::debug!(%id, %error, "wallet refresh deferred");
+        }
         let account_state = account.state();
         let snapshot_sections = account_state.section_count();
         let location = account_state.location().ok().flatten().unwrap_or_default();
@@ -521,7 +525,7 @@ impl RuntimeService {
             }
         };
         let docked_passengers_fetched = if projected.bot.location.docked_at.is_some() {
-            match commands.list_station_passengers().await {
+            match commands.list_station_passengers(None).await {
                 Ok(response) => match response.structured_content {
                     Some(passengers) => {
                         crate::spacemolt_projection::project_station_passengers(

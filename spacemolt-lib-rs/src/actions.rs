@@ -144,7 +144,7 @@ mod tests {
         );
         assert_eq!(
             param_ty("spacemolt/craft", "jobs"),
-            Some("{ deliver_to?: string; facility_id?: string; items?: { item_id: string; quantity: integer }[]; label?: string; package_id?: string; preset?: string; quantity?: integer; recipe_id: string; source?: string; target?: string }[]")
+            Some("{ deliver_to?: string; facility_id?: string; items?: { item_id: string; quantity: integer }[]; label?: string; output_package_label?: string; package_id?: string; package_ids?: string[]; preset?: string; quantity?: integer; recipe_id: string; source?: string; target?: string }[]")
         );
     }
 
@@ -160,7 +160,7 @@ mod tests {
 
         assert_eq!(
             types.ty,
-            "(\"chat\" | \"combat\" | \"trade\" | \"market\" | \"crafting\" | \"system\")[]"
+            "(\"chat\" | \"combat\" | \"trade\" | \"market\" | \"crafting\" | \"observation\" | \"system\")[]"
         );
     }
 

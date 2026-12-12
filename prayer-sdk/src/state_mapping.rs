@@ -888,8 +888,8 @@ pub fn map_social_bots(sightings: Vec<AgentSightingData>) -> SocialResponse {
         .map(|s| SocialBotDto {
             actor_kind: "player".to_string(),
             synthetic: false,
-            player_id: s.contact.player_id,
-            username: s.contact.username.unwrap_or_default(),
+            player_id: Some(s.contact.player_id),
+            username: s.contact.username,
             faction_id: s.contact.faction_id,
             faction_tag: s.contact.faction_tag,
             clan_tag: s.contact.clan_tag,
@@ -898,7 +898,7 @@ pub fn map_social_bots(sightings: Vec<AgentSightingData>) -> SocialResponse {
             status_message: s.contact.status_message,
             primary_color: s.contact.primary_color,
             secondary_color: s.contact.secondary_color,
-            in_combat: s.contact.in_combat.unwrap_or(false),
+            in_combat: s.contact.in_combat,
             offline: s.contact.offline.unwrap_or(false),
             last_seen_system: s.last_seen_system,
             first_seen_utc: utc_from_unix(s.first_seen_unix),
@@ -1629,7 +1629,7 @@ fn map_shipyard_showroom(catalog: &CatalogData) -> Vec<RuntimeShipyardShowroomEn
 
 fn make_shipyard_showroom_entry(
     id: &str,
-    source: Option<&spacemolt_lib_rs::schema::ShipClass>,
+    source: Option<&spacemolt_lib_rs::schema::CatalogShip>,
 ) -> Option<RuntimeShipyardShowroomEntryDto> {
     if source.and_then(|ship| ship.hidden).unwrap_or(false) {
         return None;

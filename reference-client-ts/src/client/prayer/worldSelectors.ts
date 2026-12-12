@@ -42,8 +42,7 @@ export interface FacilityResponseWire {
   public_facilities?: FacilityWire[];
   faction_facilities?: FacilityWire[];
   facilities?: FacilityWire[];
-  total_rent_per_cycle?: number | null;
-  arrears_owed?: number | null;
+  faction_rent?: { total_rent_per_cycle: number; arrears_owed?: number | null } | null;
 }
 export type PassengerBoardWire = PassengerState;
 export type SalvageLootableWire = SpaceLootInfo;
@@ -152,7 +151,7 @@ export function selectCatalog(catalog: GalaxyCatalog | null): CatalogState | nul
       ingredients: [],
       inputs: [],
       outputs: [],
-      requiredSkills: "required_skills" in item ? (item.required_skills ?? {}) : {},
+      requiredSkills: {},
       recipeIds: [],
       source: item,
     })),
@@ -365,8 +364,8 @@ export function selectFacilities(
     factionCurrent,
     factionOwned,
     factionId,
-    factionRentPerCycle: factionResponse && "total_rent_per_cycle" in factionResponse ? factionResponse.total_rent_per_cycle : null,
-    factionArrearsOwed: factionResponse && "arrears_owed" in factionResponse ? (factionResponse.arrears_owed ?? null) : null,
+    factionRentPerCycle: factionResponse && "faction_rent" in factionResponse ? (factionResponse.faction_rent?.total_rent_per_cycle ?? null) : null,
+    factionArrearsOwed: factionResponse && "faction_rent" in factionResponse ? (factionResponse.faction_rent?.arrears_owed ?? null) : null,
     types,
     errors: [],
   };
@@ -576,7 +575,7 @@ function selectSalvageLootable(value: SalvageLootableWire): SalvageLootable {
       typeId: module.type_id ?? "",
       name: module.name ?? module.type_id ?? module.id ?? "",
       moduleType: module.type ?? "",
-      wear: module.wear ?? null,
+      wear: null,
     })),
     salvageValue: value.salvage_value ?? null,
     createdAt: value.created_at ?? null,

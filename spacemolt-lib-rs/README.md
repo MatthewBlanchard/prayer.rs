@@ -30,6 +30,27 @@ empty side, `view_market_depth` uses the same request and returns a
 `MarketDepthResponse`. Its `MarketDepthItem` sides are `None` when omitted
 and `Some(vec![])` when explicitly empty.
 
+## Migrating to SpaceMolt v0.775.0
+
+Use the generated `spacemolt_faction().treaty_*` methods for treaties.
+The protocol's `Query` classification means a synchronous response. Some
+synchronous operations change state, so check the command's documentation
+before calling it. Prayer no longer offers the old alliance, war, peace,
+enemy or module repair helpers. Existing queued actions remain decodable.
+They do not translate into treaty commitments.
+
+The catalog cache returns `CatalogShip` and `CatalogRecipe`. Ship build
+materials are indexed by item ID. The bulk map uses `MapDataSystem.id`.
+Observation watches now track nearby identities and aggregate ship counts
+by POI. A missing count update preserves the previous counts, while an
+explicit empty map clears them.
+
+After an exchange fill, `Account::reconcile_wallet` coalesces pending
+balance reads. Prayer invokes it during state refresh. If a reconnect missed
+a notification, pass the newest personal fill event ID to
+`Account::observe_exchange_fill` before reconciling. A facility enqueue
+with an ambiguous receipt needs a queue check before any resubmission.
+
 ## Development
 
 From the repository root:

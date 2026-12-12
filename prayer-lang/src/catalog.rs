@@ -32,14 +32,6 @@ pub const COMMAND_DOCS: &[(&str, &str)] = &[
     ("trade_offer", "Offer and request structured item quantities or credits with another player."),
     ("faction_leave", "Leave the current faction."),
     ("faction_withdraw_invite", "Withdraw a faction invitation."),
-    ("faction_propose_ally", "Propose an alliance with a faction."),
-    ("faction_accept_ally", "Accept an alliance proposal."),
-    ("faction_remove_ally", "Dissolve a faction alliance."),
-    ("faction_declare_war", "Declare war on a faction with an optional reason."),
-    ("faction_propose_peace", "Propose peace with an optional message."),
-    ("faction_accept_peace", "Accept a faction peace proposal."),
-    ("faction_set_enemy", "Mark a faction as an enemy."),
-    ("faction_remove_enemy", "Return an enemy faction to neutral."),
     ("faction_prepay_tax", "Prepay corporate tax from the faction treasury."),
     ("faction_cancel_mission", "Cancel a posted faction mission."),
     ("espionage", "Gather intelligence at the current station."),
@@ -181,7 +173,6 @@ pub const COMMAND_DOCS: &[(&str, &str)] = &[
     ),
     // Ship management
     ("repair", "Repair your ship's hull at the current location."),
-    ("repair_module", "Repair a module instance currently in cargo."),
     ("recycle", "Recycle a recipe's output items. Quantity defaults to 1."),
     ("refuel", "Navigate to the nearest station and refuel your ship."),
     (
@@ -295,44 +286,6 @@ pub fn default_command_catalog() -> HashMap<String, CommandSpec> {
             vec![arg("player", ArgType::Any, true)],
         ),
         (
-            "faction_propose_ally",
-            vec![arg("faction", ArgType::Any, true)],
-        ),
-        (
-            "faction_accept_ally",
-            vec![arg("faction", ArgType::Any, true)],
-        ),
-        (
-            "faction_remove_ally",
-            vec![arg("faction", ArgType::Any, true)],
-        ),
-        (
-            "faction_declare_war",
-            vec![
-                arg("faction", ArgType::Any, true),
-                arg("reason", ArgType::Any, false),
-            ],
-        ),
-        (
-            "faction_propose_peace",
-            vec![
-                arg("faction", ArgType::Any, true),
-                arg("message", ArgType::Any, false),
-            ],
-        ),
-        (
-            "faction_accept_peace",
-            vec![arg("faction", ArgType::Any, true)],
-        ),
-        (
-            "faction_set_enemy",
-            vec![arg("faction", ArgType::Any, true)],
-        ),
-        (
-            "faction_remove_enemy",
-            vec![arg("faction", ArgType::Any, true)],
-        ),
-        (
             "faction_prepay_tax",
             vec![arg("quantity", ArgType::Integer, true)],
         ),
@@ -428,13 +381,6 @@ pub fn default_command_catalog() -> HashMap<String, CommandSpec> {
                 arg("item", ArgType::ItemId, false),
                 arg("quantity", ArgType::Integer, false),
             ],
-        ),
-    );
-    commands.insert(
-        "repair_module".to_string(),
-        command(
-            "repair_module",
-            vec![arg("module", ArgType::ModuleId, true)],
         ),
     );
     commands.insert(

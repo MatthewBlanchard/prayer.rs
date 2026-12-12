@@ -173,6 +173,11 @@ async fn original_intel_literals_and_query_signature_still_compile() {
         remaining_display: None,
     };
     let poi = IntelPoi {
+        deep_core: None,
+        hazard: None,
+        mines: vec![],
+        mines_read_at_tick: None,
+        read_at_tick: None,
         base_id: None,
         base_name: None,
         class: None,
@@ -211,4 +216,36 @@ async fn original_intel_literals_and_query_signature_still_compile() {
     let _query: CommandFuture<TypedQueryResult<FactionQueryIntelResponse>> =
         account.commands().spacemolt_intel().query_intel(None);
     assert_eq!(response.entries[0].pois[0].resources[0].remaining, 0);
+}
+
+#[tokio::test]
+async fn facility_queue_only_normalizes_confirmed_empty_lists() {
+    let (account, socket) = connected().await;
+    for (facility, count, jobs, empty) in [
+        ("factory", 0, json!([]), true),
+        ("factory", 0, json!(null), true),
+        ("other", 0, json!(null), false),
+        ("factory", 1, json!(null), false),
+        ("factory", 0, json!("unknown"), false),
+    ] {
+        let pending = account.commands().spacemolt_facility().job_list(
+            spacemolt_lib_rs::commands::SpacemoltFacilityJobListParams {
+                facility_id: "factory".into(),
+            },
+        );
+        socket.server_send(RawFrame {
+            kind: "result".into(),
+            request_id: Some(socket.last_request_id()),
+            payload: Some(json!({"result":"ok","structuredContent":{
+                "action":"job_list","facility_id":facility,"venue":"station",
+                "total_jobs":count,"jobs":jobs
+            }})),
+        });
+        let result = pending.await;
+        if empty {
+            assert!(result.unwrap().into_typed().unwrap().jobs.is_empty());
+        } else {
+            assert!(result.is_err());
+        }
+    }
 }

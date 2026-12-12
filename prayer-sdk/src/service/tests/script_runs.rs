@@ -50,6 +50,17 @@ async fn bot_with_job_response(
                     if kind == "hold" {
                         continue;
                     }
+                    if kind == "action_result" && payload["command"] == "facility" {
+                        server.server_send(RawFrame {
+                            kind: "result".into(),
+                            request_id: request.request_id.clone(),
+                            payload: Some(serde_json::json!({
+                                "result":"pending", "structuredContent":{
+                                    "pending":true, "command":"facility", "message":"pending"
+                                }
+                            })),
+                        });
+                    }
                     server.server_send(RawFrame {
                         kind: kind.into(),
                         request_id: request.request_id,
@@ -88,17 +99,161 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
                     {"item_id":"slag","name":"Slag","quantity":2}]
     });
     let success = json!({"command":"job_add","tick":10,"result":{"details":receipt}});
+    let facility = json!({"command":"facility","tick":10,"result":{
+        "cargo":[],"details":receipt,"message":"outer message"
+    }});
+    let mut alternate = facility.clone();
+    alternate["structuredContent"] = json!({"details":receipt});
+    let mut nested_error = facility.clone();
+    nested_error["result"]["error"] = json!({"code":"failed"});
+    let mut missing_tick = facility.clone();
+    missing_tick.as_object_mut().unwrap().remove("tick");
+    let mut no_message = facility.clone();
+    no_message["result"]["details"]
+        .as_object_mut()
+        .unwrap()
+        .remove("message");
+    let mut conflict = facility.clone();
+    conflict["result"]["job_id"] = json!("another");
+    let mut error = facility.clone();
+    error["error"] = json!({"code":"rejected"});
+    let mut wrong_command = facility.clone();
+    wrong_command["command"] = json!("craft");
+    let mut missing_command = facility.clone();
+    missing_command.as_object_mut().unwrap().remove("command");
+    let mut two = facility.clone();
+    two["details"] = receipt.clone();
+    let mut paused = receipt.clone();
+    paused["recipe"] = json!("Make Plate");
+    paused["action"] = json!("job_add");
+    paused["message"] = json!("Queued, paused until storage is available");
+    let mut extended = paused.clone();
+    extended["recipe_id"] = json!("r");
+    let mut display = facility.clone();
+    display["result"]["details"] = extended.clone();
+    let mut no_id = display.clone();
+    no_id["result"]["details"] = paused.clone();
+    let mut wrong_id = display.clone();
+    wrong_id["result"]["details"]["recipe_id"] = json!("other");
+    let mut wrong_name = display.clone();
+    wrong_name["result"]["details"]["recipe"] = json!("Different Name");
+    let mut other_job = receipt.clone();
+    other_job["job_id"] = json!("Case-Sensitive-003");
+    let mut ordinary = display.clone();
+    ordinary["command"] = json!("job_add");
+    let synchronous = json!({"result":"ok","structuredContent":{
+        "command":"job_add","details":extended,"message":"outer message"
+    }});
+    let empty: &[(&str, &str)] = &[];
+    let unique: &[_] = &[("r", "Make Plate")];
+    let duplicate: &[_] = &[("r", "Make Plate"), ("other", "Make Plate")];
+    let collision: &[_] = &[("r", "Make Plate"), ("other", "r")];
+    let mut explicit_raw = success.clone();
+    explicit_raw["result"]["details"]["recipe_id"] = json!("r");
+    let mut competing = synchronous.clone();
+    competing["result"] = json!({"structuredContent":{"details":{"job_id":"another"}}});
+    let mut missing_result = synchronous.clone();
+    missing_result.as_object_mut().unwrap().remove("result");
+    let mut failed_text = synchronous.clone();
+    failed_text["result"] = json!("Failed");
+    let mut pending_status = synchronous.clone();
+    pending_status["result"] = json!({"status":"pending"});
+    let mut pending = synchronous.clone();
+    pending["pending"] = json!(true);
+    let mut pending_delta = facility.clone();
+    pending_delta["result"]["pending_command"] = json!("facility");
+    let mut mixed_ack = synchronous.clone();
+    mixed_ack["structuredContent"]["pending"] = json!(true);
+    let mut pending_text = synchronous.clone();
+    pending_text["result"] = json!("pending");
     let invalid = |field: &str, value: serde_json::Value| {
         let mut frame = success.clone();
         frame["result"]["details"][field] = value;
-        ("action_result", frame, Some("Unconfirmed"))
+        ("action_result", frame, empty, Err("Unconfirmed"))
     };
-    for (kind, payload, expected_error) in [
+    for (kind, payload, catalog, expected) in [
+        ("result", competing, unique, Err("Unconfirmed")),
+        ("result", missing_result, unique, Err("Unconfirmed")),
+        ("result", failed_text, unique, Err("Unconfirmed")),
+        ("result", pending_status, unique, Err("Unconfirmed")),
+        ("result", pending, unique, Err("Unconfirmed")),
+        ("result", pending_text, unique, Err("Unconfirmed")),
+        ("result", mixed_ack, unique, Err("Unconfirmed")),
+        ("action_result", pending_delta, empty, Err("Unconfirmed")),
+        (
+            "action_error",
+            json!({"command":"facility","tick":1,"code":"bad","message":"bad",
+                "details":{"success":true,"result":{"details":receipt}}}),
+            empty,
+            Err("Unconfirmed"),
+        ),
+        (
+            "error",
+            json!({"code":"bad","message":"bad","details":{"success":true}}),
+            empty,
+            Err("Unconfirmed"),
+        ),
+        (
+            "error",
+            json!({"code":"bad","message":"bad","details":{"context":[{"job_id":"j"}]}}),
+            empty,
+            Err("Unconfirmed"),
+        ),
+        (
+            "action_result",
+            success.clone(),
+            collision,
+            Err("Unconfirmed"),
+        ),
+        ("action_result", explicit_raw, collision, Ok(&receipt)),
+        ("action_result", facility, empty, Ok(&receipt)),
+        (
+            "action_result",
+            json!({"command":"facility","tick":12,"result":{"details":other_job}}),
+            empty,
+            Ok(&other_job),
+        ),
+        ("action_result", display.clone(), empty, Ok(&paused)),
+        ("action_result", ordinary, unique, Ok(&paused)),
+        ("action_result", no_id.clone(), unique, Ok(&paused)),
+        ("action_result", no_id.clone(), empty, Err("Unconfirmed")),
+        ("action_result", no_id, duplicate, Err("Unconfirmed")),
+        ("action_result", wrong_id, unique, Err("Unconfirmed")),
+        ("action_result", wrong_name, unique, Err("Unconfirmed")),
+        ("result", synchronous, unique, Ok(&paused)),
+        ("action_result", display, unique, Ok(&paused)),
         (
             "error",
             json!({"code":"rate_limited","message":"Too many requests. Retry in 0 seconds."}),
-            Some("rate_limited"),
+            empty,
+            Err("rate_limited"),
         ),
+        ("action_result", alternate, empty, Err("Unconfirmed")),
+        ("action_result", nested_error, empty, Err("Unconfirmed")),
+        ("action_result", missing_tick, empty, Err("Unconfirmed")),
+        ("action_result", no_message, empty, Err("Unconfirmed")),
+        ("action_result", conflict, empty, Err("Unconfirmed")),
+        ("action_result", error, empty, Err("Unconfirmed")),
+        ("action_result", wrong_command, empty, Err("Unconfirmed")),
+        ("action_result", missing_command, empty, Err("Unconfirmed")),
+        ("action_result", two, empty, Err("Unconfirmed")),
+        (
+            "action_error",
+            json!({"command":"other","tick":1,"code":"bad","message":"bad"}),
+            empty,
+            Err("Unconfirmed"),
+        ),
+        (
+            "action_error",
+            json!({"command":"facility","tick":1,"code":"bad","message":"bad","details":receipt}),
+            empty,
+            Err("Unconfirmed"),
+        ),
+        ("error", json!({}), empty, Err("Unconfirmed")),
+        invalid("recipe_id", json!("other")),
+        invalid("recipe_id", json!(null)),
+        invalid("recipe_id", json!(1)),
+        invalid("escrowed", json!(null)),
         invalid("facility_id", json!("other")),
         invalid("recipe", json!("other")),
         invalid("runs", json!(2)),
@@ -106,24 +261,37 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
         invalid("kind", json!("queue")),
         invalid("action", json!("recycle")),
         invalid("job_id", json!(" ")),
-        ("action_result", success.clone(), None),
+        ("action_result", success.clone(), empty, Ok(&receipt)),
         (
             "action_result",
             json!({"command":"job_add","tick":10,"result":{}}),
-            Some("Unconfirmed"),
+            empty,
+            Err("Unconfirmed"),
         ),
         (
             "action_error",
             json!({"command":"job_add","tick":10,"code":"no_service","message":"Unavailable"}),
-            Some("no_service: Unavailable"),
+            empty,
+            Err("no_service: Unavailable"),
         ),
     ] {
         let (sdk, bot, _, socket) = bot_with_job_response(kind, payload).await;
+        for &(id, name) in catalog {
+            let entry = serde_json::from_value(json!({
+                "id":id,"name":name,"description":"test","category":"test",
+                "inputs":[],"outputs":[],"produced_by_facility_ids":[],"crafting_time":1
+            }))
+            .unwrap();
+            let mut knowledge = sdk.service().knowledge_state.write();
+            Arc::make_mut(&mut knowledge.catalog)
+                .recipes
+                .insert(id.into(), entry);
+        }
         let action = Action::FacilityJobAdd(crate::FacilityJobAddRequest {
             facility_id: "f".into(),
             recipe_id: "r".into(),
             source: Some("faction:inputs".into()),
-            deliver_to: Some("storage".into()),
+            deliver_to: Some("faction:outputs".into()),
         });
         assert!(bot
             .start_actions([action.clone(), Action::Dock])
@@ -144,9 +312,9 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
                 .unwrap(),
             outcome
         );
-        match (outcome, expected_error) {
-            (ActionRunOutcome::Queued { receipt: actual }, None) => {
-                assert_eq!(json!(actual), receipt);
+        match (outcome, expected) {
+            (ActionRunOutcome::Queued { receipt: actual }, Ok(expected)) => {
+                assert_eq!(&json!(actual), expected);
                 let record =
                     super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
                         .unwrap()
@@ -166,7 +334,7 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
                 );
                 assert!(restored_bot.queue().await.unwrap().owner.is_none());
             }
-            (ActionRunOutcome::Failed { message, .. }, Some(error)) => {
+            (ActionRunOutcome::Failed { message, .. }, Err(error)) => {
                 assert!(message.contains(error), "{message}")
             }
             other => panic!("{other:?}"),
@@ -183,7 +351,7 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
         assert_eq!(
             calls[0].payload,
             Some(json!({"facility_id":"f","recipe_id":"r","quantity":1,
-            "direction":"forward","source":"faction:inputs","deliver_to":"storage"}))
+            "direction":"forward","source":"faction:inputs","deliver_to":"faction:outputs"}))
         );
     }
 }

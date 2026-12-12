@@ -29,6 +29,8 @@ fn test_catalog_item(
     size: i64,
 ) -> spacemolt_lib_rs::schema::CatalogDumpItemsItem {
     spacemolt_lib_rs::schema::CatalogDumpItemsItem::Item(spacemolt_lib_rs::schema::Item {
+        compression: None,
+        mining_group: None,
         base_value: 0,
         category: "test".to_string(),
         description: name.to_string(),
@@ -1068,7 +1070,7 @@ fn facility_types_are_projected_from_shared_galaxy_catalog() {
 
 #[test]
 fn canonical_catalog_parser_keys_top_level_arrays_by_id() {
-    let ship: spacemolt_lib_rs::schema::ShipClass = serde_json::from_value(serde_json::json!({
+    let ship: spacemolt_lib_rs::schema::CatalogShip = serde_json::from_value(serde_json::json!({
         "id": "scout", "name": "Scout", "description": "Scout", "class": "scout",
         "price": 0, "tier": 1, "scale": 1, "base_hull": 1, "base_shield": 1,
         "base_shield_recharge": 1, "base_armor": 1, "base_speed": 1, "base_fuel": 1,
@@ -1077,12 +1079,13 @@ fn canonical_catalog_parser_keys_top_level_arrays_by_id() {
         "shipyard_tier": 1, "build_time": 1
     }))
     .expect("valid ship class");
-    let recipe: spacemolt_lib_rs::schema::Recipe = serde_json::from_value(serde_json::json!({
-        "id": "smelt_steel_plate", "name": "Smelt Steel Plate",
-        "description": "Smelt Steel Plate", "category": "test", "inputs": [],
-        "outputs": [], "crafting_time": 1
-    }))
-    .expect("valid recipe");
+    let recipe: spacemolt_lib_rs::schema::CatalogRecipe =
+        serde_json::from_value(serde_json::json!({
+            "id": "smelt_steel_plate", "name": "Smelt Steel Plate",
+            "description": "Smelt Steel Plate", "category": "test", "inputs": [],
+            "outputs": [], "produced_by_facility_ids": [], "crafting_time": 1
+        }))
+        .expect("valid recipe");
     let skill: spacemolt_lib_rs::schema::SkillDefinition =
         serde_json::from_value(serde_json::json!({
             "id": "mining", "name": "Mining", "description": "Mining",
@@ -1227,8 +1230,8 @@ fn map_freshness_does_not_bump_knowledge_version() {
 fn sighting(username: &str, system: &str, unix: i64) -> AgentSightingData {
     AgentSightingData {
         contact: spacemolt_lib_rs::schema::NearbyPlayer {
-            player_id: Some(format!("p_{username}")),
-            username: Some(username.to_string()),
+            player_id: format!("p_{username}"),
+            username: username.to_string(),
             ..AgentSightingData::default().contact
         },
         last_seen_system: system.to_string(),
@@ -3623,6 +3626,7 @@ fn apply_live_state_carries_owned_ship_details_forward() {
     let fetched_with_ships = BotState {
         owned_ship_details: Arc::new(vec![
             spacemolt_lib_rs::schema::OwnedShipInfo {
+                module_type_ids: Default::default(),
                 cargo_used: None,
                 ship_id: "ship_1".to_string(),
                 class_id: "viper".to_string(),
@@ -3639,6 +3643,7 @@ fn apply_live_state_carries_owned_ship_details_forward() {
                 is_active: true,
             },
             spacemolt_lib_rs::schema::OwnedShipInfo {
+                module_type_ids: Default::default(),
                 cargo_used: None,
                 ship_id: "ship_2".to_string(),
                 class_id: "prayer".to_string(),
@@ -4326,4 +4331,99 @@ async fn drain_events_clears_after_first_call() {
 
     let events2 = service.drain_events(id).await.expect("drain 2");
     assert!(events2.is_empty());
+}
+
+#[tokio::test]
+async fn delayed_wallet_lean_response_and_newer_mutation_win() {
+    let (account, socket) = seeded_test_account_with_socket(
+        None,
+        serde_json::json!({
+            "player": {"id":"p", "username":"Scout", "credits":44}
+        }),
+    )
+    .await;
+    let query = tokio::spawn(account.refresh_cargo());
+    let request = socket.wait_for_action("get_cargo").await;
+    socket.server_send(spacemolt_lib_rs::RawFrame {
+        kind: "result".into(),
+        request_id: request.request_id,
+        payload: Some(serde_json::json!({"result":"ok","structuredContent":{
+            "items":[], "credits":31
+        }})),
+    });
+    query.await.unwrap().unwrap();
+    assert_eq!(account.credits(), Some(31));
+    assert_eq!(account.player().unwrap().username.as_deref(), Some("Scout"));
+
+    account.observe_exchange_fill(15);
+    let reader = account.clone();
+    let pending = tokio::spawn(async move { reader.reconcile_wallet().await });
+    let request = socket.wait_for_action("get_player").await;
+    socket.server_send(spacemolt_lib_rs::RawFrame {
+        kind: "action_result".into(),
+        request_id: None,
+        payload: Some(serde_json::json!({"command":"buy","tick":17,
+            "result":{"credits":24, "details":{"credits":777, "total_cost":7}}})),
+    });
+    socket.server_send(spacemolt_lib_rs::RawFrame {
+        kind: "result".into(),
+        request_id: request.request_id,
+        payload: Some(serde_json::json!({"result":"ok","structuredContent":{
+            "player":{"id":"p","credits":56}
+        }})),
+    });
+    pending.await.unwrap().unwrap();
+    assert_eq!(account.credits(), Some(24));
+    assert_eq!(account.player().unwrap().username.as_deref(), Some("Scout"));
+    account.observe_exchange_fill(15);
+    account.reconcile_wallet().await.unwrap();
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|x| x.action == "get_player")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn delayed_wallet_refresh_projects_late_payment() {
+    let service = Arc::new(RuntimeService::new());
+    let id = service.create_session();
+    let (account, socket) = seeded_test_account_with_socket(
+        None,
+        serde_json::json!({
+            "player": {"id":"p", "username":"Scout", "credits":44},
+            "location":{"system_id":"sol"}
+        }),
+    )
+    .await;
+    service
+        .get_session(id)
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .spacemolt_account = Some(account);
+    service.refresh_state(id).await.unwrap();
+    let session = service.get_session(id).await.unwrap();
+    assert_eq!(session.lock().await.actor.observed.player.credits, Some(44));
+    socket.server_send(spacemolt_lib_rs::RawFrame {
+        kind: "exchange_fill".into(),
+        request_id: None,
+        payload: Some(serde_json::json!({"total":45})),
+    });
+    let host = Arc::clone(&service);
+    let pending = tokio::spawn(async move { host.refresh_state(id).await });
+    let query = socket.wait_for_action("get_player").await;
+    socket.server_send(spacemolt_lib_rs::RawFrame {
+        kind: "result".into(),
+        request_id: query.request_id,
+        payload: Some(serde_json::json!({"result":"ok","structuredContent":{
+            "player":{"id":"p","username":"Scout","credits":89}
+        }})),
+    });
+    pending.await.unwrap().unwrap();
+    assert_eq!(session.lock().await.actor.observed.player.credits, Some(89));
 }

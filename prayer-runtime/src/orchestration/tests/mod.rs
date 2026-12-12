@@ -3181,7 +3181,6 @@ fn dock_required_passthrough_commands_dock_before_dispatch() {
     for action in [
         "accept_mission",
         "decline_mission",
-        "repair_module",
         "recycle",
         "load_passenger",
         "unload_passenger",

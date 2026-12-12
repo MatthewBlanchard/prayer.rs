@@ -163,9 +163,9 @@ pub struct CatalogData {
     /// Item definitions keyed by id.
     pub items: HashMap<String, spacemolt_lib_rs::schema::CatalogDumpItemsItem>,
     /// Ship definitions keyed by id.
-    pub ships: HashMap<String, spacemolt_lib_rs::schema::ShipClass>,
+    pub ships: HashMap<String, spacemolt_lib_rs::schema::CatalogShip>,
     /// Recipe definitions keyed by id.
-    pub recipes: HashMap<String, spacemolt_lib_rs::schema::Recipe>,
+    pub recipes: HashMap<String, spacemolt_lib_rs::schema::CatalogRecipe>,
     /// Facility definitions keyed by id.
     pub facilities: HashMap<String, spacemolt_lib_rs::schema::FacilityDefinition>,
     /// Skill definitions keyed by id.
@@ -319,12 +319,11 @@ impl AgentSightingData {
     /// Stable identity for accumulation: player id when known, otherwise
     /// username.
     pub fn sighting_key(&self) -> &str {
-        self.contact
-            .player_id
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .or(self.contact.username.as_deref())
-            .unwrap_or_default()
+        if self.contact.player_id.is_empty() {
+            &self.contact.username
+        } else {
+            &self.contact.player_id
+        }
     }
 }
 
@@ -336,15 +335,15 @@ impl Default for AgentSightingData {
                 docked: None,
                 faction_id: None,
                 faction_tag: None,
-                in_combat: Some(false),
+                in_combat: false,
                 offline: None,
-                player_id: None,
+                player_id: String::new(),
                 primary_color: None,
                 secondary_color: None,
                 ship_class: None,
                 ship_name: None,
                 status_message: None,
-                username: None,
+                username: String::new(),
             },
             last_seen_system: String::new(),
             first_seen_unix: 0,
@@ -368,6 +367,9 @@ impl Default for WildlifeCreatureData {
     fn default() -> Self {
         Self {
             creature: spacemolt_lib_rs::schema::CreatureInfo {
+                brand_faction: None,
+                brand_ranch: None,
+                branded: None,
                 creature_id: String::new(),
                 hull: 0,
                 in_combat: false,

@@ -554,8 +554,86 @@ fn typify_schema(spec: &Value) -> Result<Value> {
         }
         definitions.insert(rust_type_name(name), schema);
     }
-    // The pinned schema predates POI readings. Clone only the path to the
-    // extended POI so the original query and all its struct literals still work.
+    // POI.hazard is inline and would collide with the named POIHazard.
+    definitions["Poi"]["properties"]["hazard"]["title"] = Value::from("PoiEnvironmentHazard");
+
+    // Action deltas are sparse even though get_status now uses required,
+    // named sections. Keep full wire types strict and derive sparse cache
+    // projections from the same definitions, preserving their public names.
+    for (section, projection) in [
+        ("V2Player", "V2GameStatePlayer"),
+        ("V2Location", "V2GameStateLocation"),
+        ("V2Ship", "V2GameStateShip"),
+        ("V2CargoItem", "V2GameStateCargoItem"),
+        ("V2Module", "V2GameStateModulesItem"),
+        ("V2Missions", "V2GameStateMissions"),
+        ("V2Queue", "V2GameStateQueue"),
+        ("SkillProgress", "V2GameStateSkillsValue"),
+        ("ActiveMissionInfo", "V2GameStateMissionsActiveItem"),
+        ("EmpireStanding", "V2GameStatePlayerStandingsValue"),
+        ("EmpireNpcInfo", "V2GameStateLocationNearbyEmpireNpcsItem"),
+        ("PirateInfo", "V2GameStateLocationNearbyPiratesItem"),
+    ] {
+        let mut sparse = definitions
+            .get(section)
+            .with_context(|| format!("missing {section}"))?
+            .clone();
+        sparse.as_object_mut().unwrap().remove("required");
+        sparse["title"] = Value::from(projection);
+        definitions.insert(projection.into(), sparse);
+    }
+    for (section, field, key, suffix) in [
+        (
+            "Player",
+            "standings",
+            "additionalProperties",
+            "StandingsValue",
+        ),
+        ("Missions", "active", "items", "ActiveItem"),
+        (
+            "Location",
+            "nearby_empire_npcs",
+            "items",
+            "NearbyEmpireNpcsItem",
+        ),
+        ("Location", "nearby_pirates", "items", "NearbyPiratesItem"),
+    ] {
+        let name = format!("V2GameState{section}");
+        definitions[&name]["properties"][field][key]["$ref"] =
+            Value::from(format!("#/definitions/{name}{suffix}"));
+    }
+
+    // Preserve the normalized cache and accept older dumps without mining metadata.
+    let mut item_union = definitions["CatalogDump"]["properties"]["items"]["items"].clone();
+    item_union["title"] = Value::from("CatalogDumpItemsItem");
+    definitions.insert("CatalogDumpItemsItem".into(), item_union);
+    definitions["CatalogDump"]["properties"]["items"]["items"] =
+        serde_json::json!({"$ref":"#/definitions/CatalogDumpItemsItem"});
+    let mut catalog = definitions["CatalogDump"].clone();
+    catalog["title"] = Value::from("CachedCatalog");
+    catalog["required"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|v| v != "mining");
+    let mut ship = definitions["ShipClass"].clone();
+    ship["title"] = Value::from("CatalogShip");
+    for (key, prop) in definitions["MobileBaseShipClass"]["properties"]
+        .as_object()
+        .unwrap()
+    {
+        ship["properties"]
+            .as_object_mut()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| prop.clone());
+    }
+    ship["properties"]["build_materials"] =
+        serde_json::json!({"type":"object","additionalProperties":{"type":"integer"}});
+    definitions.insert("CatalogShip".into(), ship);
+    catalog["properties"]["ships"]["items"] =
+        serde_json::json!({"$ref":"#/definitions/CatalogShip"});
+    definitions.insert("CachedCatalog".into(), catalog);
+    // Preserve the range-checked intel page projection.
     definitions.insert("IntelHazard".into(), serde_json::json!({
         "title":"IntelHazard", "type":"object", "required":["type","severity"],
         "properties":{"type":{"type":"string"},"severity":{"type":"integer","minimum":1,"maximum":4}}

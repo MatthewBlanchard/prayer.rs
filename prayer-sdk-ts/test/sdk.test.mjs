@@ -158,12 +158,12 @@ test("complete action helper catalog emits canonical wire actions", () => {
     "acceptMission", "abandonMission", "declineMission", "completeMission", "loadPassenger", "unloadPassenger", "buy", "sell", "cancelBuy", "cancelSell",
     "factionCreate", "factionInvite", "factionAcceptInvite", "factionKick", "factionSetRole", "foundStation", "facilityBuild", "factionFacilityBuild", "facilityUpgrade",
     "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "facilityJobAdd", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",
-    "repair", "repairModule", "recycle", "refuel", "selfDestruct", "switchShip", "renameShip", "installMod", "uninstallMod", "buyShip", "buyListedShip",
+    "repair", "recycle", "refuel", "selfDestruct", "switchShip", "renameShip", "installMod", "uninstallMod", "buyShip", "buyListedShip",
     "commissionShip", "sellShip", "scrapShip", "listShipForSale", "refitShip", "cancelCommission", "supplyCommission", "cancelShipListing", "placeShipBuyOrder",
     "cancelShipBuyOrder", "sellShipToOrder", "cancelOrder", "modifyOrder", "craft", "cancelCraftJob", "salvageWreck", "towWreck", "scrapWreck", "sellWreck",
     "releaseWreck", "insureShip", "citizenshipApply", "citizenshipWithdraw", "citizenshipRenounce", "tradeOffer", "tradeAccept", "factionLeave",
-    "factionWithdrawInvite", "factionProposeAlly", "factionAcceptAlly", "factionRemoveAlly", "factionDeclareWar", "factionProposePeace", "factionAcceptPeace",
-    "factionSetEnemy", "factionRemoveEnemy", "factionPrepayTax", "factionCancelMission", "espionage", "scanPoi", "distressSignal", "say",
+    "factionWithdrawInvite",
+    "factionPrepayTax", "factionCancelMission", "espionage", "scanPoi", "distressSignal", "say",
   ];
   assert.deepEqual(Object.keys(actions), expected);
   assert.deepEqual(actions.attack({ target_id: "pirate" }), { type: "attack", request: { target_id: "pirate" } });
