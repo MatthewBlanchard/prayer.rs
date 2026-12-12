@@ -35,6 +35,7 @@ impl RuntimeService {
                 .unwrap_or_else(|| selector.clone())
         };
         session.bot_id = Some(BotId::from(player_id));
+        session.intel = Default::default();
         session.spacemolt_account = Some(account);
         session.spacemolt_account_selector = Some(selector);
         session.spacemolt_base_url = Some(base_url);

@@ -156,3 +156,59 @@ fn depth_distinguishes_missing_and_empty_sides_in_both_directions() {
         assert_eq!(serde_json::to_value(item).unwrap(), data);
     }
 }
+
+#[tokio::test]
+async fn original_intel_literals_and_query_signature_still_compile() {
+    use spacemolt_lib_rs::commands::{CommandFuture, TypedQueryResult};
+    use spacemolt_lib_rs::schema::{
+        FactionQueryIntelResponse, IntelEntry, IntelPoi, IntelResource, Position,
+    };
+
+    let resource = IntelResource {
+        resource_id: "ore".into(),
+        richness: 1,
+        remaining: 0,
+        depletion_percent: None,
+        max_remaining: None,
+        remaining_display: None,
+    };
+    let poi = IntelPoi {
+        base_id: None,
+        base_name: None,
+        class: None,
+        description: None,
+        id: "belt".into(),
+        name: "Belt".into(),
+        position: Position { x: 0., y: 0. },
+        resources: vec![resource],
+        type_: "asteroid_belt".into(),
+    };
+    let entry = IntelEntry {
+        auto_synced: None,
+        connections: vec![],
+        description: None,
+        empire: None,
+        name: "System".into(),
+        pois: vec![poi],
+        police_level: 1,
+        submitted_at_tick: 1,
+        submitted_by: "p".into(),
+        submitter_name: "Pilot".into(),
+        system_id: "a".into(),
+    };
+    let response = FactionQueryIntelResponse {
+        count: 1,
+        current_tick: 1,
+        entries: vec![entry],
+        intel_level: 1,
+        limit: None,
+        live_systems: vec![],
+        message: String::new(),
+        offset: None,
+        total: 1,
+    };
+    let (account, _socket) = connected().await;
+    let _query: CommandFuture<TypedQueryResult<FactionQueryIntelResponse>> =
+        account.commands().spacemolt_intel().query_intel(None);
+    assert_eq!(response.entries[0].pois[0].resources[0].remaining, 0);
+}

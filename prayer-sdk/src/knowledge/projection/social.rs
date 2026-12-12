@@ -16,9 +16,8 @@ impl RuntimeService {
                 return Ok(());
             }
         }
-        let response = self
-            .spacemolt_account(id)
-            .await?
+        let account = self.spacemolt_account(id).await?;
+        let response = account
             .commands()
             .spacemolt_faction()
             .info(Some(SpacemoltFactionInfoParams {
@@ -27,9 +26,14 @@ impl RuntimeService {
                 id: None,
             }))
             .await
-            .map_err(SdkError::from)?
-            .into_typed()
-            .map_err(SdkError::from)?;
+            .map_err(SdkError::from)
+            .and_then(|response| response.into_typed().map_err(SdkError::from));
+        self.get_session(id)
+            .await?
+            .lock()
+            .await
+            .observe_intel_access(&account, response.as_ref().ok());
+        let response = response?;
         let faction = FactionSnapshotData {
             id: response.id,
             name: response.name,

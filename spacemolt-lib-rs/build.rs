@@ -442,6 +442,9 @@ fn render_commands(actions: &[ActionDef]) -> String {
                 ));
             }
             render_command_method(&mut out, action, &rust_method_name(&action.action), None);
+            if action.tool == "spacemolt_intel" && action.action == "query_intel" {
+                render_command_method(&mut out, action, "query_intel_page", Some("IntelPage"));
+            }
             if action.tool == "spacemolt_market" && action.action == "view_market" {
                 render_command_method(
                     &mut out,
@@ -463,6 +466,12 @@ fn render_types(spec: &Value) -> Result<String> {
         serde_json::from_value(schema).context("converting OpenAPI schemas to JSON Schema")?;
     let mut settings = TypeSpaceSettings::default();
     settings.with_struct_builder(false);
+    // Enforce the severity range during deserialization, including direct SDK callers.
+    settings.with_replacement(
+        "IntelHazard",
+        "crate::schema::IntelHazard",
+        std::iter::empty(),
+    );
     // Canonical generated facts are stored directly in Prayer snapshots and
     // knowledge models, whose change detection relies on structural equality.
     settings.with_derive("PartialEq".to_string());
@@ -544,6 +553,32 @@ fn typify_schema(spec: &Value) -> Result<Value> {
                 .or_insert_with(|| Value::String(rust_type_name(name)));
         }
         definitions.insert(rust_type_name(name), schema);
+    }
+    // The pinned schema predates POI readings. Clone only the path to the
+    // extended POI so the original query and all its struct literals still work.
+    definitions.insert("IntelHazard".into(), serde_json::json!({
+        "title":"IntelHazard", "type":"object", "required":["type","severity"],
+        "properties":{"type":{"type":"string"},"severity":{"type":"integer","minimum":1,"maximum":4}}
+    }));
+    let mut poi = definitions["IntelPoi"].clone();
+    poi["title"] = Value::from("IntelPagePoi");
+    poi["properties"]["read_at_tick"] = serde_json::json!({"type":"integer"});
+    poi["properties"]["hazard"] = serde_json::json!({"$ref":"#/definitions/IntelHazard"});
+    definitions.insert("IntelPagePoi".into(), poi);
+    for (original, projected, field, child) in [
+        ("IntelEntry", "IntelPageEntry", "pois", "IntelPagePoi"),
+        (
+            "FactionQueryIntelResponse",
+            "IntelPage",
+            "entries",
+            "IntelPageEntry",
+        ),
+    ] {
+        let mut schema = definitions[original].clone();
+        schema["title"] = Value::from(projected);
+        schema["properties"][field]["items"]["$ref"] =
+            Value::from(format!("#/definitions/{child}"));
+        definitions.insert(projected.into(), schema);
     }
     // Keep the original listing and command contracts intact. Typify folds
     // optional arrays into Vec, so only the depth projection uses nullable
