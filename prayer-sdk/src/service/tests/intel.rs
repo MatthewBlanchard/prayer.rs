@@ -118,10 +118,37 @@ fn info() -> FactionInfoResponse {
         "total_fuel_capacity":0,"total_fuel_reserve":0})).unwrap()
 }
 
+fn restore_player(socket: &TestSocket, change: &str) {
+    let mut player = json!({"id":"p","faction_id":"f"});
+    let original = player.clone();
+    let field = match change {
+        "rank_restored" | "info_rank_restored" => "faction_rank",
+        "faction_restored" | "info_faction_restored" => "faction_id",
+        "unrelated" => "username",
+        _ => unreachable!(),
+    };
+    player[field] = json!("other");
+    // Both frames arrive before the actor reads the latest snapshot.
+    for value in [player, original] {
+        socket.server_send(RawFrame {
+            kind: "action_result".into(),
+            request_id: None,
+            payload: Some(json!({"result":{"player":value}})),
+        });
+    }
+}
+
 #[tokio::test]
 async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
     for change in [
         "none",
+        "unrelated",
+        "expired",
+        "info_rank_restored",
+        "info_faction_restored",
+        "rank_restored",
+        "faction_restored",
+        "empty_facilities",
         "membership",
         "inactive",
         "construction",
@@ -153,6 +180,7 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
                 .await;
         let handle = service.get_session(id).await.unwrap();
         let mut access = info();
+        let requested = account.authenticated_player().map(|(_, version)| version);
         {
             let mut session = handle.lock().await;
             session.has_state = true;
@@ -162,9 +190,13 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
             session.bot_state_mut().player.faction_id = Some("f".into());
         }
         assert!(!service.refresh_intel_page(id).await.unwrap());
+        let during_info = matches!(change, "info_rank_restored" | "info_faction_restored");
         let (hydrated, ()) = tokio::join!(service.refresh_faction_knowledge(id), async {
             let frame = socket.wait_for_action("info").await;
             assert_eq!(frame.tool, "spacemolt_faction");
+            if during_info {
+                restore_player(&socket, change);
+            }
             socket.server_send(RawFrame {
                 kind: "result".into(),
                 request_id: frame.request_id,
@@ -172,6 +204,11 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
             });
         });
         hydrated.unwrap();
+        if during_info {
+            assert!(!service.refresh_intel_page(id).await.unwrap(), "{change}");
+            assert_eq!(socket.sent().len(), 1);
+            continue;
+        }
         let (result, ()) = tokio::join!(service.refresh_intel_page(id), async {
             let frame = socket.wait_for_action("query_intel").await;
             assert_eq!(frame.tool, "spacemolt_intel");
@@ -179,6 +216,11 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
             service.refresh_intel_page(id).await.unwrap();
             let mut session = handle.lock().await;
             match change {
+                "rank_restored" | "faction_restored" | "unrelated" => {
+                    restore_player(&socket, change);
+                }
+                "expired" => session.expire_intel_access(),
+                "empty_facilities" => access.facilities.clear(),
                 "no_service" => access.facilities[0].faction_service = None,
                 "missing_id" => access.facilities[0].facility_id.clear(),
                 "membership" => access.is_member = false,
@@ -195,10 +237,15 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
                     session.replace_observed(Arc::new(BotState::default()));
                     session.replace_observed(original);
                 }
-                "regrant" => session.observe_intel_access(&account, None),
+                "regrant" => session.observe_intel_access(&account, requested, None),
                 _ => (),
             }
-            session.observe_intel_access(&account, Some(&access));
+            if !matches!(
+                change,
+                "expired" | "rank_restored" | "faction_restored" | "unrelated"
+            ) {
+                session.observe_intel_access(&account, requested, Some(&access));
+            }
             let mut payload = page(vec![report("a", "b", 100)], 0, 1);
             if change == "denied" {
                 payload.intel_level = 0;
@@ -213,7 +260,7 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
         assert_eq!(socket.sent().len(), 2);
         assert_eq!(
             service.faction_intel(id, "p").await.unwrap().is_some(),
-            change == "none",
+            matches!(change, "none" | "unrelated"),
             "{change}"
         );
         assert!(service.faction_intel(id, "other").await.unwrap().is_none());
@@ -226,7 +273,7 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
         handle
             .lock()
             .await
-            .observe_intel_access(&account, Some(&access));
+            .observe_intel_access(&account, requested, Some(&access));
         assert!(service.faction_intel(id, "p").await.unwrap().is_none());
     }
 }

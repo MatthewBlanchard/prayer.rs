@@ -1,14 +1,21 @@
 //! Authorization is session-local. A faction id alone is never a capability.
 use super::*;
 use crate::intel::{Charts, FactionIntel, PAGE_SIZE};
+use spacemolt_lib_rs::account::PlayerIdentityVersion;
 use spacemolt_lib_rs::commands::SpacemoltIntelQueryIntelParams;
 use spacemolt_lib_rs::schema::{FactionFacilityPresence, FactionInfoResponse};
 
 #[derive(PartialEq, Eq)]
-struct Scope {
+struct Identity {
+    version: PlayerIdentityVersion,
     player: String,
     faction: String,
     rank: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Scope {
+    identity: Identity,
     facilities: BTreeSet<(String, String)>,
 }
 
@@ -20,16 +27,12 @@ fn active_intel(f: &FactionFacilityPresence) -> bool {
         && matches!(f.faction_service.as_deref(), Some("intel" | "faction_intel"))
 }
 
-fn identity(
-    session: &SessionHandle,
-    account: &Account,
-) -> Option<(String, String, Option<String>)> {
+fn identity(session: &SessionHandle, account: &Account) -> Option<Identity> {
     let player = &session.actor.observed.player;
     let id = session.bot_id.as_ref()?.as_str();
     let faction = player.faction_id.as_deref()?;
-    let live = account.player()?;
+    let (live, version) = account.authenticated_player()?;
     (session.has_state
-        && account.authenticated()
         && session.spacemolt_account.as_ref()?.same_handle(account)
         && !id.is_empty()
         && !faction.is_empty()
@@ -37,7 +40,12 @@ fn identity(
         && live.id.as_deref() == Some(id)
         && live.faction_id.as_deref() == Some(faction)
         && live.faction_rank == player.faction_rank)
-        .then(|| (id.to_owned(), faction.to_owned(), live.faction_rank))
+        .then(|| Identity {
+            version,
+            player: id.to_owned(),
+            faction: faction.to_owned(),
+            rank: live.faction_rank,
+        })
 }
 
 #[derive(Default)]
@@ -65,22 +73,26 @@ impl SessionHandle {
     pub(super) fn observe_intel_access(
         &mut self,
         account: &Account,
+        requested: Option<PlayerIdentityVersion>,
         info: Option<&FactionInfoResponse>,
     ) {
         let scope = info.and_then(|info| {
-            let (player, faction, rank) = identity(self, account)?;
+            let identity = identity(self, account)?;
+            if requested? != identity.version {
+                return None;
+            }
             let facilities: BTreeSet<_> = info
                 .facilities
                 .iter()
                 .filter(|f| active_intel(f))
                 .map(|f| (f.facility_id.clone(), f.type_.clone()))
                 .collect();
-            (info.is_member && info.id == faction && !facilities.is_empty()).then_some(Scope {
-                player,
-                faction,
-                rank,
-                facilities,
-            })
+            (info.is_member && info.id == identity.faction && !facilities.is_empty()).then_some(
+                Scope {
+                    identity,
+                    facilities,
+                },
+            )
         });
         if scope.as_ref() != self.intel_scope().as_deref() {
             self.intel = PilotIntel {
@@ -89,6 +101,11 @@ impl SessionHandle {
             };
         }
         self.intel.verified = Some(Instant::now());
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_intel_access(&mut self) {
+        self.intel.verified = Some(Instant::now() - IDLE_SESSION_REFRESH_INTERVAL * 3);
     }
 
     fn intel_scope(&mut self) -> Option<Arc<Scope>> {
@@ -101,9 +118,7 @@ impl SessionHandle {
                 .spacemolt_account
                 .as_ref()
                 .and_then(|a| identity(self, a))
-                .is_some_and(|(id, faction, rank)| {
-                    id == scope.player && faction == scope.faction && rank == scope.rank
-                });
+                .is_some_and(|now| now == scope.identity);
         if !valid {
             self.intel = PilotIntel::default();
             return None;
@@ -210,13 +225,13 @@ impl RuntimeService {
         let Some(scope) = session.intel_scope() else {
             return Ok(None);
         };
-        if scope.player != bot || session.intel.charts.level == 0 {
+        if scope.identity.player != bot || session.intel.charts.level == 0 {
             return Ok(None);
         }
         let direct = self.knowledge_state.read().galaxy.clone();
         Ok(Some(session.intel.charts.project(
-            scope.player.clone(),
-            scope.faction.clone(),
+            scope.identity.player.clone(),
+            scope.identity.faction.clone(),
             &direct,
         )))
     }

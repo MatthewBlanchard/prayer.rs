@@ -17,6 +17,7 @@ impl RuntimeService {
             }
         }
         let account = self.spacemolt_account(id).await?;
+        let requested = account.authenticated_player().map(|(_, version)| version);
         let response = account
             .commands()
             .spacemolt_faction()
@@ -32,7 +33,7 @@ impl RuntimeService {
             .await?
             .lock()
             .await
-            .observe_intel_access(&account, response.as_ref().ok());
+            .observe_intel_access(&account, requested, response.as_ref().ok());
         let response = response?;
         let faction = FactionSnapshotData {
             id: response.id,

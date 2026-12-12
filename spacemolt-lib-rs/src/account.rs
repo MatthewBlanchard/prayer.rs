@@ -207,6 +207,29 @@ struct AccountInner {
     storage_cache: HashMap<(String, String), crate::schema::StorageResponse>,
 }
 
+/// Identifies a continuous player, faction and rank within one account handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerIdentityVersion {
+    connection: u64,
+    player: u64,
+}
+
+// Queries are sent eagerly. Own the registration even before the first poll.
+struct QueryRegistration {
+    inner: Arc<Mutex<AccountInner>>,
+    request_id: String,
+}
+
+impl Drop for QueryRegistration {
+    fn drop(&mut self) {
+        self.inner
+            .lock()
+            .expect("account")
+            .correlator
+            .cancel(&self.request_id);
+    }
+}
+
 /// Owns the account's single mutation slot.
 ///
 /// Mutation futures are routinely cancelled when a script is halted. Releasing
@@ -612,6 +635,24 @@ impl Account {
     pub fn player(&self) -> Option<crate::schema::V2GameStatePlayer> {
         self.state().player().ok().flatten()
     }
+    /// Read the authenticated player and its identity version under one lock.
+    /// Compare versions only within the same account handle.
+    pub fn authenticated_player(
+        &self,
+    ) -> Option<(crate::schema::V2GameStatePlayer, PlayerIdentityVersion)> {
+        let inner = self.inner.lock().expect("account");
+        if !inner.authenticated {
+            return None;
+        }
+        Some((
+            inner.cache.player().ok()??,
+            PlayerIdentityVersion {
+                connection: inner.generation,
+                player: inner.cache.identity_version,
+            },
+        ))
+    }
+
     pub fn ship(&self) -> Option<crate::schema::V2GameStateShip> {
         self.state().ship().ok().flatten()
     }
@@ -1187,22 +1228,16 @@ impl Account {
             rx
         };
         let timeout_ms = self.opts.query_timeout_ms;
-        let inner_for_timeout = Arc::clone(&self.inner);
+        let registration = QueryRegistration {
+            inner: Arc::clone(&self.inner),
+            request_id,
+        };
         let timeout_message = format!("No response to {tool}/{action} within {timeout_ms}ms");
         Box::pin(async move {
-            match tokio::time::timeout(Duration::from_millis(timeout_ms), await_query_receiver(rx))
+            let _registration = registration;
+            tokio::time::timeout(Duration::from_millis(timeout_ms), await_query_receiver(rx))
                 .await
-            {
-                Ok(result) => result,
-                Err(_) => {
-                    inner_for_timeout
-                        .lock()
-                        .expect("account")
-                        .correlator
-                        .cancel(&request_id);
-                    Err(ClientError::Timeout(timeout_message))
-                }
-            }
+                .map_err(|_| ClientError::Timeout(timeout_message))?
         })
     }
 
@@ -1662,6 +1697,49 @@ fn lean_section_value(section: StateSection, snapshot: &Value) -> Option<Value> 
         | StateSection::Missions
         | StateSection::Queue
         | StateSection::Skills => snapshot.is_object().then(|| snapshot.clone()),
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct SilentSocket(Mutex<Vec<String>>);
+
+    impl SocketHandle for SilentSocket {
+        fn send(&self, frame: InboundFrame) -> Result<(), ConnectionClosedError> {
+            self.0.lock().unwrap().push(frame.request_id.unwrap());
+            Ok(())
+        }
+
+        fn close(&self) {}
+    }
+
+    #[tokio::test]
+    async fn unanswered_intel_queries_release_only_their_own_registration() {
+        let account = Account::new(AccountOptions::default());
+        let socket = Arc::new(SilentSocket::default());
+        account.inner.lock().unwrap().socket = Some(socket.clone());
+        let query = || account.commands().spacemolt_intel().query_intel_page(None);
+        let active = query();
+        for i in 1..=16 {
+            let pending = query();
+            if i % 2 == 0 {
+                drop(pending);
+            } else {
+                assert!(tokio::time::timeout(Duration::from_millis(1), pending)
+                    .await
+                    .is_err());
+            }
+            let ids = socket.0.lock().unwrap();
+            let inner = account.inner.lock().unwrap();
+            assert!(inner.correlator.has(&ids[0]));
+            assert!(!inner.correlator.has(&ids[i]));
+        }
+        drop(active);
+        let ids = socket.0.lock().unwrap();
+        assert!(!account.inner.lock().unwrap().correlator.has(&ids[0]));
     }
 }
 
