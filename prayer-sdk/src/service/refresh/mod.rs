@@ -4,6 +4,8 @@ use super::*;
 
 impl RuntimeService {
     pub fn start_idle_session_refresher(self: Arc<Self>) {
+        let intel_service = Arc::clone(&self);
+        self.spawn_background(async move { intel_service.run_intel_refresh().await });
         let market_service = Arc::clone(&self);
         self.spawn_background(async move {
             let Some(mut market_rx) = market_service.market_update_rx.lock().take() else {

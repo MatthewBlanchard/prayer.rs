@@ -16,20 +16,24 @@ impl RuntimeService {
                 return Ok(());
             }
         }
-        let response = self
-            .spacemolt_account(id)
+        let account = self.spacemolt_account(id).await?;
+        let requested = account.authenticated_player().map(|(_, version)| version);
+        let response = match requested {
+            Some(version) => account
+                .own_faction_info_once(version)
+                .await
+                .map_err(SdkError::from)
+                .and_then(|response| response.into_typed().map_err(SdkError::from)),
+            None => Err(SdkError::BadRequest(
+                "faction refresh requires an authenticated player".into(),
+            )),
+        };
+        self.get_session(id)
             .await?
-            .commands()
-            .spacemolt_faction()
-            .info(Some(SpacemoltFactionInfoParams {
-                limit: None,
-                offset: None,
-                id: None,
-            }))
+            .lock()
             .await
-            .map_err(SdkError::from)?
-            .into_typed()
-            .map_err(SdkError::from)?;
+            .observe_intel_access(&account, requested, response.as_ref().ok());
+        let response = response?;
         let faction = FactionSnapshotData {
             id: response.id,
             name: response.name,

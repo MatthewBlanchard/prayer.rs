@@ -191,7 +191,7 @@ pub fn apply_live_state_inner(
         passengers_fetched,
         docked_passengers_fetched,
     );
-    session.actor.observed = Arc::new(fetched);
+    session.replace_observed(Arc::new(fetched));
     session.actor.observation.observed_at_utc = Some(Utc::now());
     session.knowledge_version = knowledge.knowledge_version;
     session.has_state = true;

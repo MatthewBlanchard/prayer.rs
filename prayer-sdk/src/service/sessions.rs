@@ -3,6 +3,7 @@ use super::persistence::*;
 use super::*;
 
 pub struct SessionHandle {
+    pub(super) intel: super::intel::PilotIntel,
     pub bot_id: Option<BotId>,
     pub label: String,
     pub created_utc: DateTime<Utc>,
@@ -160,6 +161,7 @@ impl SessionHandle {
     pub fn new(label: String) -> Self {
         let now = Utc::now();
         Self {
+            intel: Default::default(),
             bot_id: None,
             label,
             created_utc: now,

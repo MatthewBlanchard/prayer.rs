@@ -14,6 +14,7 @@ use crate::schema::{
 /// Per-account cache seeded by `get_status` and updated by action deltas.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StateCache {
+    pub(crate) identity_version: u64,
     state: HashMap<StateSection, Value>,
     freshness: HashMap<StateSection, SectionFreshness>,
 }
@@ -26,7 +27,27 @@ pub struct SectionFreshness {
     pub source_query: Option<String>,
 }
 
+// Compare at ingestion, before observers can coalesce successive player frames.
+const IDENTITY_FIELDS: [&str; 3] = ["id", "faction_id", "faction_rank"];
+
 impl StateCache {
+    fn track_player(&mut self, next: Option<&Value>) {
+        let old = self.raw_section(StateSection::Player);
+        if IDENTITY_FIELDS
+            .iter()
+            .any(|key| old.and_then(|p| p.get(*key)) != next.and_then(|p| p.get(*key)))
+        {
+            self.identity_version = self.identity_version.wrapping_add(1);
+        }
+    }
+
+    fn insert_section(&mut self, section: StateSection, value: Value) {
+        if section == StateSection::Player {
+            self.track_player(Some(&value));
+        }
+        self.state.insert(section, value);
+    }
+
     /// Replace the cache from a canonical full snapshot.
     pub fn seed(&mut self, snapshot: &GameState) -> Vec<StateSection> {
         let mut next = HashMap::new();
@@ -39,6 +60,7 @@ impl StateCache {
             }
         }
 
+        self.track_player(next.get(&StateSection::Player));
         self.state = next;
         let now = SystemTime::now();
         for section in changed.iter().copied() {
@@ -54,7 +76,7 @@ impl StateCache {
         value: Value,
         source: &str,
     ) -> Vec<StateSection> {
-        self.state.insert(section, value);
+        self.insert_section(section, value);
         self.mark_fresh(section, source, SystemTime::now());
         vec![section]
     }
@@ -85,7 +107,7 @@ impl StateCache {
 
         for section in StateSection::ALL {
             if let Some(value) = delta.get(section.as_str()) {
-                self.state.insert(section, value.clone());
+                self.insert_section(section, value.clone());
                 changed.push(section);
             }
         }
@@ -105,6 +127,15 @@ impl StateCache {
         let Some(current_obj) = current.as_object_mut() else {
             return Vec::new();
         };
+        if section == StateSection::Player
+            && IDENTITY_FIELDS.iter().any(|key| {
+                patch
+                    .get(*key)
+                    .is_some_and(|value| current_obj.get(*key) != Some(value))
+            })
+        {
+            self.identity_version = self.identity_version.wrapping_add(1);
+        }
         for (key, value) in patch {
             current_obj.insert(key, value);
         }

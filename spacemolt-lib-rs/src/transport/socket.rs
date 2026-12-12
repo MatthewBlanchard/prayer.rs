@@ -4,13 +4,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{Error as TungsteniteError, Message};
 
+use crate::account::ScopedQuery;
 use crate::errors::ConnectionClosedError;
 use crate::protocol::{InboundFrame, RawFrame};
 
@@ -22,6 +24,17 @@ pub type BoxedConnect =
 pub trait SocketHandle: Send + Sync {
     /// Serialize and send one client frame.
     fn send(&self, frame: InboundFrame) -> Result<(), ConnectionClosedError>;
+
+    /// Immediate transports send under the caller's account lock. Queued
+    /// transports must retain the token and call dispatch only in the writer,
+    /// after readiness and before committing the frame.
+    fn send_scoped(
+        &self,
+        frame: InboundFrame,
+        _scope: ScopedQuery,
+    ) -> Result<(), ConnectionClosedError> {
+        self.send(frame)
+    }
 
     /// Close the socket.
     fn close(&self);
@@ -43,8 +56,8 @@ impl SocketFactory for TokioWebSocketFactory {
             let (stream, _) = tokio_tungstenite::connect_async(url.as_str())
                 .await
                 .map_err(connection_error_from_tungstenite)?;
-            let (mut write, mut read) = stream.split();
-            let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
+            let (mut write, mut read) = GuardedSocket(stream).split();
+            let (socket, rx) = socket_queue();
             let closed = Arc::new(AtomicBool::new(false));
 
             let callbacks_for_read = callbacks.clone();
@@ -87,39 +100,117 @@ impl SocketFactory for TokioWebSocketFactory {
             let callbacks_for_write = callbacks;
             let closed_for_write = Arc::clone(&closed);
             tokio::spawn(async move {
-                while let Some(message) = rx.recv().await {
-                    if let Err(err) = write.send(message).await {
-                        notify_close_once(
-                            &callbacks_for_write,
-                            &closed_for_write,
-                            connection_error_from_tungstenite(err),
-                        );
-                        return;
-                    }
+                if let Err(err) = write_queue(&mut write, rx).await {
+                    notify_close_once(
+                        &callbacks_for_write,
+                        &closed_for_write,
+                        connection_error_from_tungstenite(err),
+                    );
                 }
             });
 
-            Ok(Arc::new(TokioWebSocketHandle { tx }) as Arc<dyn SocketHandle>)
+            Ok(socket)
         })
     }
 }
 
-struct TokioWebSocketHandle {
-    tx: mpsc::UnboundedSender<Message>,
+pub(crate) struct Outbound {
+    message: Message,
+    scope: Option<ScopedQuery>,
 }
 
-impl SocketHandle for TokioWebSocketHandle {
-    fn send(&self, frame: InboundFrame) -> Result<(), ConnectionClosedError> {
+pub(crate) fn socket_queue() -> (Arc<dyn SocketHandle>, mpsc::UnboundedReceiver<Outbound>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (Arc::new(TokioWebSocketHandle { tx }), rx)
+}
+
+// SplitSink buffers an item until it can lock the socket and flush its slot.
+// Keep the scope attached through that slot, checking it only when the ready
+// underlying socket can accept the message synchronously.
+pub(crate) struct GuardedSocket<S>(pub(crate) S);
+
+impl<S: Stream + Unpin> Stream for GuardedSocket<S> {
+    type Item = S::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.get_mut().0).poll_next(cx)
+    }
+}
+
+impl<S: Sink<Message> + Unpin> Sink<Outbound> for GuardedSocket<S> {
+    type Error = S::Error;
+
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_ready(cx)
+    }
+
+    fn start_send(self: Pin<&mut Self>, frame: Outbound) -> Result<(), Self::Error> {
+        let commit = || Pin::new(&mut self.get_mut().0).start_send(frame.message);
+        match frame.scope {
+            Some(scope) => scope.dispatch(commit).unwrap_or(Ok(())),
+            None => commit(),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_flush(cx)
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_close(cx)
+    }
+}
+
+pub(crate) async fn write_queue<S: Sink<Outbound> + Unpin>(
+    write: &mut S,
+    mut rx: mpsc::UnboundedReceiver<Outbound>,
+) -> Result<(), S::Error> {
+    while let Some(frame) = rx.recv().await {
+        write.send(frame).await?;
+    }
+    Ok(())
+}
+
+struct TokioWebSocketHandle {
+    tx: mpsc::UnboundedSender<Outbound>,
+}
+
+impl TokioWebSocketHandle {
+    fn enqueue(
+        &self,
+        frame: InboundFrame,
+        scope: Option<ScopedQuery>,
+    ) -> Result<(), ConnectionClosedError> {
         let text = serde_json::to_string(&frame).map_err(|err| {
             ConnectionClosedError::new(format!("failed to serialize frame: {err}"), None, None)
         })?;
         self.tx
-            .send(Message::Text(text))
+            .send(Outbound {
+                message: Message::Text(text),
+                scope,
+            })
             .map_err(|_| ConnectionClosedError::new("cannot send on a closed socket", None, None))
+    }
+}
+
+impl SocketHandle for TokioWebSocketHandle {
+    fn send(&self, frame: InboundFrame) -> Result<(), ConnectionClosedError> {
+        self.enqueue(frame, None)
+    }
+
+    fn send_scoped(
+        &self,
+        frame: InboundFrame,
+        scope: ScopedQuery,
+    ) -> Result<(), ConnectionClosedError> {
+        self.enqueue(frame, Some(scope))
     }
 
     fn close(&self) {
-        let _ = self.tx.send(Message::Close(None));
+        let _ = self.tx.send(Outbound {
+            message: Message::Close(None),
+            scope: None,
+        });
     }
 }
 
@@ -231,4 +322,37 @@ fn close_code_as_u16(code: CloseCode) -> Option<u16> {
         CloseCode::Library(value) | CloseCode::Iana(value) | CloseCode::Bad(value) => Some(value),
         CloseCode::Reserved(_) => None,
     }
+}
+
+/// Test-only delayed writer. Poll the future after enqueueing to inspect exactly
+/// what the production split writer committed to an in-memory WebSocket.
+#[cfg(feature = "test-support")]
+pub fn delayed_socket() -> (
+    Arc<dyn SocketHandle>,
+    impl Future<Output = Vec<InboundFrame>>,
+) {
+    use std::io::Cursor;
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+
+    let (socket, mut rx) = socket_queue();
+    let drain = async move {
+        rx.close();
+        assert_eq!(rx.len(), 1, "expected one delayed frame");
+        let mut bytes = Vec::new();
+        {
+            let ws =
+                WebSocketStream::from_raw_socket(Cursor::new(&mut bytes), Role::Client, None).await;
+            let (mut write, _read) = GuardedSocket(ws).split();
+            write_queue(&mut write, rx).await.unwrap();
+            write.close().await.unwrap();
+        }
+        let mut peer =
+            WebSocketStream::from_raw_socket(Cursor::new(bytes), Role::Server, None).await;
+        let mut frames = Vec::new();
+        while let Message::Text(text) = peer.next().await.unwrap().unwrap() {
+            frames.push(serde_json::from_str(&text).unwrap());
+        }
+        frames
+    };
+    (socket, drain)
 }

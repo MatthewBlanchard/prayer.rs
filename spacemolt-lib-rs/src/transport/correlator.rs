@@ -80,6 +80,16 @@ impl Correlator {
         self.pending.contains_key(request_id)
     }
 
+    pub(crate) fn has_live_query(&self, request_id: &str) -> bool {
+        matches!(self.pending.get(request_id), Some(Pending::Query { tx }) if !tx.is_closed())
+    }
+
+    pub(crate) fn reject_query(&mut self, request_id: &str, error: ClientError) {
+        if let Some(Pending::Query { tx }) = self.pending.remove(request_id) {
+            let _ = tx.send(Err(error));
+        }
+    }
+
     /// Drop a pending request without settling it.
     pub fn cancel(&mut self, request_id: &str) {
         self.pending.remove(request_id);

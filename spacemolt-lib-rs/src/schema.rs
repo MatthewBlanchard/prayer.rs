@@ -4,6 +4,23 @@
 
 include!(concat!(env!("OUT_DIR"), "/types.gen.rs"));
 
+/// Hazard reported by a faction POI reading.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct IntelHazard {
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(deserialize_with = "hazard_severity")]
+    #[schemars(range(min = 1, max = 4))]
+    pub severity: u8,
+}
+
+fn hazard_severity<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Error> {
+    match <u8 as serde::Deserialize>::deserialize(de)? {
+        n @ 1..=4 => Ok(n),
+        _ => Err(serde::de::Error::custom("expected hazard severity 1..=4")),
+    }
+}
+
 impl CatalogDumpItemsItem {
     pub fn id(&self) -> &str {
         match self {

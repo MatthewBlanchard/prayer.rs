@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -168,6 +168,8 @@ pub struct Account {
     inner: Arc<Mutex<AccountInner>>,
     socket_factory: Option<Arc<dyn SocketFactory>>,
     market_read: Option<Arc<MarketRead>>,
+    query_identity: Option<PlayerIdentityVersion>,
+    query_grant: Option<Arc<Mutex<Instant>>>,
 }
 
 #[derive(Clone)]
@@ -205,6 +207,131 @@ struct AccountInner {
     mutation_waiters: VecDeque<oneshot::Sender<()>>,
     reconnecting: bool,
     storage_cache: HashMap<(String, String), crate::schema::StorageResponse>,
+}
+
+/// Identifies a continuous player, faction and rank within one account handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerIdentityVersion {
+    connection: u64,
+    player: u64,
+}
+
+impl PlayerIdentityVersion {
+    fn matches(self, inner: &AccountInner) -> bool {
+        inner.authenticated
+            && inner.generation == self.connection
+            && inner.cache.identity_version == self.player
+    }
+}
+
+fn identity_changed() -> ClientError {
+    ClientError::Server(SpacemoltError::new(
+        "identity_changed",
+        "authenticated player identity changed before query",
+    ))
+}
+
+/// Sole owner of one continuously verified intel authorization. Queued reads
+/// share only its deadline. Dropping the owner permanently revokes those reads.
+pub struct IntelGrant {
+    deadline: Arc<Mutex<Instant>>,
+}
+
+impl IntelGrant {
+    /// Issue after verifying eligibility.
+    pub fn new(until: Instant) -> Self {
+        Self {
+            deadline: Arc::new(Mutex::new(until)),
+        }
+    }
+
+    /// An expired grant cannot be revived, even for the same player.
+    pub fn renew(&mut self, until: Instant) -> bool {
+        let mut deadline = self.deadline.lock().expect("intel grant");
+        let now = Instant::now();
+        if now >= *deadline || now >= until {
+            return false;
+        }
+        *deadline = until;
+        true
+    }
+
+    /// Check the same deadline used by the socket writer.
+    pub fn is_current(&self) -> bool {
+        let deadline = self.deadline.lock().expect("intel grant");
+        Instant::now() < *deadline
+    }
+
+    /// End this authorization without waiting for queued reads to drain.
+    pub fn revoke(&mut self) {
+        let mut deadline = self.deadline.lock().expect("intel grant");
+        *deadline = Instant::now();
+    }
+}
+
+impl Drop for IntelGrant {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+fn grant_expired() -> ClientError {
+    ClientError::Server(SpacemoltError::new(
+        "intel_access_lost",
+        "intel authorization no longer valid",
+    ))
+}
+
+/// One queued read. Holding this token keeps neither the account nor the query alive.
+pub struct ScopedQuery {
+    grant: Option<Arc<Mutex<Instant>>>,
+    inner: Weak<Mutex<AccountInner>>,
+    version: PlayerIdentityVersion,
+    request_id: String,
+}
+
+impl ScopedQuery {
+    /// After transport readiness, commit the frame synchronously if still authorized.
+    /// The callback runs under the account lock. Do not block or call back into the account.
+    pub fn dispatch<T>(self, send: impl FnOnce() -> T) -> Option<T> {
+        let account = self.inner.upgrade()?;
+        let mut inner = account.lock().expect("account");
+        if !self.version.matches(&inner) {
+            inner
+                .correlator
+                .reject_query(&self.request_id, identity_changed());
+            return None;
+        }
+        if !inner.correlator.has_live_query(&self.request_id) {
+            return None;
+        }
+        // Account then deadline, never the session. Hold both through start_send
+        // so revocation cannot slip between validation and acceptance.
+        let deadline = self.grant.as_ref().map(|g| g.lock().expect("intel grant"));
+        if deadline.as_deref().is_some_and(|at| Instant::now() >= *at) {
+            inner
+                .correlator
+                .reject_query(&self.request_id, grant_expired());
+            return None;
+        }
+        Some(send())
+    }
+}
+
+// Queries are sent eagerly. Own the registration even before the first poll.
+struct QueryRegistration {
+    inner: Arc<Mutex<AccountInner>>,
+    request_id: String,
+}
+
+impl Drop for QueryRegistration {
+    fn drop(&mut self) {
+        self.inner
+            .lock()
+            .expect("account")
+            .correlator
+            .cancel(&self.request_id);
+    }
 }
 
 /// Owns the account's single mutation slot.
@@ -255,6 +382,8 @@ impl Account {
             opts,
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
+            query_identity: None,
+            query_grant: None,
             socket_factory: Some(Arc::new(TokioWebSocketFactory)),
         }
     }
@@ -268,6 +397,8 @@ impl Account {
             opts,
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
+            query_identity: None,
+            query_grant: None,
             socket_factory: Some(socket_factory),
         }
     }
@@ -514,6 +645,50 @@ impl Account {
             .watched_market_generation(player, poi, base)
     }
 
+    // The caller must renew eligibility before trying again. Keep the shared
+    // account's retry policy intact for ordinary commands.
+    fn scoped_read(
+        &self,
+        version: PlayerIdentityVersion,
+        grant: Option<&IntelGrant>,
+    ) -> crate::commands::Commands {
+        let mut scoped = self.clone();
+        scoped.opts.max_rate_limit_retries = 0;
+        scoped.query_identity = Some(version);
+        scoped.query_grant = grant.map(|g| g.deadline.clone());
+        crate::commands::Commands::new(scoped)
+    }
+
+    /// Read the authenticated player's faction once for eligibility verification.
+    pub fn own_faction_info_once(
+        &self,
+        version: PlayerIdentityVersion,
+    ) -> crate::commands::CommandFuture<
+        crate::commands::TypedQueryResult<crate::schema::FactionInfoResponse>,
+    > {
+        self.scoped_read(version, None)
+            .spacemolt_faction()
+            .info(Some(crate::commands::SpacemoltFactionInfoParams {
+                limit: None,
+                offset: None,
+                id: None,
+            }))
+    }
+
+    /// Read one intel page only under the identity and grant that verified access.
+    /// The caller must retain the grant for as long as access remains authorized.
+    pub fn query_intel_page_once(
+        &self,
+        version: PlayerIdentityVersion,
+        grant: &IntelGrant,
+        params: crate::commands::SpacemoltIntelQueryIntelParams,
+    ) -> crate::commands::CommandFuture<crate::commands::TypedQueryResult<crate::schema::IntelPage>>
+    {
+        self.scoped_read(version, Some(grant))
+            .spacemolt_intel()
+            .query_intel_page(Some(params))
+    }
+
     /// Send a single item query without changing retry policy on shared handles.
     pub fn view_market_once(
         &self,
@@ -612,6 +787,24 @@ impl Account {
     pub fn player(&self) -> Option<crate::schema::V2GameStatePlayer> {
         self.state().player().ok().flatten()
     }
+    /// Read the authenticated player and its identity version under one lock.
+    /// Compare versions only within the same account handle.
+    pub fn authenticated_player(
+        &self,
+    ) -> Option<(crate::schema::V2GameStatePlayer, PlayerIdentityVersion)> {
+        let inner = self.inner.lock().expect("account");
+        if !inner.authenticated {
+            return None;
+        }
+        Some((
+            inner.cache.player().ok()??,
+            PlayerIdentityVersion {
+                connection: inner.generation,
+                player: inner.cache.identity_version,
+            },
+        ))
+    }
+
     pub fn ship(&self) -> Option<crate::schema::V2GameStateShip> {
         self.state().ship().ok().flatten()
     }
@@ -1152,8 +1345,8 @@ impl Account {
     ) -> AccountFuture<QueryResult> {
         let request_id = self.next_request_id();
         let rx = {
-            // Validate and send under the same lock. A scoped read must
-            // never queue behind another operation or follow a reconnect.
+            // Validate and enqueue under one lock. The asynchronous writer
+            // rechecks identity and registration after backpressure.
             let mut inner = if let Some(read) = &self.market_read {
                 let Ok(inner) = self.inner.try_lock() else {
                     return market_read_conflict();
@@ -1167,6 +1360,11 @@ impl Account {
             } else {
                 self.inner.lock().expect("account")
             };
+            if let Some(version) = self.query_identity {
+                if !version.matches(&inner) {
+                    return ready_err(identity_changed());
+                }
+            }
             let Some(socket) = inner.socket.clone() else {
                 return ready_err(ClientError::ConnectionClosed(ConnectionClosedError::new(
                     "cannot send before connect",
@@ -1174,35 +1372,50 @@ impl Account {
                     None,
                 )));
             };
+            // Immediate transports accept the frame inside send_scoped.
+            let deadline = self
+                .query_grant
+                .as_ref()
+                .map(|g| g.lock().expect("intel grant"));
+            if deadline.as_deref().is_some_and(|at| Instant::now() >= *at) {
+                return ready_err(grant_expired());
+            }
             let rx = inner.correlator.await_query(request_id.clone());
-            if let Err(err) = socket.send(InboundFrame {
+            let frame = InboundFrame {
                 tool: tool.clone(),
                 action: action.clone(),
                 payload,
                 request_id: Some(request_id.clone()),
-            }) {
+            };
+            let result = match self.query_identity {
+                Some(version) => socket.send_scoped(
+                    frame,
+                    ScopedQuery {
+                        grant: self.query_grant.clone(),
+                        inner: Arc::downgrade(&self.inner),
+                        version,
+                        request_id: request_id.clone(),
+                    },
+                ),
+                None => socket.send(frame),
+            };
+            if let Err(err) = result {
                 inner.correlator.cancel(&request_id);
                 return ready_err(ClientError::ConnectionClosed(err));
             }
             rx
         };
         let timeout_ms = self.opts.query_timeout_ms;
-        let inner_for_timeout = Arc::clone(&self.inner);
+        let registration = QueryRegistration {
+            inner: Arc::clone(&self.inner),
+            request_id,
+        };
         let timeout_message = format!("No response to {tool}/{action} within {timeout_ms}ms");
         Box::pin(async move {
-            match tokio::time::timeout(Duration::from_millis(timeout_ms), await_query_receiver(rx))
+            let _registration = registration;
+            tokio::time::timeout(Duration::from_millis(timeout_ms), await_query_receiver(rx))
                 .await
-            {
-                Ok(result) => result,
-                Err(_) => {
-                    inner_for_timeout
-                        .lock()
-                        .expect("account")
-                        .correlator
-                        .cancel(&request_id);
-                    Err(ClientError::Timeout(timeout_message))
-                }
-            }
+                .map_err(|_| ClientError::Timeout(timeout_message))?
         })
     }
 
@@ -1662,6 +1875,285 @@ fn lean_section_value(section: StateSection, snapshot: &Value) -> Option<Value> 
         | StateSection::Missions
         | StateSection::Queue
         | StateSection::Skills => snapshot.is_object().then(|| snapshot.clone()),
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+    use crate::transport::socket::{socket_queue, write_queue, GuardedSocket};
+    use futures_util::{future::Either, poll, FutureExt, Sink, Stream, StreamExt, TryFutureExt};
+    use std::task::{Context, Poll};
+    use tokio_tungstenite::tungstenite::Message;
+
+    struct DelayedSink {
+        reader: Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+        gate: Option<oneshot::Receiver<()>>,
+        sent: Vec<InboundFrame>,
+    }
+
+    impl Stream for DelayedSink {
+        type Item = ();
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<()>> {
+            // On a dedicated thread, hold the split lock until the test releases it.
+            let (entered, release) = self.reader.take().unwrap();
+            entered.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+            Poll::Ready(None)
+        }
+    }
+
+    impl Sink<Message> for DelayedSink {
+        type Error = ();
+
+        fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            if let Some(gate) = &mut self.gate {
+                std::task::ready!(Pin::new(gate).poll(cx)).unwrap();
+                self.gate = None;
+            }
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), ()> {
+            self.sent
+                .push(serde_json::from_str(message.to_text().unwrap()).unwrap());
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            self.poll_flush(cx)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum WhileBlocked {
+        Cancel,
+        Timeout,
+        RestoreFaction,
+        Reconnect,
+        Revoke,
+        Renew,
+        Unchanged,
+    }
+
+    async fn delayed_read(page: bool, change: WhileBlocked) {
+        for contend in [false, true] {
+            split_read(page, change, contend).await;
+        }
+    }
+
+    async fn split_read(page: bool, change: WhileBlocked, contend: bool) {
+        let account = Account::new(AccountOptions {
+            query_timeout_ms: 1,
+            ..Default::default()
+        });
+        let (socket, rx) = socket_queue();
+        let set_faction = |inner: &mut AccountInner, faction: &str| {
+            inner.cache.replace_section(
+                StateSection::Player,
+                serde_json::json!({"id":"player", "faction_id":faction}),
+                "test",
+            );
+        };
+        {
+            let mut inner = account.inner.lock().unwrap();
+            inner.socket = Some(socket);
+            inner.authenticated = true;
+            set_faction(&mut inner, "one");
+        }
+        let (_, version) = account.authenticated_player().unwrap();
+        let mut grant = IntelGrant::new(Instant::now() + Duration::from_secs(60));
+        let mut query = Some(if page {
+            Either::Left(
+                account
+                    .query_intel_page_once(
+                        version,
+                        &grant,
+                        crate::commands::SpacemoltIntelQueryIntelParams {
+                            limit: Some(1),
+                            offset: Some(0),
+                            source_faction_id: None,
+                            poi_type: None,
+                            resource_type: None,
+                            system_id: None,
+                            system_name: None,
+                        },
+                    )
+                    .map_ok(drop),
+            )
+        } else {
+            Either::Right(account.own_faction_info_once(version).map_ok(drop))
+        });
+
+        assert_eq!(rx.len(), 1);
+        let (release, gate) = oneshot::channel();
+        let (entered, locked) = oneshot::channel();
+        let (unlock, wait) = std::sync::mpsc::channel();
+        let sink = DelayedSink {
+            reader: Some((entered, wait)),
+            gate: Some(gate),
+            sent: vec![],
+        };
+        let (mut write, mut read) = GuardedSocket(sink).split();
+        let reader = if contend {
+            let thread = std::thread::spawn(move || {
+                assert_eq!(read.next().now_or_never(), Some(None));
+                read
+            });
+            locked.await.unwrap();
+            Either::Left(thread)
+        } else {
+            Either::Right(read)
+        };
+        {
+            let mut writer = Box::pin(write_queue(&mut write, rx));
+            assert!(poll!(&mut writer).is_pending());
+            match change {
+                WhileBlocked::Cancel => drop(query.take()),
+                WhileBlocked::Timeout => assert!(matches!(
+                    query.take().unwrap().await,
+                    Err(ClientError::Timeout(_))
+                )),
+                WhileBlocked::RestoreFaction => {
+                    let mut inner = account.inner.lock().unwrap();
+                    set_faction(&mut inner, "two");
+                    set_faction(&mut inner, "one");
+                }
+                WhileBlocked::Reconnect => account.inner.lock().unwrap().generation += 1,
+                WhileBlocked::Revoke => {
+                    grant.revoke();
+                    assert!(!grant.renew(Instant::now() + Duration::from_secs(60)));
+                }
+                WhileBlocked::Renew => {
+                    assert!(grant.renew(Instant::now() + Duration::from_secs(60)))
+                }
+                WhileBlocked::Unchanged => {}
+            }
+            if query.is_none() {
+                // The blocked writer must not retain a cancelled account.
+                assert_eq!(Arc::strong_count(&account.inner), 1);
+            }
+            // An ordinary frame behind the delayed read must still drain.
+            let ordinary = account.commands().spacemolt_intel().query_intel_page(None);
+            account.inner.lock().unwrap().socket.take();
+            release.send(()).unwrap();
+            if contend {
+                unlock.send(()).unwrap();
+            }
+            writer.await.unwrap();
+            drop(ordinary);
+        }
+        let read = match reader {
+            Either::Left(thread) => thread.join().unwrap(),
+            Either::Right(read) => read,
+        };
+        let sink = write.reunite(read).unwrap().0;
+        let expected = if matches!(change, WhileBlocked::Unchanged | WhileBlocked::Renew) {
+            2
+        } else {
+            1
+        };
+        assert_eq!(
+            sink.sent.len(),
+            expected,
+            "page={page}, {change:?}, contend={contend}"
+        );
+        assert_eq!(sink.sent.last().unwrap().action, "query_intel");
+        // Only the ordinary request omits the page parameters.
+        assert_eq!(sink.sent.last().unwrap().payload, None);
+        if expected == 2 {
+            assert_eq!(
+                sink.sent[0].action,
+                if page { "query_intel" } else { "info" }
+            );
+        }
+        if matches!(
+            change,
+            WhileBlocked::RestoreFaction | WhileBlocked::Reconnect
+        ) {
+            assert!(
+                matches!(query.take().unwrap().await, Err(ClientError::Server(err)) if err.code == "identity_changed")
+            );
+        }
+        if matches!(change, WhileBlocked::Revoke) {
+            assert!(
+                matches!(query.take().unwrap().await, Err(ClientError::Server(err)) if err.code == "intel_access_lost")
+            );
+        }
+        drop(query);
+        assert!(account.inner.lock().unwrap().correlator.is_idle());
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_check_grant_at_sink_readiness() {
+        delayed_read(true, WhileBlocked::Revoke).await;
+        delayed_read(true, WhileBlocked::Renew).await;
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_check_identity_at_sink_readiness() {
+        for page in [false, true] {
+            delayed_read(page, WhileBlocked::RestoreFaction).await;
+            delayed_read(page, WhileBlocked::Reconnect).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_check_cancellation_at_sink_readiness() {
+        for page in [false, true] {
+            delayed_read(page, WhileBlocked::Cancel).await;
+            delayed_read(page, WhileBlocked::Timeout).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_send_once_when_current() {
+        for page in [false, true] {
+            delayed_read(page, WhileBlocked::Unchanged).await;
+        }
+    }
+
+    #[derive(Default)]
+    struct SilentSocket(Mutex<Vec<String>>);
+
+    impl SocketHandle for SilentSocket {
+        fn send(&self, frame: InboundFrame) -> Result<(), ConnectionClosedError> {
+            self.0.lock().unwrap().push(frame.request_id.unwrap());
+            Ok(())
+        }
+
+        fn close(&self) {}
+    }
+
+    #[tokio::test]
+    async fn unanswered_intel_queries_release_only_their_own_registration() {
+        let account = Account::new(AccountOptions::default());
+        let socket = Arc::new(SilentSocket::default());
+        account.inner.lock().unwrap().socket = Some(socket.clone());
+        let query = || account.commands().spacemolt_intel().query_intel_page(None);
+        let active = query();
+        for i in 1..=16 {
+            let pending = query();
+            if i % 2 == 0 {
+                drop(pending);
+            } else {
+                assert!(tokio::time::timeout(Duration::from_millis(1), pending)
+                    .await
+                    .is_err());
+            }
+            let ids = socket.0.lock().unwrap();
+            let inner = account.inner.lock().unwrap();
+            assert!(inner.correlator.has(&ids[0]));
+            assert!(!inner.correlator.has(&ids[i]));
+        }
+        drop(active);
+        let ids = socket.0.lock().unwrap();
+        assert!(!account.inner.lock().unwrap().correlator.has(&ids[0]));
     }
 }
 

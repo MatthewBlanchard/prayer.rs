@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 #[doc(hidden)]
 pub mod administration;
+pub mod intel;
 #[doc(hidden)]
 #[allow(dead_code)]
 mod service;
@@ -1114,6 +1115,17 @@ impl PrayerSdk {
 impl BotHandle {
     pub fn id(&self) -> &str {
         self.bot_id.as_str()
+    }
+
+    /// Latest private planning snapshot for this bot, or None without a
+    /// current membership, active intel facility and successful background page.
+    /// Never used for automatic movement. Reacquire after permission changes.
+    pub async fn faction_intel(&self) -> Result<Option<intel::FactionIntel>, SdkError> {
+        self.inner.ensure_running()?;
+        self.inner
+            .service
+            .faction_intel(self.inner.id.into_uuid(), self.id())
+            .await
     }
 
     /// Returns the latest canonical cached bot snapshot without upstream I/O.

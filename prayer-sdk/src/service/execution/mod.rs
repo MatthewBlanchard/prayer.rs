@@ -503,7 +503,7 @@ impl RuntimeService {
 
         {
             let knowledge = self.knowledge_state.snapshot();
-            session.actor.observed = Arc::clone(&state_after.bot);
+            session.replace_observed(Arc::clone(&state_after.bot));
             session.actor.observation.observed_at_utc = Some(Utc::now());
             session.knowledge_version = knowledge.knowledge_version;
             session.has_state = true;
