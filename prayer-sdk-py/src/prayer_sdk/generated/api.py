@@ -179,6 +179,11 @@ class PrayerApi:
         query = None
         return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
+    async def get_watched_market_book(self, body: Any, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/markets/book'
+        query = None
+        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
+
     async def get_meta(self, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/meta'
         query = None

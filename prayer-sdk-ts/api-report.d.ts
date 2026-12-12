@@ -468,7 +468,7 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite } from "./types.js";
+import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
@@ -506,6 +506,7 @@ export declare class PrayerApi {
     startScriptRun(botId: string, body: ScriptRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
     getScriptRun(botId: string, runId: string, options?: RequestOptions): Promise<ScriptRunResponse>;
     cancelScriptRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ScriptRunResponse>;
+    getWatchedMarketBook(body: MarketBookRequest, options?: RequestOptions): Promise<WatchedMarketBook>;
     getMeta(options?: RequestOptions): Promise<Meta>;
     selectRoutes(body: RouteBatchRequest, options?: RequestOptions): Promise<RouteBatchResponse>;
     getState(query?: {
@@ -1949,6 +1950,38 @@ export interface LootedModule {
     "type_id": string;
     "wear": number;
 }
+export interface MarketBookRequest {
+    "baseId": string;
+    "eligibleBotIds": Array<string>;
+    "itemId": string;
+    "poiId": string;
+}
+export interface MarketDepthItem {
+    "best_buy": number;
+    "best_buy_qty": number;
+    "best_sell": number;
+    "best_sell_qty": number;
+    "buy_orders"?: Array<OrderLevel> | null;
+    "buy_price": number;
+    "buy_quantity": number;
+    "category": string;
+    "item_id": string;
+    "item_name": string;
+    "sell_orders"?: Array<OrderLevel> | null;
+    "sell_price": number;
+    "sell_quantity": number;
+    "spread"?: number | null;
+}
+export interface MarketDepthResponse {
+    "action": string;
+    "base": string;
+    "base_id": string;
+    "categories"?: Array<string>;
+    "current_tick": number;
+    "incremental"?: boolean | null;
+    "items": Array<MarketDepthItem>;
+    "message"?: string | null;
+}
 export interface MarketMovement {
     "claims": Array<InventoryClaim>;
     "context": unknown;
@@ -3106,6 +3139,11 @@ export interface WaitingPassengerView {
     "destination_system"?: string | null;
     "estimated_fare"?: number | null;
     "name": string;
+}
+export interface WatchedMarketBook {
+    "book": MarketDepthResponse;
+    "botId": string;
+    "poiId": string;
 }
 export interface WorldState {
     "agentSightings": Record<string, AgentSightingData> | Record<string, AgentSightingData>;

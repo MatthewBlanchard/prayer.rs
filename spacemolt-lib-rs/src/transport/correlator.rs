@@ -42,6 +42,13 @@ pub struct Correlator {
 }
 
 impl Correlator {
+    pub(crate) fn is_idle(&self) -> bool {
+        // A dropped query future no longer represents active work.
+        self.pending
+            .values()
+            .all(|pending| matches!(pending, Pending::Query { tx } if tx.is_closed()))
+    }
+
     /// Register a query request; resolves on its `result` frame.
     pub fn await_query(&mut self, request_id: impl Into<String>) -> QueryReceiver {
         let (tx, rx) = oneshot::channel();

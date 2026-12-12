@@ -44,6 +44,14 @@ pub fn openapi_v1() -> Value {
             "responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/StateResponse"}}}}}
         }}),
     );
+    let mut book_errors = errors.clone();
+    book_errors["429"] = json!({"description":"Upstream rate limit","content":{"application/json":{"schema":error}}});
+    book_errors["502"] =
+        json!({"description":"Invalid item book","content":{"application/json":{"schema":error}}});
+    paths.insert(
+        "/api/v1/markets/book".into(),
+        json!({"post":request_operation("getWatchedMarketBook", "Read one item from an idle subscribed owner", "MarketBookRequest", "WatchedMarketBook", book_errors, false)}),
+    );
     paths.insert(
         "/api/v1/routes".into(),
         json!({"post":request_operation("selectRoutes", "Select authoritative cached galaxy routes", "RouteBatchRequest", "RouteBatchResponse", errors.clone(), false)}),
@@ -256,6 +264,8 @@ fn schemas() -> Value {
     let mut schemas = serde_json::Map::new();
     insert_schema::<prayer_state::BotState>(&mut schemas, "BotState");
     insert_schema::<crate::contracts::V1MetaResponse>(&mut schemas, "Meta");
+    insert_schema::<prayer_sdk::MarketBookRequest>(&mut schemas, "MarketBookRequest");
+    insert_schema::<prayer_sdk::WatchedMarketBook>(&mut schemas, "WatchedMarketBook");
     insert_schema::<crate::contracts::RouteBatchRequest>(&mut schemas, "RouteBatchRequest");
     insert_schema::<crate::contracts::RouteBatchResponse>(&mut schemas, "RouteBatchResponse");
     insert_schema::<crate::contracts::V1BotSummary>(&mut schemas, "BotSummary");
@@ -460,7 +470,15 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 35);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 36);
+        assert_eq!(
+            schema["paths"]["/api/v1/bots/{botId}/action-run-receipt"]["get"]["operationId"],
+            "getActionRunReceipt"
+        );
+        assert_eq!(
+            schema["paths"]["/api/v1/markets/book"]["post"]["operationId"],
+            "getWatchedMarketBook"
+        );
     }
 
     #[test]

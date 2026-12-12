@@ -279,6 +279,7 @@ pub(crate) struct V1StateResponse {
 pub enum V1Error {
     Sdk(SdkError),
     Validation(String),
+    MarketRateLimited(Option<u64>),
     IdempotencyConflict,
     Internal(String),
     Unauthorized,
@@ -300,6 +301,13 @@ impl IntoResponse for V1Error {
                 message,
                 false,
                 None,
+            ),
+            Self::MarketRateLimited(delay) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "market read rate limited".into(),
+                true,
+                delay.map(|ms| json!({"retryAfterMs":ms})),
             ),
             Self::IdempotencyConflict => (
                 StatusCode::CONFLICT,
@@ -373,6 +381,20 @@ fn map_sdk_error(error: SdkError) -> (StatusCode, &'static str, String, bool, Op
             Some(json!({
                 "ownerKind": queue_owner_kind(&owner), "runId": run_id.0, "generation": generation
             })),
+        ),
+        SdkError::MarketOwnerUnavailable => (
+            StatusCode::CONFLICT,
+            "market_owner_unavailable",
+            message,
+            false,
+            None,
+        ),
+        SdkError::InvalidMarketBook => (
+            StatusCode::BAD_GATEWAY,
+            "invalid_market_book",
+            message,
+            false,
+            None,
         ),
         SdkError::ShutdownInProgress => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -453,6 +475,7 @@ fn router_with_store(
     Router::new()
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/state", get(get_state))
+        .route("/api/v1/markets/book", post(get_watched_market_book))
         .route("/api/v1/routes", post(select_routes))
         .route("/api/v1/bots", get(list_bots))
         .route("/api/v1/bots/register", post(register_bot))
@@ -602,6 +625,7 @@ async fn meta() -> Json<V1MetaResponse> {
             "conditional_state",
             "conditional_world_sections",
             "keyed_market_deltas",
+            "watched_market_book",
             "cached_routes",
         ],
     })
@@ -905,6 +929,20 @@ async fn get_state(
     );
 
     Ok(([("content-type", "application/json")], body).into_response())
+}
+
+async fn get_watched_market_book(
+    State(state): State<V1State>,
+    body: Result<Json<prayer_sdk::MarketBookRequest>, JsonRejection>,
+) -> Result<Json<prayer_sdk::WatchedMarketBook>, V1Error> {
+    let Json(request) =
+        body.map_err(|_| V1Error::Validation("invalid market book request".into()))?;
+    match state.sdk.get_watched_market_book(&request).await {
+        Err(SdkError::Client(error)) if error.server_code() == Some("rate_limited") => Err(
+            V1Error::MarketRateLimited(error.details().retry_after_millis),
+        ),
+        result => Ok(Json(result?)),
+    }
 }
 
 async fn select_routes(
@@ -1412,6 +1450,37 @@ mod tests {
             .await
             .expect("body");
         serde_json::from_slice(&bytes).expect("JSON")
+    }
+
+    #[tokio::test]
+    async fn market_book_requires_exact_request_and_existing_owner() {
+        let app = build_v1_router(test_sdk().await);
+        let mut body =
+            json!({"poiId":"p","baseId":"b","itemId":"sample","eligibleBotIds":["reader"]});
+        for (status, code) in [
+            (StatusCode::CONFLICT, "market_owner_unavailable"),
+            (StatusCode::UNPROCESSABLE_ENTITY, "validation"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/v1/markets/book")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            assert_eq!(json(response).await["error"]["code"], code);
+            body["since"] = json!(10);
+        }
+        let response = V1Error::MarketRateLimited(Some(125)).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            json(response).await["error"]["details"]["retryAfterMs"],
+            125
+        );
     }
 
     #[tokio::test]
