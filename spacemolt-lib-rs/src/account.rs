@@ -215,6 +215,44 @@ pub struct PlayerIdentityVersion {
     player: u64,
 }
 
+impl PlayerIdentityVersion {
+    fn matches(self, inner: &AccountInner) -> bool {
+        inner.authenticated
+            && inner.generation == self.connection
+            && inner.cache.identity_version == self.player
+    }
+}
+
+fn identity_changed() -> ClientError {
+    ClientError::Server(SpacemoltError::new(
+        "identity_changed",
+        "authenticated player identity changed before query",
+    ))
+}
+
+/// One queued read. Holding this token keeps neither the account nor the query alive.
+pub struct ScopedQuery {
+    inner: Weak<Mutex<AccountInner>>,
+    version: PlayerIdentityVersion,
+    request_id: String,
+}
+
+impl ScopedQuery {
+    /// After transport readiness, commit the frame synchronously if still authorized.
+    /// The callback runs under the account lock. Do not block or call back into the account.
+    pub fn dispatch<T>(self, send: impl FnOnce() -> T) -> Option<T> {
+        let account = self.inner.upgrade()?;
+        let mut inner = account.lock().expect("account");
+        if !self.version.matches(&inner) {
+            inner
+                .correlator
+                .reject_query(&self.request_id, identity_changed());
+            return None;
+        }
+        inner.correlator.has_live_query(&self.request_id).then(send)
+    }
+}
+
 // Queries are sent eagerly. Own the registration even before the first poll.
 struct QueryRegistration {
     inner: Arc<Mutex<AccountInner>>,
@@ -1233,8 +1271,8 @@ impl Account {
     ) -> AccountFuture<QueryResult> {
         let request_id = self.next_request_id();
         let rx = {
-            // Validate and send under the same lock. A scoped read must
-            // never queue behind another operation or follow a reconnect.
+            // Validate and enqueue under one lock. The asynchronous writer
+            // rechecks identity and registration after backpressure.
             let mut inner = if let Some(read) = &self.market_read {
                 let Ok(inner) = self.inner.try_lock() else {
                     return market_read_conflict();
@@ -1249,14 +1287,8 @@ impl Account {
                 self.inner.lock().expect("account")
             };
             if let Some(version) = self.query_identity {
-                if !inner.authenticated
-                    || inner.generation != version.connection
-                    || inner.cache.identity_version != version.player
-                {
-                    return ready_err(ClientError::Server(SpacemoltError::new(
-                        "identity_changed",
-                        "authenticated player identity changed before query",
-                    )));
+                if !version.matches(&inner) {
+                    return ready_err(identity_changed());
                 }
             }
             let Some(socket) = inner.socket.clone() else {
@@ -1267,12 +1299,24 @@ impl Account {
                 )));
             };
             let rx = inner.correlator.await_query(request_id.clone());
-            if let Err(err) = socket.send(InboundFrame {
+            let frame = InboundFrame {
                 tool: tool.clone(),
                 action: action.clone(),
                 payload,
                 request_id: Some(request_id.clone()),
-            }) {
+            };
+            let result = match self.query_identity {
+                Some(version) => socket.send_scoped(
+                    frame,
+                    ScopedQuery {
+                        inner: Arc::downgrade(&self.inner),
+                        version,
+                        request_id: request_id.clone(),
+                    },
+                ),
+                None => socket.send(frame),
+            };
+            if let Err(err) = result {
                 inner.correlator.cancel(&request_id);
                 return ready_err(ClientError::ConnectionClosed(err));
             }
@@ -1754,6 +1798,173 @@ fn lean_section_value(section: StateSection, snapshot: &Value) -> Option<Value> 
 #[cfg(test)]
 mod query_tests {
     use super::*;
+    use crate::transport::socket::{socket_queue, write_queue};
+    use futures_util::{future::Either, poll, Sink, TryFutureExt};
+    use std::task::{Context, Poll};
+    use tokio_tungstenite::tungstenite::Message;
+
+    struct DelayedSink {
+        gate: Option<oneshot::Receiver<()>>,
+        sent: Vec<InboundFrame>,
+    }
+
+    impl Sink<Message> for DelayedSink {
+        type Error = ();
+
+        fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            if let Some(gate) = &mut self.gate {
+                std::task::ready!(Pin::new(gate).poll(cx)).unwrap();
+                self.gate = None;
+            }
+            Poll::Ready(Ok(()))
+        }
+
+        fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), ()> {
+            self.sent
+                .push(serde_json::from_str(message.to_text().unwrap()).unwrap());
+            Ok(())
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            self.poll_flush(cx)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum WhileBlocked {
+        Cancel,
+        Timeout,
+        RestoreFaction,
+        Reconnect,
+        Unchanged,
+    }
+
+    async fn delayed_read(page: bool, change: WhileBlocked) {
+        let account = Account::new(AccountOptions {
+            query_timeout_ms: 1,
+            ..Default::default()
+        });
+        let (socket, rx) = socket_queue();
+        let set_faction = |inner: &mut AccountInner, faction: &str| {
+            inner.cache.replace_section(
+                StateSection::Player,
+                serde_json::json!({"id":"player", "faction_id":faction}),
+                "test",
+            );
+        };
+        {
+            let mut inner = account.inner.lock().unwrap();
+            inner.socket = Some(socket);
+            inner.authenticated = true;
+            set_faction(&mut inner, "one");
+        }
+        let (_, version) = account.authenticated_player().unwrap();
+        let mut query = Some(if page {
+            Either::Left(
+                account
+                    .query_intel_page_once(
+                        version,
+                        crate::commands::SpacemoltIntelQueryIntelParams {
+                            limit: Some(1),
+                            offset: Some(0),
+                            source_faction_id: None,
+                            poi_type: None,
+                            resource_type: None,
+                            system_id: None,
+                            system_name: None,
+                        },
+                    )
+                    .map_ok(drop),
+            )
+        } else {
+            Either::Right(account.own_faction_info_once(version).map_ok(drop))
+        });
+
+        assert_eq!(rx.len(), 1);
+        let (release, gate) = oneshot::channel();
+        let mut sink = DelayedSink {
+            gate: Some(gate),
+            sent: vec![],
+        };
+        {
+            let mut writer = Box::pin(write_queue(&mut sink, rx));
+            assert!(poll!(&mut writer).is_pending());
+            match change {
+                WhileBlocked::Cancel => drop(query.take()),
+                WhileBlocked::Timeout => assert!(matches!(
+                    query.take().unwrap().await,
+                    Err(ClientError::Timeout(_))
+                )),
+                WhileBlocked::RestoreFaction => {
+                    let mut inner = account.inner.lock().unwrap();
+                    set_faction(&mut inner, "two");
+                    set_faction(&mut inner, "one");
+                }
+                WhileBlocked::Reconnect => account.inner.lock().unwrap().generation += 1,
+                WhileBlocked::Unchanged => {}
+            }
+            if query.is_none() {
+                // The blocked writer must not retain a cancelled account.
+                assert_eq!(Arc::strong_count(&account.inner), 1);
+            }
+            // An ordinary frame behind the delayed read must still drain.
+            let ordinary = account.commands().spacemolt_intel().query_intel_page(None);
+            account.inner.lock().unwrap().socket.take();
+            release.send(()).unwrap();
+            writer.await.unwrap();
+            drop(ordinary);
+        }
+        let expected = if matches!(change, WhileBlocked::Unchanged) {
+            2
+        } else {
+            1
+        };
+        assert_eq!(sink.sent.len(), expected, "page={page}, {change:?}");
+        assert_eq!(sink.sent.last().unwrap().action, "query_intel");
+        if expected == 2 {
+            assert_eq!(
+                sink.sent[0].action,
+                if page { "query_intel" } else { "info" }
+            );
+        }
+        if matches!(
+            change,
+            WhileBlocked::RestoreFaction | WhileBlocked::Reconnect
+        ) {
+            assert!(
+                matches!(query.take().unwrap().await, Err(ClientError::Server(err)) if err.code == "identity_changed")
+            );
+        }
+        drop(query);
+        assert!(account.inner.lock().unwrap().correlator.is_idle());
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_check_identity_at_sink_readiness() {
+        for page in [false, true] {
+            delayed_read(page, WhileBlocked::RestoreFaction).await;
+            delayed_read(page, WhileBlocked::Reconnect).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_check_cancellation_at_sink_readiness() {
+        for page in [false, true] {
+            delayed_read(page, WhileBlocked::Cancel).await;
+            delayed_read(page, WhileBlocked::Timeout).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_send_once_when_current() {
+        for page in [false, true] {
+            delayed_read(page, WhileBlocked::Unchanged).await;
+        }
+    }
 
     #[derive(Default)]
     struct SilentSocket(Mutex<Vec<String>>);
