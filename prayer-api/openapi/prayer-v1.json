@@ -2353,6 +2353,25 @@
           }
         ]
       },
+      "ActionRunReceipt": {
+        "properties": {
+          "botId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "botId",
+          "runId"
+        ],
+        "title": "ActionRunReceipt",
+        "type": "object"
+      },
       "ActionRunRequest": {
         "properties": {
           "actions": {
@@ -16450,6 +16469,70 @@
         },
         "summary": "Enqueue typed actions on the override lane"
       }
+    },
+    "/api/v1/bots/{botId}/action-run-receipt": {
+      "get": {
+        "operationId": "getActionRunReceipt",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionRunReceipt"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation failed"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Look up a submitted action by key. A null runId never authorizes replay."
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "botId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/api/v1/bots/{botId}/action-runs": {
       "parameters": [

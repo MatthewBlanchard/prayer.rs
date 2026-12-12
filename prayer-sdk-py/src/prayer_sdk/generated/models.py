@@ -627,6 +627,10 @@ class ActionRunOutcomeVariant4(WireModel):
 class ActionRunOutcome(RootModel['ActionRunOutcomeVariant1 | ActionRunOutcomeVariant2 | ActionRunOutcomeVariant3 | ActionRunOutcomeVariant4']):
     model_config = ConfigDict(frozen=True)
 
+class ActionRunReceipt(WireModel):
+    bot_id: str = Field(..., alias='botId')
+    run_id: str | None = Field(..., alias='runId')
+
 class ActionRunRequest(WireModel):
     actions: tuple[Action, ...] = Field(...)
     idempotency_key: str | None = Field(None, alias='idempotencyKey')
@@ -3000,6 +3004,7 @@ class WorldState(WireModel):
 Action.model_rebuild()
 ActionOverrideRequest.model_rebuild()
 ActionRunOutcome.model_rebuild()
+ActionRunReceipt.model_rebuild()
 ActionRunRequest.model_rebuild()
 ActionRunResponse.model_rebuild()
 ActiveRoute.model_rebuild()
