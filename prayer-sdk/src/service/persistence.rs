@@ -516,7 +516,7 @@ mod knowledge_schema_tests {
     use super::*;
 
     fn temporary_path(label: &str) -> PathBuf {
-        PathBuf::from("/tmp").join(format!("prayerrs-{label}-{}.json", Uuid::new_v4()))
+        std::env::temp_dir().join(format!("prayerrs-{label}-{}.json", Uuid::new_v4()))
     }
 
     #[test]

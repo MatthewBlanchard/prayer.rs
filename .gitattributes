@@ -1,0 +1,6 @@
+# Generated contracts are compared byte for byte by cargo xtask check.
+/prayer-api/openapi/prayer-v1.json text eol=lf
+/prayer-sdk-ts/src/generated/api.ts text eol=lf
+/prayer-sdk-ts/src/generated/types.ts text eol=lf
+/prayer-sdk-py/src/prayer_sdk/generated/api.py text eol=lf
+/prayer-sdk-py/src/prayer_sdk/generated/models.py text eol=lf

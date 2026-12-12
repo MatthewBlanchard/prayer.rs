@@ -137,8 +137,10 @@ mod tests {
 
     #[test]
     fn service_has_no_runtime_transport_field() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let service = rust_sources_under(&root.join("service"));
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo");
+        let service = rust_sources_under(&repo.join("prayer-sdk/src/service"));
         assert!(!service.contains("transport: Arc<dyn RuntimeTransport>"));
         assert!(!service.contains("SpaceMoltTransport"));
         assert!(!service.contains("local_harness"));
@@ -161,7 +163,7 @@ mod tests {
         let handle = sessions
             .split("pub struct SessionHandle")
             .nth(1)
-            .and_then(|source| source.split("}\n").next())
+            .and_then(|source| source.split("\n}").next())
             .expect("SessionHandle body");
         assert!(!handle.contains("effective_state"));
         assert!(!handle.contains("GameState"));
@@ -219,14 +221,12 @@ mod tests {
     }
 
     #[test]
-    fn mcp_workflows_do_not_own_cross_bot_assignment_truth() {
+    fn reference_server_does_not_own_cross_bot_assignment_truth() {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("repo");
-        let workflows = rust_sources_under_any_extension(
-            &repo.join("reference-client-ts/src/server/scoped-mcp/workflows"),
-            "ts",
-        );
+        let server =
+            rust_sources_under_any_extension(&repo.join("reference-client-ts/src/server"), "ts");
         for forbidden in [
             "assignedArbitrage",
             "assignedLogistics",
@@ -235,8 +235,8 @@ mod tests {
             "Map<string, helpers.AutoArbitrageReservation>",
         ] {
             assert!(
-                !workflows.contains(forbidden),
-                "forbidden MCP truth: {forbidden}"
+                !server.contains(forbidden),
+                "forbidden assignment state: {forbidden}"
             );
         }
     }

@@ -1358,8 +1358,7 @@ mod tests {
             Arc::new(SpacemoltClient::default()),
             "https://game.spacemolt.com",
         );
-        let root =
-            std::path::PathBuf::from("/tmp").join(format!("prayer-api-v1-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("prayer-api-v1-{}", Uuid::new_v4()));
         let mut runtime = prayer_sdk::RuntimeServiceOptions::default();
         runtime.knowledge_state_path = root.join("knowledge.json");
         runtime.session_state_path = root.join("sessions.json");
@@ -1612,8 +1611,8 @@ mod tests {
 
     #[test]
     fn idempotency_index_round_trips_atomically() {
-        let path = std::path::PathBuf::from("/tmp")
-            .join(format!("prayer-v1-idempotency-{}.json", Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("prayer-v1-idempotency-{}.json", Uuid::new_v4()));
         let mut index = HashMap::new();
         index.insert(
             ("bot".into(), "key".into(), "action"),
@@ -1635,7 +1634,7 @@ mod tests {
 
     #[tokio::test]
     async fn idempotency_single_flight_allows_unrelated_keys_to_overlap() {
-        let path = std::path::PathBuf::from("/tmp").join(format!(
+        let path = std::env::temp_dir().join(format!(
             "prayer-v1-idempotency-overlap-{}.json",
             Uuid::new_v4()
         ));
@@ -1654,7 +1653,7 @@ mod tests {
 
     #[tokio::test]
     async fn idempotency_single_flight_serializes_the_same_key() {
-        let path = std::path::PathBuf::from("/tmp").join(format!(
+        let path = std::env::temp_dir().join(format!(
             "prayer-v1-idempotency-serial-{}.json",
             Uuid::new_v4()
         ));
@@ -1681,7 +1680,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_idempotency_persistence_keeps_the_latest_complete_snapshot() {
-        let path = std::path::PathBuf::from("/tmp").join(format!(
+        let path = std::env::temp_dir().join(format!(
             "prayer-v1-idempotency-concurrent-{}.json",
             Uuid::new_v4()
         ));

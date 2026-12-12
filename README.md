@@ -177,17 +177,18 @@ same bot, action, run, and state contracts available to other applications.
 
 ## Prerequisites and bootstrap
 
-Prayer supports Rust 1.78 or newer and Node.js 22 or newer with npm 10 or 11. Install
+Prayer supports Rust 1.88 or newer and Node.js 22 or newer with npm 10 or 11. Install
 Xcode Command Line Tools on macOS; a C compiler, linker, `pkg-config`, and
 TLS/build packages on Linux; or the Rust MSVC toolchain and Visual Studio C++
 Build Tools on native Windows. WSL is an optional fallback, not a requirement.
-Python 3.11–3.13 is required to develop the Python SDK. `curl` and `jq` are
+Python 3.11–3.13 is required for workspace checks and builds. `curl` and `jq` are
 maintenance conveniences and are not needed to build or run Prayer.
 
-From a fresh clone, install locked JavaScript dependencies and build the local
-TypeScript SDK before anything consumes it:
+From a fresh clone, activate a Python virtual environment and run the following
+commands from the repository root. Use `python3` if that is your interpreter name.
 
 ```console
+python -m pip install "./prayer-sdk-py[test]"
 cargo xtask bootstrap
 cargo xtask check
 ```
@@ -289,9 +290,10 @@ The process needs read/write permission for those chosen locations.
 
 ## Contribute
 
-From a clean clone:
+Activate a Python virtual environment and run these commands from the repository root.
 
 ```console
+python -m pip install "./prayer-sdk-py[test]"
 cargo xtask bootstrap
 cargo xtask check
 ```
