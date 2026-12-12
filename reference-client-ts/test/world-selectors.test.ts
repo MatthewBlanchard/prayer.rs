@@ -187,8 +187,7 @@ test("projects current and owned facilities from canonical world facts", () => {
     {
       "faction-1": {
         faction_id: "faction-1",
-        total_rent_per_cycle: 12,
-        arrears_owed: 3,
+        faction_rent: { total_rent_per_cycle: 12, arrears_owed: 3, facilities: 1, est_rent_per_day: 24 },
         facilities: [{ facility_id: "faction-mine", type: "mine", faction_id: "faction-1" }],
       },
     },

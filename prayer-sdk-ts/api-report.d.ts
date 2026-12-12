@@ -124,9 +124,6 @@ export declare const actions: {
         quantity: number;
     }) => Action;
     readonly repair: (request?: Partial<import("./generated/types.js").ServiceTransferRequest>) => Action;
-    readonly repairModule: (request: {
-        module: string;
-    }) => Action;
     readonly recycle: (request: import("./generated/types.js").RecycleRequest) => Action;
     readonly refuel: (request?: Partial<import("./generated/types.js").ServiceTransferRequest>) => Action;
     readonly selfDestruct: () => Action;
@@ -221,32 +218,6 @@ export declare const actions: {
     readonly factionLeave: () => Action;
     readonly factionWithdrawInvite: (request: {
         player: string;
-    }) => Action;
-    readonly factionProposeAlly: (request: {
-        faction: string;
-    }) => Action;
-    readonly factionAcceptAlly: (request: {
-        faction: string;
-    }) => Action;
-    readonly factionRemoveAlly: (request: {
-        faction: string;
-    }) => Action;
-    readonly factionDeclareWar: (request: {
-        faction: string;
-        reason?: string | null;
-    }) => Action;
-    readonly factionProposePeace: (request: {
-        faction: string;
-        message?: string | null;
-    }) => Action;
-    readonly factionAcceptPeace: (request: {
-        faction: string;
-    }) => Action;
-    readonly factionSetEnemy: (request: {
-        faction: string;
-    }) => Action;
-    readonly factionRemoveEnemy: (request: {
-        faction: string;
     }) => Action;
     readonly factionPrepayTax: (request: {
         quantity: number;
@@ -708,11 +679,6 @@ export type Action = {
     "request": ServiceTransferRequest;
     "type": "repair";
 } | {
-    "request": {
-        "module": string;
-    };
-    "type": "repair_module";
-} | {
     "request": RecycleRequest;
     "type": "recycle";
 } | {
@@ -877,48 +843,6 @@ export type Action = {
     "type": "faction_withdraw_invite";
 } | {
     "request": {
-        "faction": string;
-    };
-    "type": "faction_propose_ally";
-} | {
-    "request": {
-        "faction": string;
-    };
-    "type": "faction_accept_ally";
-} | {
-    "request": {
-        "faction": string;
-    };
-    "type": "faction_remove_ally";
-} | {
-    "request": {
-        "faction": string;
-        "reason"?: string | null;
-    };
-    "type": "faction_declare_war";
-} | {
-    "request": {
-        "faction": string;
-        "message"?: string | null;
-    };
-    "type": "faction_propose_peace";
-} | {
-    "request": {
-        "faction": string;
-    };
-    "type": "faction_accept_peace";
-} | {
-    "request": {
-        "faction": string;
-    };
-    "type": "faction_set_enemy";
-} | {
-    "request": {
-        "faction": string;
-    };
-    "type": "faction_remove_enemy";
-} | {
-    "request": {
         "quantity": number;
     };
     "type": "faction_prepay_tax";
@@ -1054,8 +978,22 @@ export interface AmmoStats {
     "shield_bypass"?: number | null;
     "shield_damage_mod"?: number | null;
     "splash_pct"?: number | null;
+    "splash_radius"?: number | null;
+    "splash_stack_cap"?: number | null;
     "untraceable"?: boolean | null;
-    "wear_per_shot"?: number | null;
+}
+export interface ArenaXpLedger {
+    "by_skill": Record<string, number>;
+    "day": string;
+}
+export interface BerthCount {
+    "free": number;
+    "total": number;
+}
+export interface BerthsView {
+    "business": BerthCount;
+    "economy": BerthCount;
+    "first": BerthCount;
 }
 export type BotConnectionState = "Connected" | "Disconnected";
 export type BotList = Array<V1BotSummary>;
@@ -1080,7 +1018,7 @@ export interface BotState {
     "mission_complete": Record<string, boolean>;
     "missions": MissionData;
     "modules": Array<V2GameStateModulesItem>;
-    "observation_nearby": Record<string, ObservedPlayer>;
+    "observation_nearby": Record<string, NearbyPlayer>;
     "own_buy_orders": Array<ExchangeOrder>;
     "own_sell_orders": Array<ExchangeOrder>;
     "owned_ship_details": Array<OwnedShipDetail>;
@@ -1100,6 +1038,8 @@ export interface BotSummary {
 }
 export interface BulkJobCancelResponse {
     "action": BulkJobCancelResponseAction;
+    "auto_docked"?: boolean | null;
+    "auto_undocked"?: boolean | null;
     "kind": BulkJobCancelResponseKind;
     "message": string;
     "mode": BulkJobCancelResponseMode;
@@ -1124,7 +1064,99 @@ export interface BuyRequest {
 export interface CancelRequest {
     "reason"?: string | null;
 }
+export interface CargoItem {
+    "item_id": string;
+    "name"?: string | null;
+    "quantity": number;
+    "size"?: number | null;
+}
 export type CatalogDumpItemsItem = Item | Module;
+export interface CatalogRecipe {
+    "category": string;
+    "crafting_time": number;
+    "description": string;
+    "facility_only"?: boolean | null;
+    "fuel_output"?: number | null;
+    "hidden"?: boolean | null;
+    "id": string;
+    "inputs": Array<RecipeInput>;
+    "name": string;
+    "no_recycle"?: boolean | null;
+    "outputs": Array<RecipeOutput>;
+    "package_operation"?: string | null;
+    "produced_by_facility_ids": Array<string>;
+    "requires_unlock"?: boolean | null;
+}
+export interface CatalogShip {
+    "base_armor"?: number | null;
+    "base_fuel"?: number | null;
+    "base_hull"?: number | null;
+    "base_shield"?: number | null;
+    "base_shield_recharge"?: number | null;
+    "base_speed"?: number | null;
+    "based_on"?: string | null;
+    "boarding_defense_bonus_pct"?: number | null;
+    "build_materials"?: Record<string, number>;
+    "build_time"?: number | null;
+    "capture_policy"?: CatalogShipCapturePolicy | null;
+    "capture_policy_reason"?: string | null;
+    "cargo_capacity"?: number | null;
+    "category"?: string | null;
+    "class": string;
+    "cpu_capacity"?: number | null;
+    "crew_capacity"?: number | null;
+    "default_loadout_version"?: number | null;
+    "default_modules"?: Array<string>;
+    "defense_slots"?: number | null;
+    "description"?: string | null;
+    "faction"?: string | null;
+    "flavor_tags"?: Array<string>;
+    "hidden"?: boolean | null;
+    "id": string;
+    "inherent_capabilities"?: Array<CatalogShipInherentCapabilitiesItem>;
+    "latch_resistance"?: number | null;
+    "legacy"?: boolean | null;
+    "lore"?: string | null;
+    "marine_capacity"?: number | null;
+    "minimum_crew"?: number | null;
+    "mobile_base"?: CatalogShipMobileBase | null;
+    "mobile_base_archetype"?: string | null;
+    "name": string;
+    "passive_recipes"?: Array<string>;
+    "piloting_required"?: number | null;
+    "power_capacity"?: number | null;
+    "prestige_lock"?: string | null;
+    "required_achievement"?: string | null;
+    "required_faction_achievement"?: string | null;
+    "required_faction_leader"?: boolean | null;
+    "required_items"?: Array<Record<string, unknown>>;
+    "required_reputation"?: number | null;
+    "scale"?: number | null;
+    "shipyard_tier"?: number | null;
+    "special"?: string | null;
+    "starter_ship"?: boolean | null;
+    "tier"?: number | null;
+    "tow_speed_bonus"?: number | null;
+    "utility_slots"?: number | null;
+    "weapon_slots"?: number | null;
+}
+export type CatalogShipCapturePolicy = "standard" | "immune" | "reclaim_only";
+export interface CatalogShipInherentCapabilitiesItem {
+    "flag"?: string | null;
+    "type"?: string | null;
+    "value"?: number | null;
+}
+export interface CatalogShipMobileBase {
+    "built_in_facilities": Array<MobileBaseCatalogFacility>;
+    "combat_model": string;
+    "default_weapon_facilities": Array<MobileBaseCatalogFacility>;
+    "fuel_capacity": number;
+    "production_slots": number;
+    "services": Array<string>;
+    "ship_modules": boolean;
+    "storage_capacity_per_item": number;
+    "weapon_mounts": number;
+}
 export interface ChatMessageData {
     "channel": string;
     "content": string;
@@ -1139,7 +1171,47 @@ export interface ChatMessageData {
     "target_name"?: string | null;
     "timestamp_utc": string;
 }
+export interface CombatSpecialEffects {
+    "anti_drone_pct"?: number | null;
+    "anti_missile_pct"?: number | null;
+    "aoe_radius"?: number | null;
+    "armor_melt_pct"?: number | null;
+    "auto_cloak_on_shield_failure"?: boolean | null;
+    "chain_targets"?: number | null;
+    "cpu_damage_pct"?: number | null;
+    "damage_boost_on_hit"?: boolean | null;
+    "dot_damage"?: number | null;
+    "dot_duration"?: number | null;
+    "duration_ticks"?: number | null;
+    "energy_damage_pct"?: number | null;
+    "hull_damage_pct"?: number | null;
+    "ignore_all_defense"?: boolean | null;
+    "ignore_resistance_pct"?: number | null;
+    "lifesteal_pct"?: number | null;
+    "low_cpu_requirement"?: boolean | null;
+    "mine_capacity"?: number | null;
+    "mine_detection"?: number | null;
+    "mine_duration"?: number | null;
+    "mine_tracking_speed"?: number | null;
+    "mines_per_use"?: number | null;
+    "module_disable_ticks"?: number | null;
+    "phase_dodge_pct"?: number | null;
+    "phase_strike_pct"?: number | null;
+    "rage_damage_scaling"?: boolean | null;
+    "random_damage_pct"?: number | null;
+    "reflect_energy_pct"?: number | null;
+    "repair_from_salvage"?: boolean | null;
+    "shield_damage_pct"?: number | null;
+    "shield_drain"?: number | null;
+    "shield_energy_resist_pct"?: number | null;
+    "shield_phase"?: boolean | null;
+    "shield_transfer_pct"?: number | null;
+    "shock_damage"?: number | null;
+    "system_disable_ticks"?: number | null;
+    "tracking_penalty_pct"?: number | null;
+}
 export interface CommissionEntry {
+    "bare_hull": boolean;
     "base_id"?: string | null;
     "base_name"?: string | null;
     "build_complete_tick"?: number | null;
@@ -1151,10 +1223,13 @@ export interface CommissionEntry {
     "earmarked_credits"?: number | null;
     "material_cost_estimate"?: number | null;
     "materials_gathered"?: Record<string, number>;
+    "materials_initially_supplied"?: Record<string, number>;
     "materials_provided": boolean;
+    "materials_to_source"?: Array<CargoItem>;
     "required_materials"?: Record<string, number>;
     "ship_class_id": string;
     "ship_name"?: string | null;
+    "source_missing_materials"?: boolean | null;
     "status": string;
     "ticks_remaining"?: number | null;
 }
@@ -1164,6 +1239,8 @@ export interface CommissionShipRequest {
 }
 export interface CraftJobResponse {
     "action": CraftJobResponseAction;
+    "auto_docked"?: boolean | null;
+    "auto_undocked"?: boolean | null;
     "effective_time_per_run": number;
     "escrowed": EscrowSummary;
     "est_completion_tick": number;
@@ -1173,6 +1250,8 @@ export interface CraftJobResponse {
     "kind": CraftJobResponseKind;
     "message": string;
     "mode": CraftJobResponseMode;
+    "output_package_id"?: string | null;
+    "output_package_label"?: string | null;
     "produces"?: Array<ItemQuantity>;
     "recipe": string;
     "runs": number;
@@ -1287,9 +1366,16 @@ export interface FacilityDefSummary {
     "category": string;
     "description": string;
     "faction_cap"?: number | null;
+    "faction_crew_capacity"?: number | null;
+    "faction_marine_capacity"?: number | null;
+    "faction_medical_capacity"?: number | null;
+    "faction_medical_refill_per_cycle"?: number | null;
+    "faction_medical_supply_item"?: string | null;
+    "faction_medical_units_per_item"?: number | null;
     "faction_service"?: string | null;
-    "labor_cost": number;
+    "labor_cost"?: number | null;
     "level": number;
+    "maintenance_average_burn_per_cycle"?: Record<string, number>;
     "maintenance_per_cycle"?: Array<ItemQuantity>;
     "name": string;
     "recipe_id"?: string | null;
@@ -1300,11 +1386,13 @@ export interface FacilityDefinition {
     "allows_contraband"?: boolean | null;
     "always_on": boolean;
     "ammo_item"?: string | null;
+    "artillery_hit_chance"?: number | null;
     "battery_capacity"?: number | null;
     "build_cost": number;
     "build_materials"?: Array<RecipeInput>;
     "build_time": number;
     "category": string;
+    "combat_repair_rate"?: number | null;
     "degraded_description"?: string | null;
     "deposit_to_empire_reserves"?: boolean | null;
     "description": string;
@@ -1314,36 +1402,52 @@ export interface FacilityDefinition {
     "expansion_of"?: string | null;
     "expansion_scale"?: number | null;
     "faction_cap"?: number | null;
+    "faction_crew_capacity"?: number | null;
+    "faction_marine_capacity"?: number | null;
+    "faction_medical_capacity"?: number | null;
+    "faction_medical_refill_per_cycle"?: number | null;
+    "faction_medical_supply_item"?: string | null;
+    "faction_medical_units_per_item"?: number | null;
     "faction_service_type"?: string | null;
     "fleet_upkeep"?: boolean | null;
     "fuel_capacity"?: number | null;
     "fuel_output"?: boolean | null;
     "id": string;
     "is_recycler"?: boolean | null;
-    "labor_cost": number;
+    "labor_cost"?: number | null;
     "leisure_points"?: number | null;
     "level": number;
     "life_support_draw"?: number | null;
     "life_support_supply"?: number | null;
     "logistics"?: boolean | null;
     "lore"?: string | null;
+    "maintenance_fuel"?: number | null;
     "maintenance_inputs"?: Array<RecipeInput>;
+    "max_cull_per_cycle"?: number | null;
+    "max_species_tier"?: number | null;
     "name": string;
     "personal_bonus_type"?: string | null;
     "personal_bonus_value"?: number | null;
     "personal_service_type"?: string | null;
     "pirate_base_only"?: boolean | null;
     "player_station_buildable"?: boolean | null;
+    "player_station_only"?: boolean | null;
     "power_draw"?: number | null;
     "power_supply"?: number | null;
+    "ranch_capacity"?: number | null;
     "recipe_id"?: string | null;
     "repair_hull_per_item"?: number | null;
     "repair_item"?: string | null;
+    "required_xenobiology"?: number | null;
     "requires_service_type"?: string | null;
     "satisfied_description"?: string | null;
     "scan_falloff"?: number | null;
     "scan_power"?: number | null;
     "self_repair_rate"?: number | null;
+    "service_pool_capacity"?: number | null;
+    "service_pool_refill_per_cycle"?: number | null;
+    "service_pool_supply_item"?: string | null;
+    "service_pool_units_per_item"?: number | null;
     "service_type"?: string | null;
     "station_armor"?: number | null;
     "station_hull_hp"?: number | null;
@@ -1353,6 +1457,7 @@ export interface FacilityDefinition {
     "transit_deadline_bonus"?: number | null;
     "unique"?: boolean | null;
     "upgrades_from"?: string | null;
+    "weapon_accuracy_bonus"?: number | null;
     "weapon_cooldown"?: number | null;
     "weapon_damage"?: number | null;
     "weapon_damage_type"?: string | null;
@@ -1384,13 +1489,20 @@ export interface FacilityEntry {
     "damaged"?: boolean | null;
     "description": string;
     "dining_points"?: number | null;
+    "dismantling"?: boolean | null;
     "facility_id": string;
+    "faction_crew_capacity"?: number | null;
     "faction_id"?: string | null;
+    "faction_marine_capacity"?: number | null;
+    "faction_medical_capacity"?: number | null;
+    "faction_medical_refill_per_cycle"?: number | null;
+    "faction_medical_supply_item"?: string | null;
     "faction_service"?: string | null;
     "is_recycler"?: boolean | null;
     "labor_per_cycle"?: number | null;
     "leisure_points"?: number | null;
     "level": number;
+    "maintenance_average_burn_per_cycle"?: Record<string, number>;
     "maintenance_level"?: number | null;
     "maintenance_per_cycle"?: Array<ItemQuantity>;
     "maintenance_satisfied"?: boolean | null;
@@ -1405,6 +1517,7 @@ export interface FacilityEntry {
     "rent_per_cycle"?: number | null;
     "repair_complete_tick"?: number | null;
     "service"?: string | null;
+    "ticks_until_complete"?: number | null;
     "tourism_upkeep"?: boolean | null;
     "type": string;
     "under_construction"?: boolean | null;
@@ -1427,36 +1540,42 @@ export interface FacilityFactionBuildResponse {
 export type FacilityFactionBuildResponseAction = "faction_build";
 export interface FacilityFactionEntry {
     "capacity"?: number | null;
+    "crew_capacity"?: number | null;
     "custom_name"?: string | null;
+    "damaged"?: boolean | null;
     "facility_id": string;
     "faction_service": string;
     "level": number;
+    "marine_capacity"?: number | null;
+    "medical_capacity"?: number | null;
+    "medical_refill_per_cycle"?: number | null;
+    "medical_supply_item"?: string | null;
     "missed_rent_cycles"?: number | null;
     "name": string;
     "rent_per_cycle": number;
     "rental_fee_per_run"?: number | null;
-    "status": string;
+    "repair_complete_tick"?: number | null;
+    "status": FacilityFactionEntryStatus;
     "ticks_until_complete"?: number | null;
     "type": string;
 }
+export type FacilityFactionEntryStatus = "under_construction" | "damaged" | "repairing" | "active" | "dismantling";
 export interface FacilityFactionListResponse {
     "action": FacilityFactionListResponseAction;
     "base_id": string;
     "faction_facilities": Array<FacilityFactionEntry>;
     "faction_id": string;
+    "faction_rent"?: FacilityRentSummary | null;
     "faction_storage"?: FacilityFactionStorage | null;
     "hint": string;
 }
 export type FacilityFactionListResponseAction = "faction_list";
 export interface FacilityFactionOwnedResponse {
     "action": FacilityFactionOwnedResponseAction;
-    "arrears_owed"?: number | null;
     "facilities": Array<FactionOwnedFacilityEntry>;
     "faction_id": string;
-    "grace_cycles"?: number | null;
+    "faction_rent": FacilityRentSummary;
     "hint"?: string | null;
-    "note"?: string | null;
-    "total_rent_per_cycle": number;
 }
 export type FacilityFactionOwnedResponseAction = "faction_owned";
 export interface FacilityFactionStorage {
@@ -1511,6 +1630,7 @@ export interface FacilityListForSaleResponse {
 export type FacilityListForSaleResponseAction = "list_for_sale";
 export interface FacilityListResponse {
     "action": FacilityListResponseAction;
+    "ally_facilities"?: Array<FacilityEntry>;
     "base_id": string;
     "construction"?: StationConstructionResponse | null;
     "faction_facilities": Array<FacilityEntry>;
@@ -1520,7 +1640,9 @@ export interface FacilityListResponse {
     "player_rent"?: FacilityRentSummary | null;
     "power"?: StationPowerStatus | null;
     "public_facilities"?: Array<FacilityEntry>;
+    "service_pools"?: StationServicePools | null;
     "station_facilities": Array<FacilityEntry>;
+    "tenant_facilities"?: Array<TenantFacilityEntry>;
 }
 export type FacilityListResponseAction = "list";
 export interface FacilityListingEntry {
@@ -1622,7 +1744,6 @@ export interface FacilityRentSummary {
     "arrears_owed"?: number | null;
     "est_rent_per_day": number;
     "facilities": number;
-    "grace_cycles"?: number | null;
     "note"?: string | null;
     "total_rent_per_cycle": number;
 }
@@ -1640,7 +1761,7 @@ export interface FacilityRepairResponse {
     "ticks_to_complete": number;
 }
 export type FacilityRepairResponseAction = "repair";
-export type FacilityResponse = FacilityListResponse | FacilityOwnedResponse | FacilityFactionOwnedResponse | FacilityHelpResponse | FacilityBuildResponse | FacilityUpgradesResponse | FacilityUpgradeResponse | FacilityDismantleResponse | FacilityRepairResponse | FacilityFactionBuildResponse | FacilityFactionUpgradeResponse | FacilityFactionListResponse | FacilityTransferResponse | FacilityPersonalBuildResponse | FacilityPersonalDecorateResponse | FacilityPersonalVisitResponse | FacilityTypeDiscoveryResponse | FacilityTypeListResponse | FacilityTypeDetailResponse | FacilityListForSaleResponse | FacilityBrowseForSaleResponse | FacilityBuyListingResponse | FacilityCancelListingResponse | CraftJobResponse | PackageJobResponse | FacilityJobListResponse | JobCancelResponse | BulkJobCancelResponse | JobReorderResponse | SetOutputPriceResponse | SetAccessResponse | SetFacilityNameResponse | SetFacilityDescriptionResponse;
+export type FacilityResponse = FacilityListResponse | FacilityOwnedResponse | FacilityFactionOwnedResponse | FacilityHelpResponse | FacilityBuildResponse | FacilityUpgradesResponse | FacilityUpgradeResponse | FacilityDismantleResponse | FacilityRepairResponse | FacilityFactionBuildResponse | FacilityFactionUpgradeResponse | FacilityFactionListResponse | FacilityTransferResponse | FacilityPersonalBuildResponse | FacilityPersonalDecorateResponse | FacilityPersonalVisitResponse | FacilityTypeDiscoveryResponse | FacilityTypeListResponse | FacilityTypeDetailResponse | FacilityListForSaleResponse | FacilityBrowseForSaleResponse | FacilityBuyListingResponse | FacilityCancelListingResponse | CraftJobResponse | PackageJobResponse | FacilityJobListResponse | JobCancelResponse | BulkJobCancelResponse | JobReorderResponse | SetOutputPriceResponse | SetAccessResponse | SetFacilityNameResponse | SetFacilityDescriptionResponse | RanchStatusResponse | RanchSetCullResponse;
 export interface FacilityTransferResponse {
     "action": FacilityTransferResponseAction;
     "direction": string;
@@ -1664,9 +1785,10 @@ export interface FacilityTypeDetailResponse {
     "faction_service"?: string | null;
     "hint"?: string | null;
     "kind": FacilityTypeDetailResponseKind;
-    "labor_cost": number;
+    "labor_cost"?: number | null;
     "level": number;
     "lore"?: string | null;
+    "maintenance_average_burn_per_cycle"?: Record<string, number>;
     "maintenance_per_cycle"?: Array<ItemQuantity>;
     "name": string;
     "personal_service"?: string | null;
@@ -1676,6 +1798,10 @@ export interface FacilityTypeDetailResponse {
     "requires_service_name"?: string | null;
     "requires_service_type"?: string | null;
     "satisfied_description"?: string | null;
+    "service_pool_capacity"?: number | null;
+    "service_pool_refill_per_cycle"?: number | null;
+    "service_pool_supply_item"?: string | null;
+    "service_pool_units_per_item"?: number | null;
     "type_id": string;
     "upgrades_from"?: string | null;
     "upgrades_from_name"?: string | null;
@@ -1779,6 +1905,7 @@ export interface FactionOwnedFacilityEntry {
     "base_name": string;
     "custom_name"?: string | null;
     "damaged"?: boolean | null;
+    "dismantling"?: boolean | null;
     "facility_id": string;
     "labor_per_run": number;
     "missed_rent_cycles"?: number | null;
@@ -1788,6 +1915,7 @@ export interface FactionOwnedFacilityEntry {
     "rental_fee_per_run"?: number | null;
     "repair_complete_tick"?: number | null;
     "system_id"?: string | null;
+    "ticks_until_complete"?: number | null;
     "type": string;
     "under_construction"?: boolean | null;
 }
@@ -1810,6 +1938,14 @@ export interface FactionSnapshotData {
     "tag": string;
     "treasury"?: number | null;
 }
+export interface FieldWorkshopView {
+    "pause_reason"?: FieldWorkshopViewPauseReason | null;
+    "queued_jobs": number;
+    "reserved_cargo": number;
+    "state": FieldWorkshopViewState;
+}
+export type FieldWorkshopViewPauseReason = "not_active" | "docked" | "moving" | "in_battle" | "no_crew" | "pilot_action" | "cargo_full";
+export type FieldWorkshopViewState = "idle" | "running" | "paused";
 export interface FindRequest {
     "targets": Array<string>;
 }
@@ -1832,8 +1968,8 @@ export interface FleetSnapshot {
 export interface GalaxyCatalog {
     "facilitiesById": Record<string, FacilityDefinition>;
     "itemsById": Record<string, CatalogDumpItemsItem>;
-    "recipesById": Record<string, Recipe>;
-    "shipsById": Record<string, ShipClass>;
+    "recipesById": Record<string, CatalogRecipe>;
+    "shipsById": Record<string, CatalogShip>;
     "skillsById": Record<string, SkillDefinition>;
 }
 export interface GalaxyMap {
@@ -1875,6 +2011,7 @@ export interface InventoryClaim {
 export interface Item {
     "base_value": number;
     "category": string;
+    "compression"?: string | null;
     "description": string;
     "effect"?: ItemEffect | null;
     "extracted_by"?: string | null;
@@ -1882,6 +2019,7 @@ export interface Item {
     "hazardous"?: boolean | null;
     "hidden"?: boolean | null;
     "id": string;
+    "mining_group"?: string | null;
     "name": string;
     "quest_item"?: boolean | null;
     "rarity"?: string | null;
@@ -1894,6 +2032,9 @@ export interface ItemEffect {
     "ammo"?: AmmoStats | null;
     "amount"?: number | null;
     "duration"?: number | null;
+    "mine"?: MineStats | null;
+    "secondary_amount"?: number | null;
+    "secondary_stat"?: string | null;
     "stat"?: string | null;
     "subtype"?: string | null;
     "type": string;
@@ -1905,6 +2046,8 @@ export interface ItemQuantity {
 }
 export interface JobCancelResponse {
     "action": JobCancelResponseAction;
+    "auto_docked"?: boolean | null;
+    "auto_undocked"?: boolean | null;
     "job_id": string;
     "kind": JobCancelResponseKind;
     "message": string;
@@ -1930,14 +2073,16 @@ export type JobReorderResponseAction = "job_reorder";
 export interface JobView {
     "base_id"?: string | null;
     "base_name"?: string | null;
+    "deliver_to"?: string | null;
     "eta_ticks": number;
     "external"?: boolean | null;
     "facility_id": string;
     "job_id": string;
     "label"?: string | null;
-    "mode": string;
+    "mode": JobViewMode;
     "orderer": string;
     "package_id"?: string | null;
+    "pause_reason"?: JobViewPauseReason | null;
     "position": number;
     "produces"?: Array<ItemQuantity>;
     "progress": number;
@@ -1945,9 +2090,12 @@ export interface JobView {
     "runs_done": number;
     "runs_remaining": number;
     "runs_total": number;
-    "status": string;
+    "status": JobViewStatus;
     "venue"?: string | null;
 }
+export type JobViewMode = "craft" | "recycle";
+export type JobViewPauseReason = "not_docked" | "damaged" | "under_construction" | "rent_unpaid" | "no_faction_storage" | "storage_full" | "fuel_full" | "no_fuel_bunker" | "mint_cap" | "no_workers" | "owner_unavailable" | "not_active" | "docked" | "moving" | "in_battle" | "no_crew" | "pilot_action" | "cargo_full";
+export type JobViewStatus = "queued" | "active";
 export type LaneOwner = {
     "kind": "prayer_lang";
 } | {
@@ -1956,12 +2104,21 @@ export type LaneOwner = {
 } | {
     "kind": "manual";
 };
+export interface LeviathanContact {
+    "aggressive": boolean;
+    "hull": number;
+    "in_combat": boolean;
+    "leviathan_id": string;
+    "max_hull": number;
+    "name": string;
+    "species": string;
+    "stage": string;
+}
 export interface LootedModule {
     "id": string;
     "name": string;
     "type": string;
     "type_id": string;
-    "wear": number;
 }
 export interface MarketBookRequest {
     "baseId": string;
@@ -2042,6 +2199,17 @@ export interface Meta {
     "capabilities": Array<string>;
     "serverVersion": string;
 }
+export interface MineStats {
+    "chance_pct": number;
+    "concealment": number;
+    "damage": number;
+    "damage_type": string;
+    "hull_cap"?: number | null;
+    "shrapnel_damage"?: number | null;
+    "shrapnel_targets"?: number | null;
+    "tracking"?: boolean | null;
+    "weapon_lock_ticks"?: number | null;
+}
 export interface MissionData {
     "active": Array<string>;
     "active_details": Array<V2GameStateMissionsActiveItem>;
@@ -2059,6 +2227,7 @@ export interface MissionGiverInfo {
     "title": string;
 }
 export interface MissionInfo {
+    "cargo_liability"?: number | null;
     "chain_next"?: string | null;
     "community"?: boolean | null;
     "community_percent"?: number | null;
@@ -2079,7 +2248,9 @@ export interface MissionInfo {
     "provided_items"?: Record<string, number>;
     "repeatable"?: boolean | null;
     "required_modules"?: Array<string>;
+    "restitution_relief"?: number | null;
     "rewards": MissionRewardsInfo;
+    "sequential_objectives"?: boolean | null;
     "template_id"?: string | null;
     "title": string;
     "type": string;
@@ -2088,9 +2259,16 @@ export interface MissionInfo {
 export interface MissionRewardsInfo {
     "credits": number;
     "items"?: Record<string, number>;
+    "piloting_xp"?: number | null;
+    "pirate_faction"?: string | null;
     "pirate_rep"?: number | null;
     "reputation"?: number | null;
     "skill_xp"?: Record<string, number>;
+    "unlock_recipes"?: Array<string>;
+}
+export interface MobileBaseCatalogFacility {
+    "id": string;
+    "name": string;
 }
 export interface Module {
     "accuracy_bonus"?: number | null;
@@ -2099,11 +2277,17 @@ export interface Module {
     "armor_bypass_bonus"?: number | null;
     "armor_repair_rate"?: number | null;
     "base_value": number;
+    "boarding_capability"?: boolean | null;
+    "boarding_contact_defense"?: boolean | null;
+    "boarding_defense_bonus_pct"?: number | null;
     "cargo_bonus"?: number | null;
     "cloak_strength"?: number | null;
+    "combat_effects"?: CombatSpecialEffects | null;
     "cooldown"?: number | null;
     "cpu_bonus"?: number | null;
     "cpu_usage": number;
+    "crew_capacity_bonus"?: number | null;
+    "crew_combat_bonus_pct"?: number | null;
     "current_cool"?: number | null;
     "damage"?: number | null;
     "damage_reduction"?: number | null;
@@ -2113,14 +2297,28 @@ export interface Module {
     "disruptor_power"?: number | null;
     "drone_bandwidth"?: number | null;
     "drone_capacity"?: number | null;
+    "fixed"?: boolean | null;
+    "fleet_triage_pct"?: number | null;
     "fuel_efficiency"?: number | null;
+    "generator_output"?: number | null;
+    "hazard_mining_reduction"?: number | null;
+    "hazard_resistance"?: Record<string, number>;
+    "hazard_scan_filter"?: number | null;
     "hidden"?: boolean | null;
     "hull_bonus"?: number | null;
     "hull_penalty"?: number | null;
     "id": string;
+    "jam_resistance"?: number | null;
+    "jam_strength"?: number | null;
+    "latch_resistance"?: number | null;
+    "latch_strength"?: number | null;
     "leisure_points"?: number | null;
     "magazine_size"?: number | null;
+    "marine_capacity_bonus"?: number | null;
+    "marine_combat_bonus_pct"?: number | null;
     "max_fuel_bonus"?: number | null;
+    "medical_treatment_rate"?: number | null;
+    "mine_clear_power"?: number | null;
     "mining_power"?: number | null;
     "name": string;
     "passenger_business_berths"?: number | null;
@@ -2128,15 +2326,22 @@ export interface Module {
     "passenger_economy_berths"?: number | null;
     "passenger_first_berths"?: number | null;
     "passive_recipe"?: string | null;
+    "passive_repair"?: number | null;
     "power_bonus"?: number | null;
     "power_usage": number;
     "precision_factor"?: number | null;
     "quest_item"?: boolean | null;
     "reach"?: number | null;
+    "reactive_resistance"?: number | null;
+    "refit_capability"?: boolean | null;
+    "remote_medical_treatment"?: boolean | null;
     "remote_repair_power"?: number | null;
-    "required_skills"?: Record<string, number>;
+    "remote_repair_range"?: number | null;
     "resistance_bonus"?: Record<string, number>;
+    "rounds_per_item"?: number | null;
+    "rounds_per_shot"?: number | null;
     "salvage_bonus"?: number | null;
+    "scan_reduction"?: number | null;
     "scanner_power"?: number | null;
     "scramble_power"?: number | null;
     "shield_bonus"?: number | null;
@@ -2149,6 +2354,9 @@ export interface Module {
     "speed_bonus"?: number | null;
     "speed_penalty"?: number | null;
     "survey_power"?: number | null;
+    "targeting_reduction"?: number | null;
+    "targeting_resistance"?: number | null;
+    "telescope_grade"?: number | null;
     "tow_speed_penalty"?: number | null;
     "tracking_bonus"?: number | null;
     "type": string;
@@ -2161,15 +2369,15 @@ export interface NearbyPlayer {
     "docked"?: boolean | null;
     "faction_id"?: string | null;
     "faction_tag"?: string | null;
-    "in_combat"?: boolean | null;
+    "in_combat": boolean;
     "offline"?: boolean | null;
-    "player_id"?: string | null;
+    "player_id": string;
     "primary_color"?: string | null;
     "secondary_color"?: string | null;
     "ship_class"?: string | null;
     "ship_name"?: string | null;
     "status_message"?: string | null;
-    "username"?: string | null;
+    "username": string;
 }
 export interface ObjectiveInfo {
     "description": string;
@@ -2181,9 +2389,29 @@ export interface ObjectiveInfo {
     "system_name"?: string | null;
     "target_base_id"?: string | null;
     "target_base_name"?: string | null;
+    "target_player"?: string | null;
+    "target_player_id"?: string | null;
     "type": string;
 }
-export type ObservedPlayer = NearbyPlayer | NearbyPlayer | NearbyPlayer | NearbyPlayer;
+export interface ObjectiveProgressInfo {
+    "completed": boolean;
+    "current": number;
+    "description": string;
+    "eligible_players"?: Array<string>;
+    "in_cargo"?: number | null;
+    "in_storage"?: number | null;
+    "item_id"?: string | null;
+    "item_name"?: string | null;
+    "participants"?: Array<string>;
+    "required": number;
+    "system_id"?: string | null;
+    "system_name"?: string | null;
+    "target_base"?: string | null;
+    "target_base_name"?: string | null;
+    "target_player"?: string | null;
+    "target_player_id"?: string | null;
+    "type": string;
+}
 export interface OrderLevel {
     "my_quantity"?: number | null;
     "price_each": number;
@@ -2199,6 +2427,7 @@ export interface OwnedFacilityEntry {
     "base_name": string;
     "custom_name"?: string | null;
     "damaged"?: boolean | null;
+    "dismantling"?: boolean | null;
     "facility_id": string;
     "labor_per_run"?: number | null;
     "missed_rent_cycles"?: number | null;
@@ -2208,6 +2437,7 @@ export interface OwnedFacilityEntry {
     "rental_fee_per_run"?: number | null;
     "repair_complete_tick"?: number | null;
     "system_id"?: string | null;
+    "ticks_until_complete"?: number | null;
     "type": string;
     "under_construction"?: boolean | null;
 }
@@ -2224,11 +2454,14 @@ export interface OwnedShipDetail {
     "listing_price"?: number | null;
     "location"?: string | null;
     "location_base_id"?: string | null;
+    "module_type_ids"?: Array<string>;
     "modules"?: number | null;
     "ship_id": string;
 }
 export interface PackageJobResponse {
     "action": PackageJobResponseAction;
+    "auto_docked"?: boolean | null;
+    "auto_undocked"?: boolean | null;
     "escrowed": EscrowSummary;
     "eta_ticks": number;
     "external"?: boolean | null;
@@ -2277,6 +2510,27 @@ export interface PoiFacilitiesSnapshot {
     "faction_current"?: FacilityResponse | null;
     "observed_at_unix"?: number;
 }
+export interface PoiHazard {
+    "severity": number;
+    "type": PoiHazardType;
+}
+export type PoiHazardType = "radiation" | "tidal_shear" | "charged_seam" | "debris" | "scar_dust" | "ion_storm";
+export interface PrizeInfo {
+    "actor_id": string;
+    "hull": number;
+    "in_combat": boolean;
+    "max_hull": number;
+    "max_shield": number;
+    "prize_id": string;
+    "shield": number;
+    "ship_class": string;
+    "ship_id": string;
+    "ship_name"?: string | null;
+    "status": PrizeInfoStatus;
+    "wait_reason"?: PrizeInfoWaitReason | null;
+}
+export type PrizeInfoStatus = "available" | "claimed" | "in_transit" | "delivered" | "destroyed" | "expired" | "recaptured";
+export type PrizeInfoWaitReason = "no_route" | "no_fuel" | "destination_missing" | "incapacitated" | "manual_stop";
 export interface QueueLane {
     "active": boolean;
     "pendingActions": number;
@@ -2296,19 +2550,48 @@ export interface QueueSnapshot {
     "pendingActions": number;
     "runningAction": boolean;
 }
-export interface Recipe {
-    "category": string;
-    "crafting_time": number;
-    "description": string;
-    "facility_only"?: boolean | null;
-    "fuel_output"?: number | null;
-    "hidden"?: boolean | null;
-    "id": string;
-    "inputs": Array<RecipeInput>;
-    "name": string;
-    "no_recycle"?: boolean | null;
-    "outputs": Array<RecipeOutput>;
-    "package_operation"?: string | null;
+export interface RanchFeedInfo {
+    "cycles_left": number;
+    "per_cycle": number;
+    "resource": string;
+    "stocked": number;
+}
+export interface RanchSetCullResponse {
+    "action": string;
+    "cull_target": number;
+    "facility_id": string;
+    "herd": number;
+    "message": string;
+}
+export interface RanchStatusResponse {
+    "action": string;
+    "anchor_name": string;
+    "anchor_poi": string;
+    "base_id": string;
+    "base_name": string;
+    "capacity": number;
+    "cull_target": number;
+    "domestication_active": boolean;
+    "domestication_reserve": number;
+    "facility_id": string;
+    "facility_name": string;
+    "fed_fraction": number;
+    "feed": Array<RanchFeedInfo>;
+    "growth_per_cycle": number;
+    "herd": number;
+    "level": number;
+    "max_cull_per_cycle": number;
+    "message": string;
+    "produces"?: Array<RanchYieldInfo>;
+    "range_health": number;
+    "species": string;
+    "species_name": string;
+    "supplies_ok": boolean;
+    "wild_population": number;
+}
+export interface RanchYieldInfo {
+    "item": string;
+    "per_cycle": number;
 }
 export interface RecipeInput {
     "item_id": string;
@@ -2334,6 +2617,16 @@ export interface RegisterBotResponse {
     "bot": V1BotSummary;
     "password": string;
     "playerId": string;
+}
+export interface RepeaterInfo {
+    "hull": number;
+    "in_battle": boolean;
+    "max_hull": number;
+    "max_shield": number;
+    "name": string;
+    "repeater_id": string;
+    "shield": number;
+    "ship_class": string;
 }
 export interface ReservationRequest {
     "uses"?: Array<ReservationUse>;
@@ -2614,60 +2907,17 @@ export interface SetOutputPriceResponse {
     "price": number;
 }
 export type SetOutputPriceResponseAction = "set_output_price";
+export interface ShipActiveBuff {
+    "amount": number;
+    "expires_at": number;
+    "item_id": string;
+    "stat": string;
+}
 export interface ShipCargoItem {
     "item_id": string;
     "name"?: string | null;
     "quantity": number;
     "size"?: number | null;
-}
-export interface ShipClass {
-    "base_armor"?: number | null;
-    "base_fuel"?: number | null;
-    "base_hull"?: number | null;
-    "base_shield"?: number | null;
-    "base_shield_recharge"?: number | null;
-    "base_speed"?: number | null;
-    "based_on"?: string | null;
-    "build_materials"?: Record<string, number>;
-    "build_time"?: number | null;
-    "cargo_capacity"?: number | null;
-    "category"?: string | null;
-    "class": string;
-    "cpu_capacity"?: number | null;
-    "default_loadout_version"?: number | null;
-    "default_modules"?: Array<string>;
-    "defense_slots"?: number | null;
-    "description"?: string | null;
-    "faction"?: string | null;
-    "flavor_tags"?: Array<string>;
-    "hidden"?: boolean | null;
-    "id": string;
-    "inherent_capabilities"?: Array<ShipClassInherentCapabilitiesItem>;
-    "legacy"?: boolean | null;
-    "lore"?: string | null;
-    "name": string;
-    "passive_recipes"?: Array<string>;
-    "piloting_required"?: number | null;
-    "power_capacity"?: number | null;
-    "prestige_lock"?: string | null;
-    "required_achievement"?: string | null;
-    "required_faction_achievement"?: string | null;
-    "required_faction_leader"?: boolean | null;
-    "required_items"?: Array<Record<string, unknown>>;
-    "required_reputation"?: number | null;
-    "scale"?: number | null;
-    "shipyard_tier"?: number | null;
-    "special"?: string | null;
-    "starter_ship"?: boolean | null;
-    "tier"?: number | null;
-    "tow_speed_bonus"?: number | null;
-    "utility_slots"?: number | null;
-    "weapon_slots"?: number | null;
-}
-export interface ShipClassInherentCapabilitiesItem {
-    "flag"?: string | null;
-    "type"?: string | null;
-    "value"?: number | null;
 }
 export interface SkillDefinition {
     "bonus_per_level"?: Record<string, number>;
@@ -2695,6 +2945,11 @@ export interface SpaceLootInfo {
     "ship_name"?: string | null;
     "system_id": string;
     "victim_name"?: string | null;
+}
+export interface StarSighting {
+    "bearing": number;
+    "brightness": number;
+    "temperature": number;
 }
 export interface StateResponse {
     "catalog"?: GalaxyCatalog | null;
@@ -2738,6 +2993,7 @@ export interface StationConstructionResponse {
     "under_construction"?: Array<StationConstructionEntry>;
 }
 export interface StationLifeSupportInput {
+    "average_burn_per_cycle": number;
     "item_id": string;
     "name"?: string | null;
     "quantity_per_cycle": number;
@@ -2764,6 +3020,7 @@ export interface StationMarketDelta {
 }
 export type StationMarkets = Record<string, StationMarketData>;
 export interface StationPowerInput {
+    "average_burn_per_cycle": number;
     "item_id": string;
     "name"?: string | null;
     "quantity_per_cycle": number;
@@ -2774,10 +3031,39 @@ export interface StationPowerStatus {
     "current_draw": number;
     "efficiency": number;
     "fuel_inputs"?: Array<StationPowerInput>;
+    "generator_supply"?: number | null;
     "remediation"?: string | null;
     "supply": number;
 }
+export interface StationServicePoolStatus {
+    "capacity": number;
+    "crew_treatment_price"?: number | null;
+    "marine_treatment_price"?: number | null;
+    "next_cycle_supply_required"?: number | null;
+    "refill_per_cycle": number;
+    "remaining": number;
+    "supply_item"?: string | null;
+}
+export interface StationServicePools {
+    "marine_training"?: StationServicePoolStatus | null;
+    "medical"?: StationServicePoolStatus | null;
+    "personnel"?: StationServicePoolStatus | null;
+}
 export type StorageByOwner = Record<string, Record<string, Record<string, number>>>;
+export interface TenantFacilityEntry {
+    "custom_name"?: string | null;
+    "facility_id": string;
+    "faction_id"?: string | null;
+    "faction_name"?: string | null;
+    "faction_tag"?: string | null;
+    "missed_rent_cycles"?: number | null;
+    "name": string;
+    "operational": boolean;
+    "owner_id"?: string | null;
+    "owner_name"?: string | null;
+    "rent_per_cycle": number;
+    "type": string;
+}
 export interface TradeItem {
     "item": string;
     "quantity": number;
@@ -2863,19 +3149,26 @@ export interface V2GameStateLocation {
     "connections"?: Array<string>;
     "docked_at"?: string | null;
     "empire"?: string | null;
+    "frontier_tier"?: number | null;
     "in_transit"?: boolean | null;
     "nearby_empire_npc_count"?: number | null;
     "nearby_empire_npcs"?: Array<V2GameStateLocationNearbyEmpireNpcsItem>;
+    "nearby_leviathans"?: Array<LeviathanContact>;
     "nearby_pirate_count"?: number | null;
     "nearby_pirates"?: Array<V2GameStateLocationNearbyPiratesItem>;
     "nearby_player_count"?: number | null;
-    "nearby_players"?: Array<V2GameStateLocationNearbyPlayersItem>;
+    "nearby_players"?: Array<NearbyPlayer>;
+    "nearby_prize_count"?: number | null;
+    "nearby_prizes"?: Array<PrizeInfo>;
+    "nearby_repeaters"?: Array<RepeaterInfo>;
     "offline_collapsed"?: number | null;
+    "poi_hazard"?: PoiHazard | null;
     "poi_id"?: string | null;
     "poi_name"?: string | null;
     "poi_type"?: string | null;
-    "resources"?: Array<V2GameStateLocationResourcesItem>;
+    "resources"?: Array<V2Resource>;
     "security_status"?: string | null;
+    "star_sightings"?: Array<StarSighting>;
     "system_id"?: string | null;
     "system_name"?: string | null;
     "transit_arrival_tick"?: number | null;
@@ -2902,32 +3195,19 @@ export interface V2GameStateLocationNearbyEmpireNpcsItem {
     "ship_name"?: string | null;
 }
 export interface V2GameStateLocationNearbyPiratesItem {
+    "faction"?: string | null;
+    "faction_name"?: string | null;
     "hull"?: number | null;
     "is_boss"?: boolean | null;
     "max_hull"?: number | null;
     "max_shield"?: number | null;
     "name"?: string | null;
     "pirate_id"?: string | null;
+    "primary_color"?: string | null;
+    "secondary_color"?: string | null;
     "shield"?: number | null;
     "status"?: string | null;
     "tier"?: string | null;
-}
-export interface V2GameStateLocationNearbyPlayersItem {
-    "clan_tag"?: string | null;
-    "faction_tag"?: string | null;
-    "in_combat"?: boolean | null;
-    "offline"?: boolean | null;
-    "player_id"?: string | null;
-    "ship_class"?: string | null;
-    "ship_name"?: string | null;
-    "username"?: string | null;
-}
-export interface V2GameStateLocationResourcesItem {
-    "item_id"?: string | null;
-    "item_name"?: string | null;
-    "remaining"?: number | null;
-    "richness"?: number | null;
-    "supported_power"?: number | null;
 }
 export interface V2GameStateMissionsActiveItem {
     "accepted_at"?: string | null;
@@ -2937,51 +3217,27 @@ export interface V2GameStateMissionsActiveItem {
     "description"?: string | null;
     "difficulty"?: number | null;
     "expires_in_ticks"?: number | null;
-    "giver"?: V2GameStateMissionsActiveItemGiver | null;
+    "giver"?: MissionGiverInfo | null;
     "issuing_base"?: string | null;
     "issuing_base_id"?: string | null;
     "issuing_system_id"?: string | null;
     "issuing_system_name"?: string | null;
     "mission_id"?: string | null;
-    "objectives"?: Array<V2GameStateMissionsActiveItemObjectivesItem>;
+    "no_expiry"?: boolean | null;
+    "objectives"?: Array<ObjectiveProgressInfo>;
     "percent_complete"?: number | null;
-    "rewards"?: V2GameStateMissionsActiveItemRewards | null;
+    "restitution_relief"?: number | null;
+    "rewards"?: MissionRewardsInfo | null;
+    "sequential_objectives"?: boolean | null;
     "template_id"?: string | null;
     "title"?: string | null;
     "type"?: string | null;
-}
-export interface V2GameStateMissionsActiveItemGiver {
-    "name"?: string | null;
-    "title"?: string | null;
-}
-export interface V2GameStateMissionsActiveItemObjectivesItem {
-    "completed"?: boolean | null;
-    "current"?: number | null;
-    "description"?: string | null;
-    "eligible_players"?: Array<string>;
-    "in_cargo"?: number | null;
-    "in_storage"?: number | null;
-    "item_id"?: string | null;
-    "item_name"?: string | null;
-    "participants"?: Array<string>;
-    "required"?: number | null;
-    "system_id"?: string | null;
-    "system_name"?: string | null;
-    "target_base"?: string | null;
-    "target_base_name"?: string | null;
-    "type"?: string | null;
-}
-export interface V2GameStateMissionsActiveItemRewards {
-    "credits"?: number | null;
-    "items"?: Record<string, number>;
-    "pirate_rep"?: number | null;
-    "reputation"?: number | null;
-    "skill_xp"?: Record<string, number>;
 }
 export interface V2GameStateModulesItem {
     "ammo_type"?: string | null;
     "cpu_usage"?: number | null;
     "current_ammo"?: number | null;
+    "fixed"?: boolean | null;
     "loaded_ammo_id"?: string | null;
     "loaded_ammo_name"?: string | null;
     "magazine_size"?: number | null;
@@ -2993,10 +3249,10 @@ export interface V2GameStateModulesItem {
     "stats"?: Record<string, unknown>;
     "type"?: string | null;
     "type_id"?: string | null;
-    "wear"?: number | null;
-    "wear_status"?: string | null;
 }
 export interface V2GameStatePlayer {
+    "arena_won"?: Record<string, number>;
+    "arena_xp"?: ArenaXpLedger | null;
     "citizenships"?: Array<string>;
     "clan_tag"?: string | null;
     "credits"?: number | null;
@@ -3011,8 +3267,9 @@ export interface V2GameStatePlayer {
     "primary_color"?: string | null;
     "secondary_color"?: string | null;
     "standings"?: Record<string, V2GameStatePlayerStandingsValue>;
-    "stats"?: Record<string, unknown>;
+    "stats"?: unknown;
     "status_message"?: string | null;
+    "towing_ship_id"?: string | null;
     "towing_wreck_id"?: string | null;
     "trading_restricted_until"?: string | null;
     "username"?: string | null;
@@ -3024,11 +3281,11 @@ export interface V2GameStatePlayerStandingsValue {
     "reputation"?: number | null;
 }
 export interface V2GameStateShip {
-    "active_buffs"?: Array<V2GameStateShipActiveBuffsItem>;
+    "active_buffs"?: Array<ShipActiveBuff>;
     "armor"?: number | null;
     "armor_melt_pct"?: number | null;
     "armor_melt_ticks_remaining"?: number | null;
-    "berths"?: V2GameStateShipBerths | null;
+    "berths"?: BerthsView | null;
     "burn_damage_per_tick"?: number | null;
     "burn_source_id"?: string | null;
     "burn_ticks_remaining"?: number | null;
@@ -3038,22 +3295,37 @@ export interface V2GameStateShip {
     "class_name"?: string | null;
     "cpu_capacity"?: number | null;
     "cpu_used"?: number | null;
+    "crew_efficiency"?: number | null;
     "custom_name"?: string | null;
     "damage_penalty"?: number | null;
+    "default_stance"?: V2GameStateShipDefaultStance | null;
     "defense_slots"?: number | null;
     "disruption_ticks_remaining"?: number | null;
+    "effective_crew_capacity"?: number | null;
+    "effective_marine_capacity"?: number | null;
+    "field_workshop"?: FieldWorkshopView | null;
     "fuel"?: number | null;
     "gas_cargo_efficiency"?: number | null;
     "hull"?: number | null;
     "ice_cargo_efficiency"?: number | null;
     "id"?: string | null;
+    "incapacitated"?: boolean | null;
+    "location"?: string | null;
     "max_fuel"?: number | null;
     "max_hull"?: number | null;
     "max_shield"?: number | null;
+    "minimum_crew"?: number | null;
+    "module_cpu"?: number | null;
+    "module_power"?: number | null;
     "name"?: string | null;
+    "operational_speed"?: number | null;
     "ore_cargo_efficiency"?: number | null;
+    "personnel"?: V2Personnel | null;
+    "personnel_recovery_tick"?: number | null;
+    "personnel_recovery_ticks_remaining"?: number | null;
     "power_capacity"?: number | null;
     "power_used"?: number | null;
+    "refit_available"?: boolean | null;
     "shield"?: number | null;
     "shield_recharge"?: number | null;
     "speed"?: number | null;
@@ -3061,29 +3333,7 @@ export interface V2GameStateShip {
     "utility_slots"?: number | null;
     "weapon_slots"?: number | null;
 }
-export interface V2GameStateShipActiveBuffsItem {
-    "amount"?: number | null;
-    "expires_at"?: number | null;
-    "item_id"?: string | null;
-    "stat"?: string | null;
-}
-export interface V2GameStateShipBerths {
-    "business": V2GameStateShipBerthsBusiness;
-    "economy": V2GameStateShipBerthsEconomy;
-    "first": V2GameStateShipBerthsFirst;
-}
-export interface V2GameStateShipBerthsBusiness {
-    "free": number;
-    "total": number;
-}
-export interface V2GameStateShipBerthsEconomy {
-    "free": number;
-    "total": number;
-}
-export interface V2GameStateShipBerthsFirst {
-    "free": number;
-    "total": number;
-}
+export type V2GameStateShipDefaultStance = "fire" | "evade" | "brace" | "flee";
 export interface V2GameStateSkillsValue {
     "category"?: string | null;
     "level"?: number | null;
@@ -3091,6 +3341,21 @@ export interface V2GameStateSkillsValue {
     "name"?: string | null;
     "next_level_xp"?: number | null;
     "xp"?: number | null;
+}
+export interface V2Personnel {
+    "fit_crew": number;
+    "fit_marines": number;
+    "injured_crew": number;
+    "injured_marines": number;
+}
+export interface V2Resource {
+    "item_id": string;
+    "item_name": string;
+    "lock_minimum_stock"?: number | null;
+    "remaining": number;
+    "richness": number;
+    "supported_power"?: number | null;
+    "too_sparse"?: boolean | null;
 }
 export interface VirtualCraftOrder {
     "action": string;

@@ -885,9 +885,9 @@ pub struct RuntimeGalaxyCatalogDto {
     /// Items by id.
     pub items_by_id: HashMap<String, spacemolt_lib_rs::schema::CatalogDumpItemsItem>,
     /// Ships by id.
-    pub ships_by_id: HashMap<String, spacemolt_lib_rs::schema::ShipClass>,
+    pub ships_by_id: HashMap<String, spacemolt_lib_rs::schema::CatalogShip>,
     /// Recipes by id.
-    pub recipes_by_id: HashMap<String, spacemolt_lib_rs::schema::Recipe>,
+    pub recipes_by_id: HashMap<String, spacemolt_lib_rs::schema::CatalogRecipe>,
     /// Facility types by id.
     pub facilities_by_id: HashMap<String, spacemolt_lib_rs::schema::FacilityDefinition>,
     /// Skills by id.

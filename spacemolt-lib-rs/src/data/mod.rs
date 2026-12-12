@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::schema::{
-    CatalogDump, CatalogDumpItemsItem, FacilityDefinition, MapData, MapSystem, Recipe, ShipClass,
-    SkillDefinition,
+    CachedCatalog, CatalogDumpItemsItem, CatalogRecipe, CatalogShip, FacilityDefinition, MapData,
+    MapDataSystem, SkillDefinition,
 };
 /// Canonical current market depth row. Buy/sell side is carried by its book.
 pub type MarketOrder = crate::schema::OrderLevel;
@@ -69,9 +69,9 @@ impl DataHttpClient for ReqwestDataHttpClient {
 #[derive(Debug, Clone)]
 pub struct CatalogCache {
     version: String,
-    ships: Vec<ShipClass>,
+    ships: Vec<CatalogShip>,
     items: Vec<CatalogDumpItemsItem>,
-    recipes: Vec<Recipe>,
+    recipes: Vec<CatalogRecipe>,
     skills: Vec<SkillDefinition>,
     facilities: Vec<FacilityDefinition>,
     ship_index: HashMap<String, usize>,
@@ -84,7 +84,7 @@ pub struct CatalogCache {
 impl CatalogCache {
     pub fn new(catalog: Value) -> Result<Self, String> {
         let catalog = adapt_public_catalog_dump(catalog)?;
-        let catalog: CatalogDump = serde_path_to_error::deserialize(catalog).map_err(|err| {
+        let catalog: CachedCatalog = serde_path_to_error::deserialize(catalog).map_err(|err| {
             format!(
                 "catalog returned invalid data at {}: {}",
                 err.path(),
@@ -119,13 +119,13 @@ impl CatalogCache {
     pub fn version(&self) -> &str {
         &self.version
     }
-    pub fn ship(&self, id: &str) -> Option<&ShipClass> {
+    pub fn ship(&self, id: &str) -> Option<&CatalogShip> {
         self.ship_index.get(id).map(|&i| &self.ships[i])
     }
     pub fn item(&self, id: &str) -> Option<&CatalogDumpItemsItem> {
         self.item_index.get(id).map(|&i| &self.items[i])
     }
-    pub fn recipe(&self, id: &str) -> Option<&Recipe> {
+    pub fn recipe(&self, id: &str) -> Option<&CatalogRecipe> {
         self.recipe_index.get(id).map(|&i| &self.recipes[i])
     }
     pub fn skill(&self, id: &str) -> Option<&SkillDefinition> {
@@ -134,13 +134,13 @@ impl CatalogCache {
     pub fn facility(&self, id: &str) -> Option<&FacilityDefinition> {
         self.facility_index.get(id).map(|&i| &self.facilities[i])
     }
-    pub fn ships(&self) -> &[ShipClass] {
+    pub fn ships(&self) -> &[CatalogShip] {
         &self.ships
     }
     pub fn items(&self) -> &[CatalogDumpItemsItem] {
         &self.items
     }
-    pub fn recipes(&self) -> &[Recipe] {
+    pub fn recipes(&self) -> &[CatalogRecipe] {
         &self.recipes
     }
     pub fn skills(&self) -> &[SkillDefinition] {
@@ -200,10 +200,13 @@ pub struct MapCache {
 }
 
 impl MapCache {
-    pub fn new(map: Value) -> Result<Self, String> {
+    pub fn new(mut map: Value) -> Result<Self, String> {
+        if let Some(m) = map.as_object_mut() {
+            m.entry("gates").or_insert_with(|| Value::Array(vec![]));
+        }
         let map: MapData = serde_json::from_value(map)
             .map_err(|err| format!("map returned invalid data: {err}"))?;
-        let system_index = index_ids(map.systems.iter().map(|entry| entry.system_id.as_str()));
+        let system_index = index_ids(map.systems.iter().map(|entry| entry.id.as_str()));
         Ok(Self { map, system_index })
     }
 
@@ -214,10 +217,10 @@ impl MapCache {
         Self::new(data)
     }
 
-    pub fn system(&self, id: &str) -> Option<&MapSystem> {
+    pub fn system(&self, id: &str) -> Option<&MapDataSystem> {
         self.system_index.get(id).map(|&i| &self.map.systems[i])
     }
-    pub fn systems(&self) -> &[MapSystem] {
+    pub fn systems(&self) -> &[MapDataSystem] {
         &self.map.systems
     }
     pub fn empires(&self) -> &HashMap<String, String> {

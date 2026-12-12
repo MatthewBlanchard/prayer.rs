@@ -241,3 +241,29 @@ async fn concurrent_initial_catalog_reads_are_single_flight() {
         1
     );
 }
+
+#[test]
+fn published_status_and_observation_decode_into_the_cache() {
+    use spacemolt_lib_rs::{schema, state::StateCache};
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../spacemolt-openapi.json")).unwrap();
+    let example = |action: &str| {
+        spec["paths"][format!("/api/v2/spacemolt/{action}")]["post"]["responses"]["200"]["content"]
+            ["application/json"]["example"]["structuredContent"]
+            .clone()
+    };
+    let status = example("get_status");
+    serde_json::from_value::<schema::V2GameState>(status.clone()).unwrap();
+    let mut cache = StateCache::default();
+    cache.seed(&status);
+    cache.player().unwrap().unwrap();
+    cache.ship().unwrap().unwrap();
+    cache.location().unwrap().unwrap();
+    cache.skills().unwrap().unwrap();
+    cache.modules().unwrap().unwrap();
+    cache.cargo().unwrap().unwrap();
+    serde_json::from_value::<schema::SubscribeObservationResponse>(example(
+        "subscribe_observation",
+    ))
+    .unwrap();
+}

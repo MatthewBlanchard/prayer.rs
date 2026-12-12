@@ -607,9 +607,9 @@ mod knowledge_schema_tests {
             "player_1".to_string(),
             prayer_state::AgentSightingData {
                 contact: spacemolt_lib_rs::schema::NearbyPlayer {
-                    player_id: Some("player_1".to_string()),
-                    username: Some("Scout".to_string()),
-                    in_combat: Some(true),
+                    player_id: "player_1".to_string(),
+                    username: "Scout".to_string(),
+                    in_combat: true,
                     ..prayer_state::AgentSightingData::default().contact
                 },
                 last_seen_system: "sol".to_string(),
@@ -627,6 +627,9 @@ mod knowledge_schema_tests {
                 observed_at_unix: 20,
                 creatures: vec![prayer_state::WildlifeCreatureData {
                     creature: spacemolt_lib_rs::schema::CreatureInfo {
+                        brand_faction: None,
+                        brand_ranch: None,
+                        branded: None,
                         creature_id: "creature_1".to_string(),
                         hull: 8,
                         in_combat: false,

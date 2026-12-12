@@ -61,13 +61,13 @@ ACTION_TYPES = (
     "cancel_buy cancel_sell faction_create faction_invite faction_accept_invite faction_kick faction_set_role found_station "
     "facility_build faction_facility_build facility_upgrade faction_facility_upgrade facility_dismantle "
     "faction_facility_dismantle facility_set_access facility_set_output_price facility_set_name facility_job_add use_item repair "
-    "repair_module recycle refuel self_destruct switch_ship rename_ship install_mod uninstall_mod buy_ship "
+    "recycle refuel self_destruct switch_ship rename_ship install_mod uninstall_mod buy_ship "
     "buy_listed_ship commission_ship sell_ship scrap_ship list_ship_for_sale refit_ship cancel_commission "
     "supply_commission cancel_ship_listing place_ship_buy_order cancel_ship_buy_order sell_ship_to_order "
     "cancel_order modify_order craft cancel_craft_job salvage_wreck tow_wreck scrap_wreck sell_wreck release_wreck "
     "insure_ship citizenship_apply citizenship_withdraw citizenship_renounce trade_offer trade_accept faction_leave "
-    "faction_withdraw_invite faction_propose_ally faction_accept_ally faction_remove_ally faction_declare_war "
-    "faction_propose_peace faction_accept_peace faction_set_enemy faction_remove_enemy faction_prepay_tax "
+    "faction_withdraw_invite "
+    "faction_prepay_tax "
     "faction_cancel_mission espionage scan_poi distress_signal say"
 ).split()
 

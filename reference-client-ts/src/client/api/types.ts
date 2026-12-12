@@ -3,8 +3,8 @@ import type {
   CommissionEntry,
   CraftingQueueProjection,
   FacilityDefinition,
-  Recipe,
-  ShipClass,
+  CatalogRecipe,
+  CatalogShip,
   V2GameStateShip,
 } from "@prayer/sdk/types";
 
@@ -390,7 +390,7 @@ export type CatalogEntry = {
   outputs: CatalogIngredient[];
   requiredSkills: Record<string, number>;
   recipeIds: string[];
-  source: CatalogDumpItemsItem | FacilityDefinition | ShipClass;
+  source: CatalogDumpItemsItem | FacilityDefinition | CatalogShip;
 };
 
 export type ShipCatalogEntry = Omit<CatalogEntry, "source"> & {
@@ -401,7 +401,7 @@ export type ShipCatalogEntry = Omit<CatalogEntry, "source"> & {
   utilitySlots: number | null;
   defaultModules: string[];
   inherentCapabilities: unknown[];
-  source: ShipClass;
+  source: CatalogShip;
 };
 
 export type RecipeCatalogEntry = {
@@ -411,7 +411,7 @@ export type RecipeCatalogEntry = {
   outputs: CatalogIngredient[];
   requiredSkills: Record<string, number>;
   requiredFacilityTypes: string[];
-  source: Recipe;
+  source: CatalogRecipe;
 };
 
 export type CatalogState = {

@@ -19,9 +19,46 @@ impl StepReadState {
     }
 }
 
+fn matches_job_recipe(
+    requested: &str,
+    recipe: &str,
+    explicit: Option<&serde_json::Value>,
+    catalog: &prayer_state::CatalogData,
+) -> bool {
+    if recipe.trim().is_empty() || explicit.is_some_and(|v| v.as_str() != Some(requested)) {
+        return false;
+    }
+    if recipe == requested {
+        // JobView can render a display name or a raw ID.
+        return explicit.is_some()
+            || !catalog.recipes.iter().any(|(id, entry)| {
+                entry.name == recipe && (id != requested || entry.id != requested)
+            });
+    }
+
+    // An explicit ID distinguishes duplicate display names, but cannot
+    // override a known conflicting name or a different canonical ID.
+    if catalog.recipes.contains_key(recipe) {
+        return false;
+    }
+    let mut names = catalog
+        .recipes
+        .values()
+        .filter(|entry| entry.name == recipe);
+    match catalog.recipes.get(requested) {
+        Some(entry) => {
+            entry.id == requested
+                && entry.name == recipe
+                && (explicit.is_some() || names.count() == 1)
+        }
+        None => explicit.is_some() && names.next().is_none(),
+    }
+}
+
 async fn enqueue_job(
     account: &Account,
     request: prayer_actions::FacilityJobAddRequest,
+    catalog: &prayer_state::CatalogData,
 ) -> Result<spacemolt_lib_rs::schema::CraftJobResponse, OperationFailure> {
     use spacemolt_lib_rs::commands::{
         CraftJobResponse, CraftJobResponseAction, CraftJobResponseMode,
@@ -29,6 +66,11 @@ async fn enqueue_job(
     };
     use spacemolt_lib_rs::errors::ClientError;
 
+    let ambiguous = || {
+        OperationFailure::Policy(
+            "Unconfirmed facility enqueue: check the queue before resubmitting".into(),
+        )
+    };
     let result = account
         .without_rate_limit_retries()
         .commands()
@@ -47,31 +89,52 @@ async fn enqueue_job(
         })
         .await
         .map_err(|error| match error {
-            ClientError::Server(e) => {
+            ClientError::Server(e)
+                if e.request_id.is_some()
+                    && !e.code.trim().is_empty()
+                    && !e.message.trim().is_empty()
+                    && e.pending_command.is_none()
+                    && e.code != "action_pending" =>
+            {
                 OperationFailure::Policy(format!("{}: {}", e.code, e.message))
             }
-            other => OperationFailure::Client(other),
+            _ => ambiguous(),
         })?;
 
     // The generated method leaves details untyped. The pinned schema permits
     // both craft and job_add for a forward job, including craft in its example.
-    let ambiguous = || {
-        OperationFailure::Policy(
-            "Unconfirmed facility enqueue: check the queue before resubmitting".into(),
-        )
-    };
-    let receipt: CraftJobResponse =
-        serde_json::from_value(result.details.ok_or_else(ambiguous)?).map_err(|_| ambiguous())?;
-    if result.command != "job_add"
-        || result.delta.get("error").is_some_and(|e| !e.is_null())
-        || !matches!(
-            receipt.action,
-            CraftJobResponseAction::Craft | CraftJobResponseAction::JobAdd
-        )
-        || receipt.mode != CraftJobResponseMode::Craft
+    let mut details = result.details.ok_or_else(ambiguous)?;
+    if !matches!(result.command.as_str(), "job_add" | "facility") {
+        return Err(ambiguous());
+    }
+    // A synchronous result wraps structuredContent in delta.details.
+    // The correlator excludes nested details on action_result.
+    if let Some(inner) = details.get_mut("details") {
+        details = inner.take();
+    }
+
+    // CraftJobResponse denies unknown fields. Validate the ID extension
+    // before projecting to that schema. Preserve the wire recipe and message.
+    let fields = details.as_object_mut().ok_or_else(ambiguous)?;
+    let explicit = fields.remove("recipe_id");
+    if !matches_job_recipe(
+        &request.recipe_id,
+        fields
+            .get("recipe")
+            .and_then(|v| v.as_str())
+            .ok_or_else(ambiguous)?,
+        explicit.as_ref(),
+        catalog,
+    ) {
+        return Err(ambiguous());
+    }
+    let receipt: CraftJobResponse = serde_json::from_value(details).map_err(|_| ambiguous())?;
+    if !matches!(
+        receipt.action,
+        CraftJobResponseAction::Craft | CraftJobResponseAction::JobAdd
+    ) || receipt.mode != CraftJobResponseMode::Craft
         || receipt.job_id.trim().is_empty()
         || receipt.facility_id != request.facility_id
-        || receipt.recipe != request.recipe_id
         || receipt.runs != 1
     {
         return Err(ambiguous());
@@ -238,14 +301,12 @@ impl RuntimeService {
                                 break 'tick Err(OperationFailure::Policy(error.to_string()))
                             }
                         }
-                        let receipt =
-                            match await_with_halt(&mut halt_rx, enqueue_job(&account, request))
-                                .await
-                            {
-                                Ok(Ok(receipt)) => receipt,
-                                Ok(Err(error)) => break 'tick Err(error),
-                                Err(()) => return Ok(halted_step_response()),
-                            };
+                        let enqueue = enqueue_job(&account, request, &current_state.world.catalog);
+                        let receipt = match await_with_halt(&mut halt_rx, enqueue).await {
+                            Ok(Ok(receipt)) => receipt,
+                            Ok(Err(error)) => break 'tick Err(error),
+                            Err(()) => return Ok(halted_step_response()),
+                        };
                         self.invalidate_facility_snapshot_for_poi(
                             current_state.bot.location.poi_id.as_deref(),
                         );

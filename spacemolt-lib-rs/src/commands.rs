@@ -74,9 +74,32 @@ fn query_command<T>(
 where
     T: DeserializeOwned + Send + 'static,
 {
+    let job_facility = match (tool, action) {
+        ("spacemolt_facility", "job_list") => payload
+            .as_ref()
+            .and_then(|params| params.get("facility_id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned),
+        _ => None,
+    };
     let pending = account.query(tool, action, payload);
     Box::pin(async move {
-        let result = pending.await?;
+        let mut result = pending.await?;
+        if let Some(id) = job_facility {
+            // Match into_typed's envelope selection before structured content is decoded.
+            let reply = result
+                .structured_content
+                .as_mut()
+                .unwrap_or(&mut result.result);
+            if reply.get("facility_id").and_then(Value::as_str) == Some(id.as_str())
+                && reply.get("total_jobs").and_then(Value::as_i64) == Some(0)
+            {
+                if let Some(jobs @ Value::Null) = reply.get_mut("jobs") {
+                    *jobs = Value::Array(Vec::new());
+                }
+            }
+        }
         typed_query_result(result)
     })
 }

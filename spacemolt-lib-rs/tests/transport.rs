@@ -144,11 +144,7 @@ async fn mutation_fires_ack_applies_delta_before_resolving() {
 async fn automatic_dock_transition_refreshes_authoritative_location() {
     let (account, socket) = connected().await;
 
-    let pending = account.mutate(
-        "spacemolt",
-        "repair_module",
-        Some(json!({ "id": "module_1" })),
-    );
+    let pending = account.mutate("spacemolt", "repair", None);
     let mutation_id = socket.last_request_id();
     socket.server_send(RawFrame {
         kind: "result".to_string(),
@@ -157,7 +153,7 @@ async fn automatic_dock_transition_refreshes_authoritative_location() {
             "result": "pending",
             "structuredContent": {
                 "pending": true,
-                "command": "repair_module",
+                "command": "repair",
                 "message": "queued"
             }
         })),
@@ -166,7 +162,7 @@ async fn automatic_dock_transition_refreshes_authoritative_location() {
         kind: "action_result".to_string(),
         request_id: Some(mutation_id),
         payload: Some(json!({
-            "command": "repair_module",
+            "command": "repair",
             "tick": 1524,
             "auto_docked": true,
             "result": { "details": { "repaired": true } }

@@ -71,7 +71,7 @@ export const actions = {
   factionFacilityUpgrade: requested("faction_facility_upgrade"), facilityDismantle: requested("facility_dismantle"), factionFacilityDismantle: requested("faction_facility_dismantle"),
   facilityJobAdd: requested("facility_job_add"),
   facilitySetAccess: requested("facility_set_access"), facilitySetOutputPrice: requested("facility_set_output_price"), facilitySetName: requested("facility_set_name"),
-  useItem: requested("use_item"), repair: nullableRequested("repair"), repairModule: requested("repair_module"), recycle: requested("recycle"), refuel: nullableRequested("refuel"),
+  useItem: requested("use_item"), repair: nullableRequested("repair"), recycle: requested("recycle"), refuel: nullableRequested("refuel"),
   selfDestruct: unit("self_destruct"), switchShip: requested("switch_ship"), renameShip: requested("rename_ship"), installMod: requested("install_mod"), uninstallMod: requested("uninstall_mod"),
   buyShip: requested("buy_ship"), buyListedShip: requested("buy_listed_ship"), commissionShip: requested("commission_ship"), sellShip: requested("sell_ship"), scrapShip: requested("scrap_ship"),
   listShipForSale: requested("list_ship_for_sale"), refitShip: unit("refit_ship"), cancelCommission: requested("cancel_commission"), supplyCommission: requested("supply_commission"),
@@ -80,8 +80,6 @@ export const actions = {
   salvageWreck: requested("salvage_wreck"), towWreck: requested("tow_wreck"), scrapWreck: unit("scrap_wreck"), sellWreck: unit("sell_wreck"), releaseWreck: unit("release_wreck"), insureShip: requested("insure_ship"),
   citizenshipApply: requested("citizenship_apply"), citizenshipWithdraw: requested("citizenship_withdraw"), citizenshipRenounce: requested("citizenship_renounce"),
   tradeOffer: requested("trade_offer"), tradeAccept: requested("trade_accept"), factionLeave: unit("faction_leave"), factionWithdrawInvite: requested("faction_withdraw_invite"),
-  factionProposeAlly: requested("faction_propose_ally"), factionAcceptAlly: requested("faction_accept_ally"), factionRemoveAlly: requested("faction_remove_ally"),
-  factionDeclareWar: requested("faction_declare_war"), factionProposePeace: requested("faction_propose_peace"), factionAcceptPeace: requested("faction_accept_peace"),
-  factionSetEnemy: requested("faction_set_enemy"), factionRemoveEnemy: requested("faction_remove_enemy"), factionPrepayTax: requested("faction_prepay_tax"),
+  factionPrepayTax: requested("faction_prepay_tax"),
   factionCancelMission: requested("faction_cancel_mission"), espionage: unit("espionage"), scanPoi: requested("scan_poi"), distressSignal: nullableRequested("distress_signal"), say: requested("say"),
 } as const;
