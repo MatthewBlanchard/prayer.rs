@@ -1798,14 +1798,27 @@ fn lean_section_value(section: StateSection, snapshot: &Value) -> Option<Value> 
 #[cfg(test)]
 mod query_tests {
     use super::*;
-    use crate::transport::socket::{socket_queue, write_queue};
-    use futures_util::{future::Either, poll, Sink, TryFutureExt};
+    use crate::transport::socket::{socket_queue, write_queue, GuardedSocket};
+    use futures_util::{future::Either, poll, FutureExt, Sink, Stream, StreamExt, TryFutureExt};
     use std::task::{Context, Poll};
     use tokio_tungstenite::tungstenite::Message;
 
     struct DelayedSink {
+        reader: Option<(oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>,
         gate: Option<oneshot::Receiver<()>>,
         sent: Vec<InboundFrame>,
+    }
+
+    impl Stream for DelayedSink {
+        type Item = ();
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<()>> {
+            // On a dedicated thread, hold the split lock until the test releases it.
+            let (entered, release) = self.reader.take().unwrap();
+            entered.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+            Poll::Ready(None)
+        }
     }
 
     impl Sink<Message> for DelayedSink {
@@ -1844,6 +1857,12 @@ mod query_tests {
     }
 
     async fn delayed_read(page: bool, change: WhileBlocked) {
+        for contend in [false, true] {
+            split_read(page, change, contend).await;
+        }
+    }
+
+    async fn split_read(page: bool, change: WhileBlocked, contend: bool) {
         let account = Account::new(AccountOptions {
             query_timeout_ms: 1,
             ..Default::default()
@@ -1886,12 +1905,26 @@ mod query_tests {
 
         assert_eq!(rx.len(), 1);
         let (release, gate) = oneshot::channel();
-        let mut sink = DelayedSink {
+        let (entered, locked) = oneshot::channel();
+        let (unlock, wait) = std::sync::mpsc::channel();
+        let sink = DelayedSink {
+            reader: Some((entered, wait)),
             gate: Some(gate),
             sent: vec![],
         };
+        let (mut write, mut read) = GuardedSocket(sink).split();
+        let reader = if contend {
+            let thread = std::thread::spawn(move || {
+                assert_eq!(read.next().now_or_never(), Some(None));
+                read
+            });
+            locked.await.unwrap();
+            Either::Left(thread)
+        } else {
+            Either::Right(read)
+        };
         {
-            let mut writer = Box::pin(write_queue(&mut sink, rx));
+            let mut writer = Box::pin(write_queue(&mut write, rx));
             assert!(poll!(&mut writer).is_pending());
             match change {
                 WhileBlocked::Cancel => drop(query.take()),
@@ -1915,16 +1948,30 @@ mod query_tests {
             let ordinary = account.commands().spacemolt_intel().query_intel_page(None);
             account.inner.lock().unwrap().socket.take();
             release.send(()).unwrap();
+            if contend {
+                unlock.send(()).unwrap();
+            }
             writer.await.unwrap();
             drop(ordinary);
         }
+        let read = match reader {
+            Either::Left(thread) => thread.join().unwrap(),
+            Either::Right(read) => read,
+        };
+        let sink = write.reunite(read).unwrap().0;
         let expected = if matches!(change, WhileBlocked::Unchanged) {
             2
         } else {
             1
         };
-        assert_eq!(sink.sent.len(), expected, "page={page}, {change:?}");
+        assert_eq!(
+            sink.sent.len(),
+            expected,
+            "page={page}, {change:?}, contend={contend}"
+        );
         assert_eq!(sink.sent.last().unwrap().action, "query_intel");
+        // Only the ordinary request omits the page parameters.
+        assert_eq!(sink.sent.last().unwrap().payload, None);
         if expected == 2 {
             assert_eq!(
                 sink.sent[0].action,

@@ -4,8 +4,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -55,7 +56,7 @@ impl SocketFactory for TokioWebSocketFactory {
             let (stream, _) = tokio_tungstenite::connect_async(url.as_str())
                 .await
                 .map_err(connection_error_from_tungstenite)?;
-            let (mut write, mut read) = stream.split();
+            let (mut write, mut read) = GuardedSocket(stream).split();
             let (socket, rx) = socket_queue();
             let closed = Arc::new(AtomicBool::new(false));
 
@@ -123,21 +124,49 @@ pub(crate) fn socket_queue() -> (Arc<dyn SocketHandle>, mpsc::UnboundedReceiver<
     (Arc::new(TokioWebSocketHandle { tx }), rx)
 }
 
-pub(crate) async fn write_queue<S: Sink<Message> + Unpin>(
+// SplitSink buffers an item until it can lock the socket and flush its slot.
+// Keep the scope attached through that slot, checking it only when the ready
+// underlying socket can accept the message synchronously.
+pub(crate) struct GuardedSocket<S>(pub(crate) S);
+
+impl<S: Stream + Unpin> Stream for GuardedSocket<S> {
+    type Item = S::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.get_mut().0).poll_next(cx)
+    }
+}
+
+impl<S: Sink<Message> + Unpin> Sink<Outbound> for GuardedSocket<S> {
+    type Error = S::Error;
+
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_ready(cx)
+    }
+
+    fn start_send(self: Pin<&mut Self>, frame: Outbound) -> Result<(), Self::Error> {
+        let commit = || Pin::new(&mut self.get_mut().0).start_send(frame.message);
+        match frame.scope {
+            Some(scope) => scope.dispatch(commit).unwrap_or(Ok(())),
+            None => commit(),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_flush(cx)
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Pin::new(&mut self.get_mut().0).poll_close(cx)
+    }
+}
+
+pub(crate) async fn write_queue<S: Sink<Outbound> + Unpin>(
     write: &mut S,
     mut rx: mpsc::UnboundedReceiver<Outbound>,
 ) -> Result<(), S::Error> {
-    while let Some(Outbound { message, scope }) = rx.recv().await {
-        if let Some(scope) = scope {
-            std::future::poll_fn(|cx| Pin::new(&mut *write).poll_ready(cx)).await?;
-            // Never hold the account lock across readiness or flushing.
-            if let Some(result) = scope.dispatch(|| Pin::new(&mut *write).start_send(message)) {
-                result?;
-                write.flush().await?;
-            }
-        } else {
-            write.send(message).await?;
-        }
+    while let Some(frame) = rx.recv().await {
+        write.send(frame).await?;
     }
     Ok(())
 }
