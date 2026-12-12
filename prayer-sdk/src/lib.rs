@@ -821,7 +821,7 @@ impl PrayerSdk {
                 registration_code,
             })
             .await?;
-        let bot = self.bot(id.to_string()).await?;
+        let bot = self.bot_for_session(id.into()).await?;
         Ok((
             bot,
             RegistrationResult {
@@ -985,8 +985,12 @@ impl PrayerSdk {
                 },
                 other => other,
             })?;
+        self.bot_for_session(id.into()).await
+    }
+
+    async fn bot_for_session(&self, id: SessionId) -> Result<BotHandle, SdkError> {
         let inner = SdkSessionHandle {
-            id: SessionId::from(id),
+            id,
             service: Arc::clone(&self.service),
         };
         let bot_id = inner.state().await?.id;

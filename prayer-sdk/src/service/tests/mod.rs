@@ -316,6 +316,94 @@ async fn seeded_test_account_with_socket(
 }
 
 #[tokio::test]
+async fn registration_returns_the_connected_bot_after_one_write() {
+    let factory = Arc::new(TestSocketFactory::default());
+    let origin = "http://registration.invalid";
+    let options = crate::PrayerSdkOptions::from_client_options(
+        crate::SpacemoltClientOptions {
+            socket_factory: Some(factory.clone()),
+            seed_state: false,
+            ..crate::SpacemoltClientOptions::from_origin(origin)
+        },
+        origin,
+    );
+    let directory = std::env::temp_dir().join(format!("prayer-registration-{}", Uuid::new_v4()));
+    let sdk = crate::PrayerSdk::new(options.with_state_directory(&directory));
+
+    let serve = async {
+        while factory.sockets.lock().expect("sockets").is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let socket = factory.latest();
+        socket.server_send(RawFrame {
+            kind: "welcome".into(),
+            request_id: None,
+            payload: Some(test_welcome_payload()),
+        });
+        socket.wait_for_action("register").await;
+        socket.server_send(RawFrame {
+            kind: "registered".into(),
+            request_id: None,
+            payload: Some(serde_json::json!({
+                "player_id": "registration-id", "password": "generated-password"
+            })),
+        });
+        socket.server_send(RawFrame {
+            kind: "logged_in".into(),
+            request_id: None,
+            payload: Some(serde_json::json!({
+                "player": { "id": "connected-player", "username": "Scout" },
+                "ship": { "class_id": "shuttle" },
+                "location": { "system_id": "sol", "poi_id": "deep_space" }
+            })),
+        });
+
+        // The initial refresh can request optional data outside this fixture.
+        let mut handled = 1;
+        loop {
+            for frame in socket.sent().into_iter().skip(handled) {
+                handled += 1;
+                socket.server_send(RawFrame {
+                    kind: "error".into(),
+                    request_id: frame.request_id,
+                    payload: Some(serde_json::json!({
+                        "code": "unavailable", "message": "no fixture data"
+                    })),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let registration = sdk.register_bot("Scout".into(), "solarian".into(), "test-code".into());
+    let (bot, result) = tokio::select! {
+        result = registration => result.expect("register bot"),
+        () = serve => unreachable!(),
+        () = tokio::time::sleep(Duration::from_secs(5)) => panic!("registration timed out"),
+    };
+
+    assert_eq!(result.player_id, "registration-id");
+    assert_eq!(result.password, "generated-password");
+    assert_eq!(bot.id(), "connected-player");
+    let found = sdk.bot("connected-player").await.expect("canonical lookup");
+    assert_eq!(found.inner.id(), bot.inner.id());
+    assert_eq!(
+        found.state().await.expect("bot state").connection,
+        prayer_state::BotConnectionState::Connected
+    );
+    let writes = factory
+        .sockets
+        .lock()
+        .expect("sockets")
+        .iter()
+        .flat_map(TestSocket::sent)
+        .filter(|frame| frame.action == "register")
+        .count();
+    assert_eq!(writes, 1);
+    sdk.shutdown().await.expect("shutdown");
+    std::fs::remove_dir_all(directory).expect("remove test state");
+}
+
+#[tokio::test]
 async fn new_session_starts_without_spacemolt_account() {
     let service = RuntimeService::new();
     let id = service.create_session();
