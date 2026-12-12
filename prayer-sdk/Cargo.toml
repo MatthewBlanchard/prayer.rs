@@ -33,4 +33,5 @@ tracing.workspace = true
 dirs.workspace = true
 
 [dev-dependencies]
+spacemolt-lib-rs = { path = "../spacemolt-lib-rs", features = ["test-support"] }
 async-trait.workspace = true

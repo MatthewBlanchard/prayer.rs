@@ -1,7 +1,7 @@
 //! Authorization is session-local. A faction id alone is never a capability.
 use super::*;
 use crate::intel::{Charts, FactionIntel, PAGE_SIZE};
-use spacemolt_lib_rs::account::PlayerIdentityVersion;
+use spacemolt_lib_rs::account::{IntelGrant, PlayerIdentityVersion};
 use spacemolt_lib_rs::commands::SpacemoltIntelQueryIntelParams;
 use spacemolt_lib_rs::schema::{FactionFacilityPresence, FactionInfoResponse};
 
@@ -48,10 +48,14 @@ fn identity(session: &SessionHandle, account: &Account) -> Option<Identity> {
         })
 }
 
+struct Access {
+    scope: Arc<Scope>,
+    grant: IntelGrant,
+}
+
 #[derive(Default)]
 pub(super) struct PilotIntel {
-    grant: Option<Arc<Scope>>,
-    verified: Option<Instant>,
+    access: Option<Access>,
     charts: Charts,
     next: Option<Instant>,
     lane: Arc<Mutex<()>>,
@@ -94,26 +98,36 @@ impl SessionHandle {
                 },
             )
         });
-        if scope.as_ref() != self.intel_scope().as_deref() {
-            self.intel = PilotIntel {
-                grant: scope.map(Arc::new),
-                ..Default::default()
-            };
+        let until = Instant::now() + IDLE_SESSION_REFRESH_INTERVAL * 3;
+        if let (Some(new), Some(old)) = (&scope, &mut self.intel.access) {
+            if new == old.scope.as_ref() && old.grant.renew(until) {
+                return;
+            }
         }
-        self.intel.verified = Some(Instant::now());
+        // Replacing the owner revokes outstanding pages even if their result
+        // handlers still hold the old scope for comparison.
+        self.intel = PilotIntel {
+            access: scope.map(|scope| Access {
+                scope: Arc::new(scope),
+                grant: IntelGrant::new(until),
+            }),
+            ..Default::default()
+        };
     }
 
     #[cfg(test)]
     pub(super) fn expire_intel_access(&mut self) {
-        self.intel.verified = Some(Instant::now() - IDLE_SESSION_REFRESH_INTERVAL * 3);
+        self.intel.access.as_mut().unwrap().grant.revoke();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_intel_deadline(&mut self, until: Instant) {
+        assert!(self.intel.access.as_mut().unwrap().grant.renew(until));
     }
 
     fn intel_scope(&mut self) -> Option<Arc<Scope>> {
-        let scope = self.intel.grant.clone()?;
-        let valid = self
-            .intel
-            .verified
-            .is_some_and(|at| at.elapsed() < IDLE_SESSION_REFRESH_INTERVAL * 3)
+        let Access { scope, grant } = self.intel.access.as_ref()?;
+        let valid = grant.is_current()
             && self
                 .spacemolt_account
                 .as_ref()
@@ -123,7 +137,7 @@ impl SessionHandle {
             self.intel = PilotIntel::default();
             return None;
         }
-        Some(scope)
+        Some(scope.clone())
     }
 }
 
@@ -172,6 +186,12 @@ impl RuntimeService {
             let offset = session.intel.charts.offset;
             let query = account.query_intel_page_once(
                 grant.identity.version,
+                &session
+                    .intel
+                    .access
+                    .as_ref()
+                    .expect("validated scope")
+                    .grant,
                 SpacemoltIntelQueryIntelParams {
                     limit: Some(PAGE_SIZE),
                     offset: Some(offset),
@@ -184,7 +204,10 @@ impl RuntimeService {
             );
             (account, grant, query, permit)
         };
+        // Do not keep the grant owner alive while the writer is blocked.
+        drop(handle);
         let result = tokio::time::timeout(Duration::from_secs(3), query).await;
+        let handle = self.get_session(id).await?;
         let mut session = handle.lock().await;
         if !session
             .intel_scope()

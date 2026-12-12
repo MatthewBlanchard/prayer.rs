@@ -34,8 +34,8 @@ impl RuntimeService {
                 .or_else(|| account.id().map(ToOwned::to_owned))
                 .unwrap_or_else(|| selector.clone())
         };
-        session.bot_id = Some(BotId::from(player_id));
         session.intel = Default::default();
+        session.bot_id = Some(BotId::from(player_id));
         session.spacemolt_account = Some(account);
         session.spacemolt_account_selector = Some(selector);
         session.spacemolt_base_url = Some(base_url);

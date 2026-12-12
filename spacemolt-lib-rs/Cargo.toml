@@ -33,3 +33,6 @@ heck.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+test-support = []

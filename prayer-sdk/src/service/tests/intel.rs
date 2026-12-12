@@ -238,6 +238,7 @@ async fn intel_stale_identity_cannot_send_even_after_faction_is_restored() {
     assert!(account
         .query_intel_page_once(
             version,
+            &spacemolt_lib_rs::account::IntelGrant::new(Instant::now() + Duration::from_secs(60)),
             spacemolt_lib_rs::commands::SpacemoltIntelQueryIntelParams {
                 limit: Some(1),
                 offset: Some(0),
@@ -623,4 +624,92 @@ fn intel_coverage_loss_at_the_same_tick_hides_live_stock() {
         Reading::Stale(100)
     );
     assert_eq!(view.galaxy.poi_records["belt"].resources[0].remaining, None);
+}
+
+#[tokio::test]
+async fn intel_queued_page_requires_continuous_access_at_websocket_acceptance() {
+    for change in [
+        "unchanged",
+        "renew",
+        "inactive",
+        "membership",
+        "expired",
+        "expired_regrant",
+        "regrant",
+        "replacement",
+        "session_drop",
+    ] {
+        let (service, id, account, socket) = intel_fixture().await;
+        let handle = service.get_session(id).await.unwrap();
+        let requested = account.authenticated_player().map(|(_, v)| v);
+        let mut access = info();
+        handle
+            .lock()
+            .await
+            .observe_intel_access(&account, requested, Some(&access));
+        let (writer, drain) = spacemolt_lib_rs::transport::socket::delayed_socket();
+        *socket.inner.delayed.lock().unwrap() = Some(writer);
+
+        let mut refresh = Box::pin(service.refresh_intel_page(id));
+        tokio::select! {
+            biased;
+            result = &mut refresh => panic!("page did not queue: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        if change == "session_drop" {
+            service.sessions.write().remove(&id);
+            let weak = Arc::downgrade(&handle);
+            drop(handle);
+            assert!(weak.upgrade().is_none());
+        } else {
+            let mut session = handle.lock().await;
+            let deadline = Instant::now() + Duration::from_millis(20);
+            match change {
+                "inactive" => access.facilities[0].active = false,
+                "membership" => access.is_member = false,
+                "replacement" => access.facilities[0].facility_id = "other".into(),
+                "regrant" => session.observe_intel_access(&account, requested, None),
+                "expired" | "expired_regrant" | "renew" => {
+                    session.set_intel_deadline(deadline);
+                    if change != "renew" {
+                        tokio::time::sleep_until(deadline.into()).await;
+                    }
+                }
+                "unchanged" => {}
+                _ => unreachable!(),
+            }
+            if !matches!(change, "unchanged" | "expired") {
+                session.observe_intel_access(&account, requested, Some(&access));
+            }
+            if change == "renew" {
+                tokio::time::sleep_until(deadline.into()).await;
+            }
+        }
+        let frames = drain.await;
+        let allowed = matches!(change, "unchanged" | "renew");
+        assert_eq!(frames.len(), usize::from(allowed), "{change}");
+        if let Some(frame) = frames.into_iter().next() {
+            assert_eq!(frame.action, "query_intel");
+            socket.server_send(RawFrame {
+                kind: "result".into(),
+                request_id: frame.request_id,
+                payload: Some(
+                    json!({"result":"ok","structuredContent":page(vec![report("a","b",100)],0,1)}),
+                ),
+            });
+        }
+        let result = tokio::time::timeout(Duration::from_millis(100), refresh)
+            .await
+            .expect("settled without a query timeout");
+        if change == "session_drop" {
+            assert!(matches!(result, Err(crate::SdkError::SessionNotFound)));
+        } else {
+            assert!(result.unwrap());
+            assert_eq!(
+                service.faction_intel(id, "p").await.unwrap().is_some(),
+                allowed,
+                "{change}"
+            );
+        }
+    }
 }

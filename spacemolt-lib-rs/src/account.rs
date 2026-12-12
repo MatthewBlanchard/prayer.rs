@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -169,6 +169,7 @@ pub struct Account {
     socket_factory: Option<Arc<dyn SocketFactory>>,
     market_read: Option<Arc<MarketRead>>,
     query_identity: Option<PlayerIdentityVersion>,
+    query_grant: Option<Arc<Mutex<Instant>>>,
 }
 
 #[derive(Clone)]
@@ -230,8 +231,60 @@ fn identity_changed() -> ClientError {
     ))
 }
 
+/// Sole owner of one continuously verified intel authorization. Queued reads
+/// share only its deadline. Dropping the owner permanently revokes those reads.
+pub struct IntelGrant {
+    deadline: Arc<Mutex<Instant>>,
+}
+
+impl IntelGrant {
+    /// Issue after verifying eligibility.
+    pub fn new(until: Instant) -> Self {
+        Self {
+            deadline: Arc::new(Mutex::new(until)),
+        }
+    }
+
+    /// An expired grant cannot be revived, even for the same player.
+    pub fn renew(&mut self, until: Instant) -> bool {
+        let mut deadline = self.deadline.lock().expect("intel grant");
+        let now = Instant::now();
+        if now >= *deadline || now >= until {
+            return false;
+        }
+        *deadline = until;
+        true
+    }
+
+    /// Check the same deadline used by the socket writer.
+    pub fn is_current(&self) -> bool {
+        let deadline = self.deadline.lock().expect("intel grant");
+        Instant::now() < *deadline
+    }
+
+    /// End this authorization without waiting for queued reads to drain.
+    pub fn revoke(&mut self) {
+        let mut deadline = self.deadline.lock().expect("intel grant");
+        *deadline = Instant::now();
+    }
+}
+
+impl Drop for IntelGrant {
+    fn drop(&mut self) {
+        self.revoke();
+    }
+}
+
+fn grant_expired() -> ClientError {
+    ClientError::Server(SpacemoltError::new(
+        "intel_access_lost",
+        "intel authorization no longer valid",
+    ))
+}
+
 /// One queued read. Holding this token keeps neither the account nor the query alive.
 pub struct ScopedQuery {
+    grant: Option<Arc<Mutex<Instant>>>,
     inner: Weak<Mutex<AccountInner>>,
     version: PlayerIdentityVersion,
     request_id: String,
@@ -249,7 +302,19 @@ impl ScopedQuery {
                 .reject_query(&self.request_id, identity_changed());
             return None;
         }
-        inner.correlator.has_live_query(&self.request_id).then(send)
+        if !inner.correlator.has_live_query(&self.request_id) {
+            return None;
+        }
+        // Account then deadline, never the session. Hold both through start_send
+        // so revocation cannot slip between validation and acceptance.
+        let deadline = self.grant.as_ref().map(|g| g.lock().expect("intel grant"));
+        if deadline.as_deref().is_some_and(|at| Instant::now() >= *at) {
+            inner
+                .correlator
+                .reject_query(&self.request_id, grant_expired());
+            return None;
+        }
+        Some(send())
     }
 }
 
@@ -318,6 +383,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            query_grant: None,
             socket_factory: Some(Arc::new(TokioWebSocketFactory)),
         }
     }
@@ -332,6 +398,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            query_grant: None,
             socket_factory: Some(socket_factory),
         }
     }
@@ -580,10 +647,15 @@ impl Account {
 
     // The caller must renew eligibility before trying again. Keep the shared
     // account's retry policy intact for ordinary commands.
-    fn scoped_read(&self, version: PlayerIdentityVersion) -> crate::commands::Commands {
+    fn scoped_read(
+        &self,
+        version: PlayerIdentityVersion,
+        grant: Option<&IntelGrant>,
+    ) -> crate::commands::Commands {
         let mut scoped = self.clone();
         scoped.opts.max_rate_limit_retries = 0;
         scoped.query_identity = Some(version);
+        scoped.query_grant = grant.map(|g| g.deadline.clone());
         crate::commands::Commands::new(scoped)
     }
 
@@ -594,23 +666,25 @@ impl Account {
     ) -> crate::commands::CommandFuture<
         crate::commands::TypedQueryResult<crate::schema::FactionInfoResponse>,
     > {
-        self.scoped_read(version).spacemolt_faction().info(Some(
-            crate::commands::SpacemoltFactionInfoParams {
+        self.scoped_read(version, None)
+            .spacemolt_faction()
+            .info(Some(crate::commands::SpacemoltFactionInfoParams {
                 limit: None,
                 offset: None,
                 id: None,
-            },
-        ))
+            }))
     }
 
-    /// Read one intel page only under the identity that verified access.
+    /// Read one intel page only under the identity and grant that verified access.
+    /// The caller must retain the grant for as long as access remains authorized.
     pub fn query_intel_page_once(
         &self,
         version: PlayerIdentityVersion,
+        grant: &IntelGrant,
         params: crate::commands::SpacemoltIntelQueryIntelParams,
     ) -> crate::commands::CommandFuture<crate::commands::TypedQueryResult<crate::schema::IntelPage>>
     {
-        self.scoped_read(version)
+        self.scoped_read(version, Some(grant))
             .spacemolt_intel()
             .query_intel_page(Some(params))
     }
@@ -1298,6 +1372,14 @@ impl Account {
                     None,
                 )));
             };
+            // Immediate transports accept the frame inside send_scoped.
+            let deadline = self
+                .query_grant
+                .as_ref()
+                .map(|g| g.lock().expect("intel grant"));
+            if deadline.as_deref().is_some_and(|at| Instant::now() >= *at) {
+                return ready_err(grant_expired());
+            }
             let rx = inner.correlator.await_query(request_id.clone());
             let frame = InboundFrame {
                 tool: tool.clone(),
@@ -1309,6 +1391,7 @@ impl Account {
                 Some(version) => socket.send_scoped(
                     frame,
                     ScopedQuery {
+                        grant: self.query_grant.clone(),
                         inner: Arc::downgrade(&self.inner),
                         version,
                         request_id: request_id.clone(),
@@ -1853,6 +1936,8 @@ mod query_tests {
         Timeout,
         RestoreFaction,
         Reconnect,
+        Revoke,
+        Renew,
         Unchanged,
     }
 
@@ -1882,11 +1967,13 @@ mod query_tests {
             set_faction(&mut inner, "one");
         }
         let (_, version) = account.authenticated_player().unwrap();
+        let mut grant = IntelGrant::new(Instant::now() + Duration::from_secs(60));
         let mut query = Some(if page {
             Either::Left(
                 account
                     .query_intel_page_once(
                         version,
+                        &grant,
                         crate::commands::SpacemoltIntelQueryIntelParams {
                             limit: Some(1),
                             offset: Some(0),
@@ -1938,6 +2025,13 @@ mod query_tests {
                     set_faction(&mut inner, "one");
                 }
                 WhileBlocked::Reconnect => account.inner.lock().unwrap().generation += 1,
+                WhileBlocked::Revoke => {
+                    grant.revoke();
+                    assert!(!grant.renew(Instant::now() + Duration::from_secs(60)));
+                }
+                WhileBlocked::Renew => {
+                    assert!(grant.renew(Instant::now() + Duration::from_secs(60)))
+                }
                 WhileBlocked::Unchanged => {}
             }
             if query.is_none() {
@@ -1959,7 +2053,7 @@ mod query_tests {
             Either::Right(read) => read,
         };
         let sink = write.reunite(read).unwrap().0;
-        let expected = if matches!(change, WhileBlocked::Unchanged) {
+        let expected = if matches!(change, WhileBlocked::Unchanged | WhileBlocked::Renew) {
             2
         } else {
             1
@@ -1986,8 +2080,19 @@ mod query_tests {
                 matches!(query.take().unwrap().await, Err(ClientError::Server(err)) if err.code == "identity_changed")
             );
         }
+        if matches!(change, WhileBlocked::Revoke) {
+            assert!(
+                matches!(query.take().unwrap().await, Err(ClientError::Server(err)) if err.code == "intel_access_lost")
+            );
+        }
         drop(query);
         assert!(account.inner.lock().unwrap().correlator.is_idle());
+    }
+
+    #[tokio::test]
+    async fn queued_scoped_reads_check_grant_at_sink_readiness() {
+        delayed_read(true, WhileBlocked::Revoke).await;
+        delayed_read(true, WhileBlocked::Renew).await;
     }
 
     #[tokio::test]

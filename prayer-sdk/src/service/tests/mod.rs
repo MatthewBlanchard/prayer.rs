@@ -200,6 +200,7 @@ struct TestSocket {
 struct TestSocketInner {
     _url: String,
     sent: StdMutex<Vec<InboundFrame>>,
+    delayed: StdMutex<Option<Arc<dyn SocketHandle>>>,
     callbacks: SocketCallbacks,
     closed: StdMutex<bool>,
 }
@@ -210,6 +211,7 @@ impl TestSocket {
             inner: Arc::new(TestSocketInner {
                 _url: url,
                 sent: StdMutex::new(Vec::new()),
+                delayed: StdMutex::default(),
                 callbacks,
                 closed: StdMutex::new(false),
             }),
@@ -249,6 +251,17 @@ impl SocketHandle for TestSocket {
         }
         self.inner.sent.lock().expect("sent").push(frame);
         Ok(())
+    }
+
+    fn send_scoped(
+        &self,
+        frame: InboundFrame,
+        scope: spacemolt_lib_rs::ScopedQuery,
+    ) -> Result<(), ConnectionClosedError> {
+        if let Some(writer) = self.inner.delayed.lock().unwrap().as_ref() {
+            return writer.send_scoped(frame, scope);
+        }
+        self.send(frame)
     }
 
     fn close(&self) {

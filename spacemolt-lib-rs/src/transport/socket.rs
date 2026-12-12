@@ -323,3 +323,36 @@ fn close_code_as_u16(code: CloseCode) -> Option<u16> {
         CloseCode::Reserved(_) => None,
     }
 }
+
+/// Test-only delayed writer. Poll the future after enqueueing to inspect exactly
+/// what the production split writer committed to an in-memory WebSocket.
+#[cfg(feature = "test-support")]
+pub fn delayed_socket() -> (
+    Arc<dyn SocketHandle>,
+    impl Future<Output = Vec<InboundFrame>>,
+) {
+    use std::io::Cursor;
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+
+    let (socket, mut rx) = socket_queue();
+    let drain = async move {
+        rx.close();
+        assert_eq!(rx.len(), 1, "expected one delayed frame");
+        let mut bytes = Vec::new();
+        {
+            let ws =
+                WebSocketStream::from_raw_socket(Cursor::new(&mut bytes), Role::Client, None).await;
+            let (mut write, _read) = GuardedSocket(ws).split();
+            write_queue(&mut write, rx).await.unwrap();
+            write.close().await.unwrap();
+        }
+        let mut peer =
+            WebSocketStream::from_raw_socket(Cursor::new(bytes), Role::Server, None).await;
+        let mut frames = Vec::new();
+        while let Message::Text(text) = peer.next().await.unwrap().unwrap() {
+            frames.push(serde_json::from_str(&text).unwrap());
+        }
+        frames
+    };
+    (socket, drain)
+}
