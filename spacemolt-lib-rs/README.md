@@ -24,6 +24,12 @@ Use `--base-url <URL>` with `refresh-spacemolt` to fetch from a SpaceMolt server
 other than `https://game.spacemolt.com`. Refreshing requires network access;
 ordinary builds use the checked-in specification.
 
+The generated `view_market` command keeps both `MarketListingItem` sides as
+`Vec<OrderLevel>`. For reads that need to distinguish omitted depth from an
+empty side, `view_market_depth` uses the same request and returns a
+`MarketDepthResponse`. Its `MarketDepthItem` sides are `None` when omitted
+and `Some(vec![])` when explicitly empty.
+
 ## Development
 
 From the repository root:

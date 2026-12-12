@@ -58,6 +58,7 @@ mod execution;
 mod facilities;
 #[path = "../knowledge/mod.rs"]
 mod knowledge;
+mod market_book;
 #[path = "persistence.rs"]
 mod persistence;
 mod refresh;

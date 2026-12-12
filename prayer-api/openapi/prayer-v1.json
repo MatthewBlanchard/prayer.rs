@@ -7744,6 +7744,172 @@
         ],
         "type": "object"
       },
+      "MarketBookRequest": {
+        "additionalProperties": false,
+        "description": "Exact station and allowed stable bot IDs for a one-shot market read.",
+        "properties": {
+          "baseId": {
+            "type": "string"
+          },
+          "eligibleBotIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "itemId": {
+            "type": "string"
+          },
+          "poiId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "baseId",
+          "eligibleBotIds",
+          "itemId",
+          "poiId"
+        ],
+        "title": "MarketBookRequest",
+        "type": "object"
+      },
+      "MarketDepthItem": {
+        "additionalProperties": false,
+        "description": "`MarketDepthItem`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"MarketDepthItem\", \"type\": \"object\", \"required\": [ \"best_buy\", \"best_buy_qty\", \"best_sell\", \"best_sell_qty\", \"buy_price\", \"buy_quantity\", \"category\", \"item_id\", \"item_name\", \"sell_price\", \"sell_quantity\" ], \"properties\": { \"best_buy\": { \"type\": \"integer\" }, \"best_buy_qty\": { \"type\": \"integer\" }, \"best_sell\": { \"type\": \"integer\" }, \"best_sell_qty\": { \"type\": \"integer\" }, \"buy_orders\": { \"type\": [ \"array\", \"null\" ], \"items\": { \"$ref\": \"#/definitions/OrderLevel\" } }, \"buy_price\": { \"type\": \"integer\" }, \"buy_quantity\": { \"type\": \"integer\" }, \"category\": { \"type\": \"string\" }, \"item_id\": { \"type\": \"string\" }, \"item_name\": { \"type\": \"string\" }, \"sell_orders\": { \"type\": [ \"array\", \"null\" ], \"items\": { \"$ref\": \"#/definitions/OrderLevel\" } }, \"sell_price\": { \"type\": \"integer\" }, \"sell_quantity\": { \"type\": \"integer\" }, \"spread\": { \"type\": \"integer\" } }, \"additionalProperties\": false } ``` </details>",
+        "properties": {
+          "best_buy": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "best_buy_qty": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "best_sell": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "best_sell_qty": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "buy_orders": {
+            "items": {
+              "$ref": "#/components/schemas/OrderLevel"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "buy_price": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "buy_quantity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "category": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "sell_orders": {
+            "items": {
+              "$ref": "#/components/schemas/OrderLevel"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "sell_price": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sell_quantity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "spread": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "best_buy",
+          "best_buy_qty",
+          "best_sell",
+          "best_sell_qty",
+          "buy_price",
+          "buy_quantity",
+          "category",
+          "item_id",
+          "item_name",
+          "sell_price",
+          "sell_quantity"
+        ],
+        "type": "object"
+      },
+      "MarketDepthResponse": {
+        "additionalProperties": false,
+        "description": "`MarketDepthResponse`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"MarketDepthResponse\", \"type\": \"object\", \"required\": [ \"action\", \"base\", \"base_id\", \"current_tick\", \"items\" ], \"properties\": { \"action\": { \"type\": \"string\" }, \"base\": { \"type\": \"string\" }, \"base_id\": { \"type\": \"string\" }, \"categories\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } }, \"current_tick\": { \"type\": \"integer\" }, \"incremental\": { \"type\": \"boolean\" }, \"items\": { \"type\": \"array\", \"items\": { \"$ref\": \"#/definitions/MarketDepthItem\" } }, \"message\": { \"type\": \"string\" } }, \"additionalProperties\": false } ``` </details>",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          },
+          "base_id": {
+            "type": "string"
+          },
+          "categories": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "current_tick": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "incremental": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MarketDepthItem"
+            },
+            "type": "array"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "base",
+          "base_id",
+          "current_tick",
+          "items"
+        ],
+        "type": "object"
+      },
       "MarketMovement": {
         "description": "One inventory-backed market movement record.",
         "properties": {
@@ -14367,6 +14533,27 @@
         ],
         "type": "object"
       },
+      "WatchedMarketBook": {
+        "description": "A direct upstream observation, independent of shared market snapshots.",
+        "properties": {
+          "book": {
+            "$ref": "#/components/schemas/MarketDepthResponse"
+          },
+          "botId": {
+            "type": "string"
+          },
+          "poiId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "book",
+          "botId",
+          "poiId"
+        ],
+        "title": "WatchedMarketBook",
+        "type": "object"
+      },
       "WorldState": {
         "properties": {
           "agentSightings": {
@@ -16853,6 +17040,115 @@
           }
         },
         "summary": "Cancel PrayerLang run"
+      }
+    },
+    "/api/v1/markets/book": {
+      "post": {
+        "operationId": "getWatchedMarketBook",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketBookRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchedMarketBook"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation failed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Upstream rate limit"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid item book"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
+          }
+        },
+        "summary": "Read one item from an idle subscribed owner"
       }
     },
     "/api/v1/meta": {

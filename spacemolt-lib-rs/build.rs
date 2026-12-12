@@ -441,7 +441,15 @@ fn render_commands(actions: &[ActionDef]) -> String {
                     summary.replace("*/", "* /")
                 ));
             }
-            render_command_method(&mut out, action);
+            render_command_method(&mut out, action, &rust_method_name(&action.action), None);
+            if action.tool == "spacemolt_market" && action.action == "view_market" {
+                render_command_method(
+                    &mut out,
+                    action,
+                    "view_market_depth",
+                    Some("MarketDepthResponse"),
+                );
+            }
         }
         out.push_str("}\n\n");
     }
@@ -537,6 +545,23 @@ fn typify_schema(spec: &Value) -> Result<Value> {
         }
         definitions.insert(rust_type_name(name), schema);
     }
+    // Keep the original listing and command contracts intact. Typify folds
+    // optional arrays into Vec, so only the depth projection uses nullable
+    // arrays to distinguish missing sides from explicitly empty sides.
+    let mut item = definitions["MarketListingItem"].clone();
+    item["title"] = Value::from("MarketDepthItem");
+    for side in ["buy_orders", "sell_orders"] {
+        item["required"]
+            .as_array_mut()
+            .context("missing listing requirements")?
+            .retain(|field| field != side);
+        item["properties"][side]["type"] = serde_json::json!(["array", "null"]);
+    }
+    definitions.insert("MarketDepthItem".into(), item);
+    let mut response = definitions["ViewMarketResponse"].clone();
+    response["title"] = Value::from("MarketDepthResponse");
+    response["properties"]["items"]["items"]["$ref"] = Value::from("#/definitions/MarketDepthItem");
+    definitions.insert("MarketDepthResponse".into(), response);
     Ok(serde_json::json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": definitions
@@ -567,12 +592,15 @@ fn rewrite_schema_refs(value: &mut Value) {
     }
 }
 
-fn render_command_method(out: &mut String, action: &ActionDef) {
-    let method = rust_method_name(&action.action);
+fn render_command_method(
+    out: &mut String,
+    action: &ActionDef,
+    method: &str,
+    response: Option<&str>,
+) {
     let params_type = format!("{}Params", command_type_name(&action.tool, &action.action));
-    let response_type = action
-        .response_type
-        .as_deref()
+    let response_type = response
+        .or(action.response_type.as_deref())
         .or(action.details_type.as_deref())
         .map(rust_type_name)
         .unwrap_or_else(|| "serde_json::Value".to_string());

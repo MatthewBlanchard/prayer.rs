@@ -60,6 +60,25 @@ pub type BotStateEntry = prayer_state::FleetEntry;
 /// Runtime-backed station market exposed directly while the SDK is alpha.
 pub type StationMarket = prayer_state::StationMarketData;
 
+/// Exact station and allowed stable bot IDs for a one-shot market read.
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarketBookRequest {
+    pub poi_id: String,
+    pub base_id: String,
+    pub item_id: String,
+    pub eligible_bot_ids: Vec<String>,
+}
+
+/// A direct upstream observation, independent of shared market snapshots.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedMarketBook {
+    pub poi_id: String,
+    pub bot_id: String,
+    pub book: spacemolt_lib_rs::commands::MarketDepthResponse,
+}
+
 /// Execution semantics for a client-submitted override.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
@@ -467,6 +486,10 @@ impl From<BotId> for BotSelector {
 /// Transport-neutral SDK failure.
 #[derive(Debug, Error)]
 pub enum SdkError {
+    #[error("no stable idle eligible market owner")]
+    MarketOwnerUnavailable,
+    #[error("invalid upstream item book")]
+    InvalidMarketBook,
     /// Session was not found.
     #[error("session not found")]
     SessionNotFound,
@@ -762,6 +785,14 @@ impl PrayerSdk {
         .into_iter()
         .next()
         .flatten()
+    }
+
+    /// Read one item through the existing market owner without refreshing shared state.
+    pub async fn get_watched_market_book(
+        &self,
+        request: &MarketBookRequest,
+    ) -> Result<WatchedMarketBook, SdkError> {
+        self.service.watched_market_book(request).await
     }
 
     /// Select many routes while sharing one immutable world snapshot and cache.

@@ -125,3 +125,34 @@ fn commands_facade_is_grouped_by_tool() {
     let _market = commands.spacemolt_market();
     let _spacemolt = commands.spacemolt();
 }
+
+#[test]
+fn original_market_listing_keeps_vector_sides() {
+    use spacemolt_lib_rs::commands::{
+        CommandFuture, MarketListingItem, OrderLevel, TypedQueryResult, ViewMarketResponse,
+    };
+    let _original_query =
+        |account: &Account| -> CommandFuture<TypedQueryResult<ViewMarketResponse>> {
+            account.commands().spacemolt_market().view_market(None)
+        };
+    let _original_consumer = |item: MarketListingItem| -> (Vec<OrderLevel>, Vec<OrderLevel>) {
+        (item.buy_orders, item.sell_orders)
+    };
+}
+
+#[test]
+fn depth_distinguishes_missing_and_empty_sides_in_both_directions() {
+    use spacemolt_lib_rs::commands::MarketDepthItem;
+    for side in ["buy_orders", "sell_orders"] {
+        let mut data = json!({
+            "item_id":"sample", "item_name":"Sample", "category":"test",
+            "best_buy":0, "best_buy_qty":0, "buy_price":0, "buy_quantity":0,
+            "best_sell":0, "best_sell_qty":0, "sell_price":0, "sell_quantity":0
+        });
+        data[side] = json!([]);
+        let item: MarketDepthItem = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(item.buy_orders, (side == "buy_orders").then(Vec::new));
+        assert_eq!(item.sell_orders, (side == "sell_orders").then(Vec::new));
+        assert_eq!(serde_json::to_value(item).unwrap(), data);
+    }
+}

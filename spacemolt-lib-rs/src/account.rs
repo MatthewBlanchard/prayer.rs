@@ -167,9 +167,19 @@ pub struct Account {
     opts: AccountOptions,
     inner: Arc<Mutex<AccountInner>>,
     socket_factory: Option<Arc<dyn SocketFactory>>,
+    market_read: Option<Arc<MarketRead>>,
+}
+
+#[derive(Clone)]
+struct MarketRead {
+    player: String,
+    poi: String,
+    base: String,
+    generation: u64,
 }
 
 struct AccountInner {
+    generation: u64,
     cache: StateCache,
     correlator: Correlator,
     emitter: TypedEmitter,
@@ -185,6 +195,7 @@ struct AccountInner {
     disconnected_listeners: Vec<DisconnectedHandler>,
     market_cache: MarketCache,
     market_subscribed: bool,
+    market_seed_generation: Option<u64>,
     subscribed_market_base_id: Option<String>,
     observation_cache: ObservationCache,
     observation_subscribed: bool,
@@ -243,6 +254,7 @@ impl Account {
         Self {
             opts,
             inner: Arc::new(Mutex::new(AccountInner::default())),
+            market_read: None,
             socket_factory: Some(Arc::new(TokioWebSocketFactory)),
         }
     }
@@ -255,6 +267,7 @@ impl Account {
         Self {
             opts,
             inner: Arc::new(Mutex::new(AccountInner::default())),
+            market_read: None,
             socket_factory: Some(socket_factory),
         }
     }
@@ -315,6 +328,7 @@ impl Account {
         let socket = factory.connect(self.opts.url.clone(), callbacks).await?;
         let mut inner = self.inner.lock().expect("account");
         inner.welcome = None;
+        inner.generation = inner.generation.wrapping_add(1);
         inner.socket = Some(socket);
         Ok(())
     }
@@ -492,15 +506,55 @@ impl Account {
             .push(Arc::new(handler));
     }
 
+    /// Current authenticated, idle subscription generation for an exact owner and station.
+    pub fn watched_market_generation(&self, player: &str, poi: &str, base: &str) -> Option<u64> {
+        self.inner
+            .try_lock()
+            .ok()?
+            .watched_market_generation(player, poi, base)
+    }
+
+    /// Send a single item query without changing retry policy on shared handles.
+    pub fn view_market_once(
+        &self,
+        player: &str,
+        poi: &str,
+        base: &str,
+        generation: u64,
+        item: &str,
+    ) -> crate::commands::CommandFuture<
+        crate::commands::TypedQueryResult<crate::schema::MarketDepthResponse>,
+    > {
+        let mut scoped = self.clone();
+        scoped.opts.max_rate_limit_retries = 0;
+        scoped.market_read = Some(Arc::new(MarketRead {
+            player: player.into(),
+            poi: poi.into(),
+            base: base.into(),
+            generation,
+        }));
+        scoped.commands().spacemolt_market().view_market_depth(Some(
+            crate::commands::SpacemoltMarketViewMarketParams {
+                item_id: Some(item.into()),
+                since: None,
+                category: None,
+                company_store: None,
+            },
+        ))
+    }
+
     /// Subscribe to live market updates at the current station.
     pub fn subscribe_market(&self) -> AccountFuture<Value> {
+        // Subscription intent survives reconnects. Only a seed from the
+        // current login is evidence of an active watcher for one-shot reads.
+        let generation = self.inner.lock().expect("account").generation;
         let query = self.query("spacemolt_market", "subscribe_market", None);
         let account = self.clone();
         Box::pin(async move {
             let result = query.await?;
             let snapshot = result.structured_content.unwrap_or(Value::Null);
             if !snapshot.is_null() {
-                account.seed_market_subscription(&snapshot);
+                account.seed_market_subscription(&snapshot, generation);
             }
             Ok(snapshot)
         })
@@ -782,11 +836,12 @@ impl Account {
         })
     }
 
-    fn seed_market_subscription(&self, snapshot: &Value) {
+    fn seed_market_subscription(&self, snapshot: &Value, generation: u64) {
         let mut inner = self.inner.lock().expect("account");
         if let Ok(snapshot) = serde_json::from_value(snapshot.clone()) {
             let base_id = inner.market_cache.seed(snapshot);
             inner.market_subscribed = true;
+            inner.market_seed_generation = Some(generation);
             inner.subscribed_market_base_id = Some(base_id);
         }
     }
@@ -1097,7 +1152,21 @@ impl Account {
     ) -> AccountFuture<QueryResult> {
         let request_id = self.next_request_id();
         let rx = {
-            let mut inner = self.inner.lock().expect("account");
+            // Validate and send under the same lock. A scoped read must
+            // never queue behind another operation or follow a reconnect.
+            let mut inner = if let Some(read) = &self.market_read {
+                let Ok(inner) = self.inner.try_lock() else {
+                    return market_read_conflict();
+                };
+                if inner.watched_market_generation(&read.player, &read.poi, &read.base)
+                    != Some(read.generation)
+                {
+                    return market_read_conflict();
+                }
+                inner
+            } else {
+                self.inner.lock().expect("account")
+            };
             let Some(socket) = inner.socket.clone() else {
                 return ready_err(ClientError::ConnectionClosed(ConnectionClosedError::new(
                     "cannot send before connect",
@@ -1647,10 +1716,40 @@ mod lean_section_tests {
     }
 }
 
+fn market_read_conflict() -> AccountFuture<QueryResult> {
+    ready_err(ClientError::Server(SpacemoltError::new(
+        "market_owner_unavailable",
+        "market owner unavailable",
+    )))
+}
+
+impl AccountInner {
+    fn watched_market_generation(&self, player: &str, poi: &str, base: &str) -> Option<u64> {
+        let location = self.cache.location().ok()??;
+        (self.authenticated
+            && self.pending_auth.is_none()
+            && self.socket.is_some()
+            && !self.reconnecting
+            && !self.mutation_active
+            && self.mutation_waiters.is_empty()
+            && self.correlator.is_idle()
+            && !self.cache.has_pending_action()
+            && self.market_seed_generation == Some(self.generation)
+            && self.market_subscribed
+            && self.subscribed_market_base_id.as_deref() == Some(base)
+            && self.cache.player().ok()??.id.as_deref() == Some(player)
+            && location.poi_id.as_deref() == Some(poi)
+            && location.docked_at.as_deref() == Some(base)
+            && location.in_transit != Some(true))
+        .then_some(self.generation)
+    }
+}
+
 impl Default for AccountInner {
     fn default() -> Self {
         Self {
             cache: StateCache::default(),
+            generation: 0,
             correlator: Correlator::default(),
             emitter: TypedEmitter::default(),
             socket: None,
@@ -1665,6 +1764,7 @@ impl Default for AccountInner {
             disconnected_listeners: Vec::new(),
             market_cache: MarketCache::default(),
             market_subscribed: false,
+            market_seed_generation: None,
             subscribed_market_base_id: None,
             observation_cache: ObservationCache::default(),
             observation_subscribed: false,
@@ -1697,6 +1797,7 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
         }
         "logged_in" => {
             if let Some(payload) = frame.payload.as_ref() {
+                inner.generation = inner.generation.wrapping_add(1);
                 inner.login_payload = Some(payload.clone());
                 if let Some(pending) = inner.pending_auth.take() {
                     resolve_pending_auth(&mut inner, pending, payload.clone());

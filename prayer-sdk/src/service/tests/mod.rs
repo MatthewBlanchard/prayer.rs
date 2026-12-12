@@ -1,3 +1,4 @@
+mod market_book;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Barrier, Mutex as StdMutex};
 use std::time::{Duration, Instant};

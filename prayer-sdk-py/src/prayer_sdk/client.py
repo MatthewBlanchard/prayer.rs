@@ -59,6 +59,16 @@ class Prayer:
     async def bot(self, selector: str, *, options: RequestOptions | None = None) -> Bot:
         return Bot(self, _freeze(await self.advanced.api.get_bot(selector, options=options)))
 
+    async def get_watched_market_book(
+        self, poi_id: str, base_id: str, item_id: str, eligible_bot_ids: list[str] | tuple[str, ...],
+        *, options: RequestOptions | None = None,
+    ) -> Mapping[str, Any]:
+        """Read a single item from the existing owner without updating state or retrying."""
+        raw = await self.advanced.api.get_watched_market_book({
+            "poiId": poi_id, "baseId": base_id, "itemId": item_id, "eligibleBotIds": eligible_bot_ids,
+        }, options=options)
+        return _freeze(raw)
+
     async def routes(self, routes: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
                      *, safe: bool = True, options: RequestOptions | None = None) -> tuple[Any, ...]:
         raw = await self.advanced.api.select_routes({"routes": list(routes), "safe": safe}, options=options)

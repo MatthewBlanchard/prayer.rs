@@ -1717,6 +1717,38 @@ class LootedModule(WireModel):
     type_id: str = Field(...)
     wear: float = Field(...)
 
+class MarketBookRequest(WireModel):
+    base_id: str = Field(..., alias='baseId')
+    eligible_bot_ids: tuple[str, ...] = Field(..., alias='eligibleBotIds')
+    item_id: str = Field(..., alias='itemId')
+    poi_id: str = Field(..., alias='poiId')
+
+class MarketDepthItem(WireModel):
+    best_buy: int = Field(...)
+    best_buy_qty: int = Field(...)
+    best_sell: int = Field(...)
+    best_sell_qty: int = Field(...)
+    buy_orders: tuple[OrderLevel, ...] | None = Field(None)
+    buy_price: int = Field(...)
+    buy_quantity: int = Field(...)
+    category: str = Field(...)
+    item_id: str = Field(...)
+    item_name: str = Field(...)
+    sell_orders: tuple[OrderLevel, ...] | None = Field(None)
+    sell_price: int = Field(...)
+    sell_quantity: int = Field(...)
+    spread: int | None = Field(None)
+
+class MarketDepthResponse(WireModel):
+    action: str = Field(...)
+    base: str = Field(...)
+    base_id: str = Field(...)
+    categories: tuple[str, ...] | None = Field(None)
+    current_tick: int = Field(...)
+    incremental: bool | None = Field(None)
+    items: tuple[MarketDepthItem, ...] = Field(...)
+    message: str | None = Field(None)
+
 class MarketMovement(WireModel):
     claims: tuple[InventoryClaim, ...] = Field(...)
     context: Any = Field(...)
@@ -2942,6 +2974,11 @@ class WaitingPassengerView(WireModel):
     estimated_fare: int | None = Field(None)
     name: str = Field(...)
 
+class WatchedMarketBook(WireModel):
+    book: MarketDepthResponse = Field(...)
+    bot_id: str = Field(..., alias='botId')
+    poi_id: str = Field(..., alias='poiId')
+
 class WorldState(WireModel):
     agent_sightings: FrozenDict[str, AgentSightingData] | FrozenDict[str, AgentSightingData] | None = Field(None, alias='agentSightings')
     chat_messages_by_session: FrozenDict[str, tuple[ChatMessageData, ...]] | FrozenDict[str, tuple[ChatMessageData, ...]] | None = Field(None, alias='chatMessagesBySession')
@@ -3093,6 +3130,9 @@ JobReorderResponseAction.model_rebuild()
 JobView.model_rebuild()
 LaneOwner.model_rebuild()
 LootedModule.model_rebuild()
+MarketBookRequest.model_rebuild()
+MarketDepthItem.model_rebuild()
+MarketDepthResponse.model_rebuild()
 MarketMovement.model_rebuild()
 MarketMovementHealth.model_rebuild()
 MarketMovementList.model_rebuild()
@@ -3224,4 +3264,5 @@ VirtualMarketOrder.model_rebuild()
 VirtualOrderList.model_rebuild()
 VirtualOrderWrite.model_rebuild()
 WaitingPassengerView.model_rebuild()
+WatchedMarketBook.model_rebuild()
 WorldState.model_rebuild()

@@ -9,6 +9,7 @@ import pytest
 from prayer_sdk import (
     LaneBusyError,
     Prayer,
+    PrayerApiError,
     PrayerCompatibilityError,
     PrayerConnectionError,
     PrayerTimeoutError,
@@ -176,3 +177,35 @@ def _plain(value: object) -> object:
         return {key: _plain(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)): return [_plain(item) for item in value]
     return value
+
+
+@pytest.mark.asyncio
+async def test_watched_market_book_is_a_single_uncached_read() -> None:
+    calls = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if request.url.path == "/api/v1/meta":
+            return response(META)
+        calls += 1
+        assert request.method == "POST" and request.url.path == "/api/v1/markets/book"
+        assert json.loads(request.content) == {
+            "poiId": "p", "baseId": "b", "itemId": "sample", "eligibleBotIds": ["reader"],
+        }
+        if calls == 2:
+            return response({"error": {"code": "rate_limited", "retryable": True,
+                                       "details": {"retryAfterMs": 125}}}, 429)
+        return response({"poiId": "p", "botId": "reader", "book": {
+            "base_id": "b", "current_tick": 37, "items": [{"item_id": "sample", "buy_orders": []}],
+        }})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        prayer = await Prayer.connect("http://test", client=client)
+        result = await prayer.get_watched_market_book("p", "b", "sample", ["reader"])
+        assert result["botId"] == "reader" and result["book"]["current_tick"] == 37
+        item = result["book"]["items"][0]
+        assert item["buy_orders"] == () and "sell_orders" not in item
+        with pytest.raises(PrayerApiError) as exc:
+            await prayer.get_watched_market_book("p", "b", "sample", ("reader",))
+        assert exc.value.code == "rate_limited" and exc.value.retry_after_ms == 125
+        assert calls == 2
