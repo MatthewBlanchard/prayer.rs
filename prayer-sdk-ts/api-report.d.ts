@@ -3413,6 +3413,7 @@ export interface WaitingPassengerView {
     "citizenship": string;
     "class": string;
     "destination": string;
+    "destination_access_denied"?: boolean | null;
     "destination_name": string;
     "destination_system"?: string | null;
     "estimated_fare"?: number | null;

@@ -775,9 +775,6 @@ fn rust_param_type(param: &ParamDef, optional: bool) -> String {
 }
 
 fn rust_schema_type_name(schema_type: &str) -> String {
-    if schema_type.contains(" | ") {
-        return "String".to_string();
-    }
     if let Some(inner) = schema_type.strip_suffix("[]") {
         return format!(
             "Vec<{}>",

@@ -3283,6 +3283,7 @@ class WaitingPassengerView(WireModel):
     citizenship: str = Field(...)
     class_: str = Field(..., alias='class')
     destination: str = Field(...)
+    destination_access_denied: bool | None = Field(None)
     destination_name: str = Field(...)
     destination_system: str | None = Field(None)
     estimated_fare: int | None = Field(None)
