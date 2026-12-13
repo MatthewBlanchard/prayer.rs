@@ -1809,6 +1809,7 @@ fn passenger_board(station_id: &str, passenger_name: &str) -> prayer_state::Pass
             destination: "vega_terminal".to_string(),
             destination_name: String::new(),
             destination_system: None,
+            destination_access_denied: None,
             estimated_fare: None,
         }]),
         ..prayer_state::PassengerState::default()

@@ -966,6 +966,7 @@ mod tests {
                 "destination": "mars_station",
                 "destination_name": "Mars Station",
                 "destination_system": "sol",
+                "destination_access_denied": true,
                 "estimated_fare": 240,
                 "name": "Grace"
             }]
@@ -981,6 +982,10 @@ mod tests {
         assert_eq!(state.world.passengers.station, "earth_station");
         assert_eq!(state.world.passengers.waiting_count, Some(1));
         assert_eq!(state.world.passengers.waiting[0].estimated_fare, Some(240));
+        assert_eq!(
+            state.world.passengers.waiting[0].destination_access_denied,
+            Some(true)
+        );
     }
 
     #[test]

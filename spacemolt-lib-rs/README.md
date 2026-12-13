@@ -30,6 +30,19 @@ empty side, `view_market_depth` uses the same request and returns a
 `MarketDepthResponse`. Its `MarketDepthItem` sides are `None` when omitted
 and `Some(vec![])` when explicitly empty.
 
+## Migrating to SpaceMolt v0.783.1
+
+Treaty writes now return queued mutation results. Use the generated
+`treaty_amend` method for amendments and `deploy_claim_beacon` for claim
+beacons. Supply treaty clauses as arrays of JSON objects and notification
+types as arrays of strings. Older generated clients incorrectly serialized
+these fields as strings.
+
+Bulk map systems now require `police_level` and can include faction claims.
+Refresh cached bulk maps from earlier servers if they lack police levels.
+Passenger listings can flag a denied destination with
+`destination_access_denied`. An omitted flag does not guarantee docking.
+
 ## Migrating to SpaceMolt v0.775.0
 
 Use the generated `spacemolt_faction().treaty_*` methods for treaties.
