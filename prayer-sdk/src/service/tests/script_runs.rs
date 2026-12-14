@@ -2374,3 +2374,75 @@ async fn imported_marker_survives_restart_and_fences_only_its_own_lane() {
 
 #[path = "shipments.rs"]
 mod shipments;
+
+#[tokio::test]
+async fn immediate_generated_orders_cancel_before_the_create_reply_without_a_retry() {
+    use serde_json::json;
+    use spacemolt_lib_rs::{
+        commands::{SpacemoltMarketCancelOrderParams, SpacemoltMarketCreateBuyOrderParams},
+        ClientError,
+    };
+    let (account, socket) = seeded_test_account_with_socket(
+        None,
+        json!({"player":{"id":"test"},"location":{"docked_at":"station"}}),
+    )
+    .await;
+    let group = Uuid::new_v4();
+    let scoped = account.immediate_mutations(group);
+    let create = scoped.commands().spacemolt_market().create_buy_order(Some(
+        SpacemoltMarketCreateBuyOrderParams {
+            item_id: Some("ore".into()),
+            quantity: Some(3),
+            price_each: Some(5),
+            deliver_to: Some("storage".into()),
+            orders: None,
+        },
+    ));
+    let sent = socket.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].action, "create_buy_order");
+    let buy_id = sent[0].request_id.clone().unwrap();
+    socket.server_send(RawFrame {
+        kind: "result".into(),
+        request_id: Some(buy_id.clone()),
+        payload: Some(json!({"result":"pending","structuredContent":{
+            "pending":true,"command":"create_buy_order"
+        }})),
+    });
+    let cancel = |key| {
+        account
+            .immediate_mutations(key)
+            .commands()
+            .spacemolt_market()
+            .cancel_order(Some(SpacemoltMarketCancelOrderParams {
+                order_id: Some("single-order".into()),
+                order_ids: None,
+            }))
+    };
+    assert!(matches!(
+        cancel(Uuid::new_v4()).await,
+        Err(ClientError::MutationBusy)
+    ));
+    let paired = cancel(group);
+    let sent = socket.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1].action, "cancel_order");
+    assert_eq!(sent[1].payload, Some(json!({"order_id":"single-order"})));
+    let cancel_id = sent[1].request_id.clone().unwrap();
+    assert_ne!(buy_id, cancel_id);
+    let rate_limit = |request_id: String, command: &str| {
+        socket.server_send(RawFrame {
+            kind: "action_error".into(),
+            request_id: Some(request_id),
+            payload: Some(json!({
+                "command":command, "tick":7, "code":"rate_limited", "message":"retry later"
+            })),
+        })
+    };
+    rate_limit(cancel_id, "cancel_order");
+    assert!(matches!(paired.await, Err(ClientError::Server(e)) if e.code == "rate_limited"));
+    assert!(matches!(cancel(group).await, Err(ClientError::MutationBusy)));
+    rate_limit(buy_id, "create_buy_order");
+    assert!(matches!(create.await, Err(ClientError::Server(e)) if e.code == "rate_limited"));
+    assert_eq!(socket.sent().len(), 2);
+}
