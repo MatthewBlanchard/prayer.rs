@@ -168,6 +168,7 @@ pub struct RegisterResult {
 /// A single SpaceMolt account.
 #[derive(Clone)]
 pub struct Account {
+    immediate_group: Option<Uuid>,
     receipt: Option<(String, ReceiptSink)>,
     opts: AccountOptions,
     inner: Arc<Mutex<AccountInner>>,
@@ -289,6 +290,7 @@ struct AccountInner {
     observation_active_scan: bool,
     subscribed_observation_poi_id: Option<String>,
     mutation_slot: Arc<tokio::sync::Semaphore>,
+    pending_buy: Option<(Uuid, Weak<MutationPermit>)>,
     reconnecting: bool,
     storage_epochs: HashMap<(String, String), u64>,
     storage_cache: HashMap<(String, String), crate::schema::StorageResponse>,
@@ -445,6 +447,17 @@ impl Drop for QueryRegistration {
     }
 }
 
+fn single_order_cancel(payload: &Value) -> bool {
+    payload.as_object().is_some_and(|map| map.len() == 1)
+        && payload["order_id"].as_str().is_some_and(|id| {
+            !id.is_empty()
+                && !id.eq_ignore_ascii_case("all")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        })
+}
+
 struct MutationPermit {
     epoch: u64,
     _slot: tokio::sync::OwnedSemaphorePermit,
@@ -487,6 +500,16 @@ impl Account {
         account
     }
 
+    /// Do not queue a mutation or retry it on a rate limit. A single cancellation
+    /// may share the permit of an outstanding single buy order with the same group.
+    /// Use a fresh group per order. The caller must first verify the order ID
+    /// against the venue. The group is local and is never sent to the server.
+    pub fn immediate_mutations(&self, group: Uuid) -> Self {
+        let mut handle = self.without_rate_limit_retries();
+        handle.immediate_group = Some(group);
+        handle
+    }
+
     /// Correlate one journaled mutation. The id is not an upstream deduplication key.
     /// The sink must not call back into this account. It survives a late outcome.
     pub fn tracked_mutation(
@@ -505,6 +528,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            immediate_group: None,
             receipt: None,
             query_grant: None,
             socket_factory: Some(Arc::new(TokioWebSocketFactory)),
@@ -521,6 +545,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            immediate_group: None,
             receipt: None,
             query_grant: None,
             socket_factory: Some(socket_factory),
@@ -586,6 +611,7 @@ impl Account {
         let (epoch, old) = {
             let mut inner = self.inner.lock().expect("account");
             inner.receipts.clear();
+            inner.pending_buy = None;
             inner.mutation_slot.close();
             inner.mutation_slot = Arc::new(tokio::sync::Semaphore::new(1));
             inner
@@ -1828,31 +1854,84 @@ impl Account {
         } else {
             self.opts.fast_mutation_timeout_ms
         };
-        let (epoch, slot) = {
-            let inner = self.inner.lock().expect("account");
-            (inner.socket_epoch, inner.mutation_slot.clone())
+        let group = self.immediate_group;
+        let (epoch, slot, immediate) = {
+            let mut inner = self.inner.lock().expect("account");
+            let epoch = inner.socket_epoch;
+            let slot = inner.mutation_slot.clone();
+            let mut immediate = slot.clone().try_acquire_owned().ok().map(|permit| {
+                Arc::new(MutationPermit {
+                    epoch,
+                    _slot: permit,
+                })
+            });
+            if let Some(id) = group {
+                if immediate.is_none() {
+                    // Only a single matching cancellation can borrow the permit.
+                    // Keep it alive until *both* futures have been dropped.
+                    if tool == "spacemolt_market"
+                        && action == "cancel_order"
+                        && self.receipt.is_none()
+                        && payload.as_ref().is_some_and(single_order_cancel)
+                        && inner
+                            .pending_buy
+                            .as_ref()
+                            .is_some_and(|(key, _)| *key == id)
+                    {
+                        immediate = inner
+                            .pending_buy
+                            .take()
+                            .and_then(|(_, weak)| weak.upgrade())
+                            .filter(|permit| permit.epoch == epoch);
+                    }
+                    if immediate.is_none() {
+                        return ready_err(ClientError::MutationBusy);
+                    }
+                }
+            }
+            (epoch, slot, immediate)
         };
         let account = self.clone();
+        let register = group.filter(|_| {
+            tool == "spacemolt_market"
+                && action == "create_buy_order"
+                && self.receipt.is_none()
+                && payload.as_ref().is_some_and(|p| {
+                    p.get("orders").is_none()
+                        && p["item_id"]
+                            .as_str()
+                            .is_some_and(|id| !id.trim().is_empty())
+                })
+        });
         let tool = tool.to_owned();
         let action = action.to_owned();
-        let start = move |permit| {
-            account.start_mutation_now(
+        let start = move |permit: Arc<MutationPermit>| {
+            let pending = register.map(|id| (id, Arc::downgrade(&permit)));
+            let future = account.start_mutation_now(
                 tool,
                 action,
                 payload,
                 on_ack,
                 mutation_timeout_ms,
-                MutationPermit {
+                permit,
+            );
+            if let Some(pending) = pending {
+                let mut inner = account.inner.lock().expect("account");
+                if inner.socket_epoch == epoch && inner.last_closed != epoch {
+                    inner.pending_buy = Some(pending);
+                }
+            }
+            future
+        };
+        match immediate {
+            Some(permit) => start(permit),
+            None => Box::pin(async move {
+                let permit = slot.acquire_owned().await.map_err(|_| retired_socket())?;
+                start(Arc::new(MutationPermit {
                     epoch,
                     _slot: permit,
-                },
-            )
-        };
-        match slot.clone().try_acquire_owned() {
-            Ok(permit) => start(permit),
-            Err(_) => Box::pin(async move {
-                let permit = slot.acquire_owned().await.map_err(|_| retired_socket())?;
-                start(permit).await
+                }))
+                .await
             }),
         }
     }
@@ -1864,7 +1943,7 @@ impl Account {
         payload: Option<Value>,
         on_ack: Option<Box<dyn FnMut(MutationAck) + Send>>,
         mutation_timeout_ms: u64,
-        permit: MutationPermit,
+        permit: Arc<MutationPermit>,
     ) -> AccountFuture<MutationResult> {
         let on_ack = Arc::new(Mutex::new(on_ack));
         let account = self.clone();
@@ -2114,6 +2193,7 @@ impl Account {
                 return;
             }
             inner.last_closed = epoch;
+            inner.pending_buy = None;
             inner.mutation_slot.close();
             inner.receipts.clear();
             inner.authenticated = false;
@@ -2330,6 +2410,51 @@ mod query_tests {
         Revoke,
         Renew,
         Unchanged,
+    }
+
+    #[tokio::test]
+    async fn immediate_orders_allow_one_related_cancel_and_hold_the_lane_until_both_finish() {
+        use serde_json::json;
+        let account = Account::new(AccountOptions::default());
+        let (socket, rx) = socket_queue();
+        account.inner.lock().unwrap().socket = Some(socket);
+        let id = Uuid::new_v4();
+        let a = account.immediate_mutations(id);
+        let other = account.immediate_mutations(Uuid::new_v4());
+        assert_eq!(a.opts.max_rate_limit_retries, 0);
+        let buy = a.mutate(
+            "spacemolt_market",
+            "create_buy_order",
+            Some(json!({"item_id":"ore","quantity":2,"price_each":3})),
+        );
+        let cancel = |a: &Account, args| a.mutate("spacemolt_market", "cancel_order", Some(args));
+        let order = json!({"order_id":"order"});
+        for attempt in [
+            cancel(&other, order.clone()),
+            cancel(&a, json!({"order_ids":["order"]})),
+            cancel(&a, json!({"order_id":"all"})),
+            a.mutate("spacemolt", "repair", None),
+        ] {
+            assert!(matches!(attempt.await, Err(ClientError::MutationBusy)));
+        }
+        assert_eq!(rx.len(), 1);
+        let paired = cancel(&a, order.clone());
+        assert_eq!(rx.len(), 2);
+        assert!(matches!(
+            cancel(&a, order.clone()).await,
+            Err(ClientError::MutationBusy)
+        ));
+        let mut queued = account.mutate("spacemolt", "repair", None);
+        drop(buy);
+        assert!(poll!(&mut queued).is_pending());
+        assert_eq!(rx.len(), 2);
+        drop(paired);
+        assert!(poll!(&mut queued).is_pending());
+        assert_eq!(rx.len(), 3);
+        assert!(matches!(
+            cancel(&a, order).await,
+            Err(ClientError::MutationBusy)
+        ));
     }
 
     #[tokio::test]
@@ -2814,6 +2939,7 @@ impl Default for AccountInner {
             observation_active_scan: false,
             subscribed_observation_poi_id: None,
             mutation_slot: Arc::new(tokio::sync::Semaphore::new(1)),
+            pending_buy: None,
             reconnecting: false,
             storage_epochs: HashMap::new(),
             storage_cache: HashMap::new(),

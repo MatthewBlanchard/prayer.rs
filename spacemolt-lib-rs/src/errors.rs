@@ -147,6 +147,9 @@ pub fn retry_after_ms_from_close(err: &ConnectionClosedError) -> Option<u64> {
 /// Top-level client error.
 #[derive(Debug, Error)]
 pub enum ClientError {
+    /// An immediate mutation was refused locally, before sending.
+    #[error("mutation lane busy")]
+    MutationBusy,
     /// Server-reported error frame.
     #[error(transparent)]
     Server(#[from] SpacemoltError),

@@ -3466,3 +3466,31 @@ fn account_services_use_only_the_generated_arguments() {
     }
     assert!(crate::resolve_action(Action::InsureShip{ticks:Some(2)}).is_err());
 }
+
+#[test]
+fn crossing_is_bound_to_the_current_entrance() {
+    let mut state = nav_state();
+    let cross = |state: &PlanningState| {
+        planner("go", vec![ActionArg::GoTarget("wormhole:poi_home".into())]).next(state, None)
+    };
+    assert!(cross(&state).is_err());
+    let entrance = Arc::make_mut(&mut state.galaxy)
+        .poi_records
+        .get_mut("poi_home")
+        .unwrap();
+    entrance.info.poi_type = "wormhole_entrance".into();
+    let (action, body) = expect_api_call(cross(&state).unwrap());
+    assert_eq!(action, "spacemolt/jump");
+    assert_eq!(body.unwrap(), serde_json::json!({"id":"poi_home"}));
+    state.in_transit = true;
+    assert!(matches!(cross(&state), Ok(RuntimeOperation::WaitTick { .. })));
+    state.in_transit = false;
+    state.docked = true;
+    assert!(cross(&state).is_err());
+    state.docked = false;
+    state.system = Some("alpha".into());
+    assert!(cross(&state).is_err());
+    state.system = Some("sol".into());
+    state.current_poi = None;
+    assert!(cross(&state).is_err());
+}
