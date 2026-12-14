@@ -25,6 +25,8 @@ import { FuelWatcher } from "./fuel-watcher.js";
 
 async function main(): Promise<void> {
   const { prayerApiUrl, port } = parseArgs();
+  const jobRunStore = new JobRunStore(JOB_RUNS_PATH);
+  await jobRunStore.claim();
   const archivedLegacyJobs = await archiveLegacyJobs(JOBS_PATH);
   if (archivedLegacyJobs) {
     console.warn(`Archived legacy squad conversations at ${archivedLegacyJobs}; they were not converted into executable jobs.`);
@@ -44,9 +46,6 @@ async function main(): Promise<void> {
   const productionPlugins = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../plugin-runtime/plugins");
   const pluginRegistry = await discoverPlugins(import.meta.url.includes("/dist/server/") ? productionPlugins : path.resolve("plugins"));
   console.log(`Loaded ${pluginRegistry.plugins.length} plugin(s): ${pluginRegistry.plugins.map((plugin) => plugin.id).join(", ") || "none"}`);
-  const jobRunStore = new JobRunStore(JOB_RUNS_PATH);
-  await jobRunStore.claim();
-  await jobRunStore.load();
   const squadStore = new SquadStore(SQUADS_PATH, JOBS_PATH);
   await squadStore.load();
   const fleet = await prayer.bots({ signal, followRecovery: true });
@@ -57,7 +56,7 @@ async function main(): Promise<void> {
   }
   const jobSupervisor = new JobSupervisor(prayer, jobRunStore, (run) => sse.broadcast({ type: "job_run_updated", run }), pluginRegistry);
   const profilePath = process.env.PRAYER_LOCAL_JOB_PROFILE;
-  if (profilePath)
+  if (profilePath && process.platform !== "win32")
     process.on("SIGHUP", () => {
       void import("node:fs/promises")
         .then(async ({ readFile }) => {

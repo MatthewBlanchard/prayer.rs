@@ -167,7 +167,36 @@ For authenticated lookup, configure the reference process with
 `PRAYER_CLIENT_API_TOKEN` for its trusted API origin. This must match the
 host's `PRAYER_API_TOKEN`.
 
-The reference runner acquires a Linux abstract socket lease, restores job
+### Job store ownership
+
+The reference server supports Linux, macOS and Windows with Node's built-in
+SQLite. Other platforms fail before admission. Use a trusted local directory
+with SQLite locking and atomic same-directory replacement. Network mounts and
+independent copies of state do not provide a shared owner.
+
+`await store.claim()` resolves the snapshot or its existing parent to a real
+path, holds an exclusive SQLite transaction on the adjacent `.lease.sqlite`
+file, then loads the JSON checkpoint. The sidecar contains no job records.
+Directory aliases and existing file symlinks resolve to the same target.
+Hard-linked snapshots and linked sidecars are rejected. Keep paths stable
+and reserve the sidecar for SQLite. Never remove it, replace it, retarget
+links or move the directory while a host may be running. There is no timeout
+or stale-lock takeover. Process exit releases the OS lock. For an orderly
+handoff, quiesce work and await `store.close()` to drain writes before
+claiming with a new store. Writes require ownership.
+
+Linux also holds the previous abstract socket names for the configured and
+resolved paths. Stop older hosts before upgrading, especially if they use
+other aliases. SIGHUP profile changes are Unix-only.
+
+Each save writes a unique temporary file, syncs and closes it, then renames
+it over the snapshot. File sync and rename failures always propagate. Linux
+requires directory sync. macOS tolerates only EINVAL or ENOTSUP from the
+directory sync itself. Windows Node cannot open a syncable directory, so
+the rename has no directory flush there. Process crash recovery does not
+guarantee that the latest rename survives a power loss.
+
+The reference runner restores job
 and helper claims before serving, and persists each child key, payload and
 run ID before advancing. Legacy children with run IDs are read directly.
 Open children settle before plugin recovery. Plugins retain intent generation,

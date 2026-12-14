@@ -1,4 +1,5 @@
 // Invoked by the Rust integration test with an ephemeral loopback listener.
+/* global Headers, URL, performance, fetch, structuredClone, console, setTimeout, clearTimeout */
 import assert from "node:assert/strict";
 import { Prayer } from "@prayer/sdk";
 import { JobRunStore } from "../dist/server/server/job-runner/store.js";
@@ -60,6 +61,7 @@ for (const [index, key, value] of [
 const store = new JobRunStore(file);
 const now = new Date().toISOString();
 const action = { type: "transfer", request: { subject: { kind: "credits", quantity: 7 }, from: { kind: "cargo" }, to: { kind: "faction" } } };
+await store.claim();
 await store.put({
   id: "job",
   squadId: "s",
@@ -84,7 +86,8 @@ await store.put({
   },
 });
 const cold = new JobRunStore(file);
-await cold.load();
+await store.close();
+await cold.claim();
 let finish;
 const done = new Promise((resolve) => {
   finish = resolve;
@@ -142,3 +145,4 @@ clearTimeout(deadline);
 assert.equal(result.status, "succeeded", JSON.stringify(result.lastError));
 assert.deepEqual(attempts, ["original", "original", "original", "patient", "standard"]);
 console.log("Recovered one transfer and ran two keyed turns on the same job");
+await cold.close();

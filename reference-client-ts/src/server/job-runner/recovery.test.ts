@@ -3,16 +3,28 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import { Prayer } from "@prayer/sdk";
 import { JobRunStore } from "./store.js";
 import { JobSupervisor } from "./supervisor.js";
 import type { JobRun } from "./types.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 
+const writers = new Set<JobRunStore>();
+async function writer(file: string) {
+  const store = new JobRunStore(file);
+  await store.claim();
+  writers.add(store);
+  return store;
+}
+afterEach(async () => {
+  for (const store of writers) await store.close();
+  writers.clear();
+});
+
 test("restore original children, legacy helper claims and a lost admission before plugin code", async () => {
   const file = path.join(await mkdtemp(path.join(tmpdir(), "resume-")), "runs.json");
-  const initial = new JobRunStore(file);
+  const initial = await writer(file);
   const now = new Date().toISOString();
   const run: JobRun = {
     id: "original",
@@ -42,8 +54,8 @@ test("restore original children, legacy helper claims and a lost admission befor
     },
   };
   await initial.put(run);
-  const store = new JobRunStore(file);
-  await store.load();
+  await initial.close();
+  const store = await writer(file);
   let effects = 0;
   const requests: string[] = [];
   let release!: () => void;
@@ -140,13 +152,13 @@ test("one job writer and forward-only turn rollback", async () => {
     );
     assert.deepEqual(await supervisor.replaceTurn(2, turn("initial"), 1000), { generation: 3, name: "initial" });
   } finally {
-    store.close();
+    await store.close();
   }
 });
 
 async function syntheticRun() {
   const file = path.join(await mkdtemp(path.join(tmpdir(), "job-")), "runs.json");
-  const store = new JobRunStore(file);
+  const store = await writer(file);
   const now = new Date().toISOString();
   const run: JobRun = {
     id: "active",
@@ -192,8 +204,8 @@ for (const mode of ["failed sibling", "cold halt", "live halt"]) {
       run.status = "stopping";
     }
     await store.put(run);
-    const cold = new JobRunStore(file);
-    await cold.load();
+    await store.close();
+    const cold = await writer(file);
     let reads = 0,
       cancels = 0,
       posts = 0;
@@ -295,8 +307,8 @@ test("stopped child with a lost reply looks up the original key without another 
   delete state.child!.runId;
   state.child!.status = "reserved";
   await store.put(run);
-  const cold = new JobRunStore(file);
-  await cold.load();
+  await store.close();
+  const cold = await writer(file);
   let lookups = 0,
     posts = 0;
   const prayer = await Prayer.connect({
@@ -343,8 +355,8 @@ for (const kind of ["script", "actions"] as const)
         status: "reserved",
       };
       await store.put(run);
-      const cold = new JobRunStore(file);
-      await cold.load();
+      await store.close();
+      const cold = await writer(file);
       let reads = 0,
         cancels = 0,
         posts = 0,
@@ -479,7 +491,11 @@ test("helper aliases and stable IDs share a claim across admission, cold restore
   release();
   assert.equal((await done).status, "succeeded");
   assert.equal(posts, 1);
+  await store.close();
+  await cold.claim();
+  writers.add(cold);
   const old = cold.get(run.id)!;
+  old.status = "running";
   old.helpers = ["Helper"];
   await assert.rejects(new JobSupervisor(prayer, cold, () => {}, plugins).recover(), /unknown|reassigned/);
   assert.equal(posts, 1);
@@ -515,11 +531,10 @@ test("only the restored writer may reserve a durable fuel trip and reattach it",
       world: { map: { knownPois: [{ id: "base", hasBase: true, systemId: "home", type: "station" }] }, stationMarkets: {} },
     }) as unknown as Awaited<ReturnType<Prayer["state"]>>;
   const losing = new JobRunStore(file);
-  await store.claim();
   try {
     await assert.rejects(losing.claim(), /EADDRINUSE/);
     const loser = new JobSupervisor(client, losing, () => {});
-    await loser.recover();
+    await assert.rejects(loser.recover(), /lease/);
     await new FuelWatcher(client, loser).tick();
     let complete!: () => void;
     const done = new Promise<void>((r) => (complete = r));
@@ -542,7 +557,7 @@ test("only the restored writer may reserve a durable fuel trip and reattach it",
     delete trip.botStates.b!.prayerRunId;
     delete child.outcome;
     await store.put(trip);
-    store.close();
+    await store.close();
     await losing.claim();
     await losing.load();
     let recovered!: () => void;
@@ -557,8 +572,8 @@ test("only the restored writer may reserve a durable fuel trip and reattach it",
     assert.equal(keys.size, 1);
     assert.equal(next.canWatch("b"), false);
   } finally {
-    store.close();
-    losing.close();
+    await store.close();
+    await losing.close();
   }
 });
 
@@ -573,6 +588,7 @@ test("restore legacy squad and helper names against pinned owners before admitti
   delete run.botStates.b!.child!.runId;
   delete run.botStates.b!.prayerRunId;
   await store.put(run);
+  await store.close();
   const cold = new JobRunStore(file);
   await cold.claim();
   try {
@@ -604,7 +620,7 @@ test("restore legacy squad and helper names against pinned owners before admitti
     await assert.rejects(runner.start({ kind: "script", script: "wait 1;" }, { id: "group", name: "group", botIds: ["b"] }), /locked/);
     assert.equal(queries, 1);
   } finally {
-    cold.close();
+    await cold.close();
   }
 });
 
@@ -654,8 +670,8 @@ for (const changed of [true, false])
     run.botStates = { Old: state };
     run.config.botIds = ["Old"];
     await store.put(run);
-    const cold = new JobRunStore(file);
-    await cold.load();
+    await store.close();
+    const cold = await writer(file);
     const requests: string[] = [];
     const client = await Prayer.connect({
       baseUrl: "http://example.invalid/",

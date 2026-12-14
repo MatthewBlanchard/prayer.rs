@@ -78,7 +78,7 @@ export class JobSupervisor {
   }
   private restored = false;
   async start(input: unknown, squad: { id: string; name: string; botIds: string[] }): Promise<JobRun> {
-    if (!this.restored) throw new Error("claims have not been restored");
+    if (!this.restored || !this.store.ownsLease) throw new Error("claims have not been restored");
     const fleet = await this.prayer.bots();
     const resolve = identities(fleet);
     const config = parseJobConfig({ ...(input as Record<string, unknown>), botIds: squad.botIds.map(resolve) }, this.plugins);
@@ -188,6 +188,7 @@ export class JobSupervisor {
         if (handle.id !== original || handle.snapshot.botId !== id) throw new Error("child identity changed");
         if (run.stopMode === "halt_now" && handle.snapshot.status === "running") {
           // A lost cancellation response is followed only by reads.
+          if (!this.store.ownsLease) throw new Error("Job store writer lease required");
           await handle.cancel("job halted by user").catch(() => undefined);
         }
         const result = await handle.wait({ ...options, pollMs: child?.pollMs ?? 500 });
@@ -222,6 +223,7 @@ export class JobSupervisor {
     return (this.recovery ??= this.restore(fleet, signal));
   }
   private async restore(fleet?: Awaited<ReturnType<Prayer["bots"]>>, signal?: AbortSignal): Promise<void> {
+    if (!this.store.ownsLease) throw new Error("Job store writer lease required");
     const roster = fleet ?? (await this.prayer.bots({ signal, followRecovery: true }));
     const live = this.store.list().filter((run) => ACTIVE_JOB_STATUSES.has(run.status) || claims(run).some((id) => held(run, id)));
     for (const run of live) {
@@ -444,6 +446,7 @@ export class JobSupervisor {
     }
     await this.setBot(run, botId, { child });
     signal.throwIfAborted();
+    if (!this.store.ownsLease) throw new Error("Job store writer lease required");
     const handle = child.runId
       ? await bot.scriptRun(child.runId, { signal, followRecovery: true })
       : await bot.reattachScript(child.key, child.payload, { signal, followRecovery: true });
@@ -503,6 +506,7 @@ export class JobSupervisor {
       await this.setBot(run, botId, { child });
     }
     signal.throwIfAborted();
+    if (!this.store.ownsLease) throw new Error("Job store writer lease required");
     const handle = child.runId
       ? await bot.actionRun(child.runId, { signal, followRecovery: true })
       : await bot.reattachActions(key, child.payload, { signal, followRecovery: true });
