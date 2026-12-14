@@ -156,6 +156,13 @@ pub fn render_action(action: &Action) -> String {
                 request.price.to_string(),
             ],
         ),
+        Action::AcceptShipment(r) => statement("accept_shipment", vec![
+            r.shipment_id.clone(), r.package_id.clone(), r.origin_base_id.clone(),
+            r.destination_base_id.clone(), r.shipper_kind.clone(), r.shipper_id.clone(),
+            r.base_reward.to_string(), r.failure_debt.to_string(), r.requires_hazmat.to_string(),
+            r.minimum_deadline_ticks.to_string(),
+        ]),
+        Action::DeliverShipment(r) => statement("deliver_shipment", vec![r.shipment_id.clone(), r.package_id.clone()]),
         Action::FacilityJobAdd(request) => {
             let mut args = vec![request.facility_id.clone(), request.recipe_id.clone()];
             for (name, value) in [

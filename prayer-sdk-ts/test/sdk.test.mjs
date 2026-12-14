@@ -160,7 +160,7 @@ test("complete action helper catalog emits canonical wire actions", () => {
     "undock", "dock", "wait", "mine", "go", "directGo", "mineAt", "transferAt", "interactPoi", "payBounty", "halt", "transfer", "setHome", "find", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
     "acceptMission", "abandonMission", "declineMission", "completeMission", "loadPassenger", "unloadPassenger", "buy", "sell", "cancelBuy", "cancelSell",
     "factionCreate", "factionInvite", "factionAcceptInvite", "factionKick", "factionSetRole", "foundStation", "facilityBuild", "factionFacilityBuild", "facilityUpgrade",
-    "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "facilityJobAdd", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",
+    "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "acceptShipment", "deliverShipment", "facilityJobAdd", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",
     "repair", "recycle", "refuel", "selfDestruct", "switchShip", "renameShip", "installMod", "uninstallMod", "buyShip", "buyListedShip",
     "commissionShip", "sellShip", "scrapShip", "listShipForSale", "refitShip", "cancelCommission", "supplyCommission", "cancelShipListing", "placeShipBuyOrder",
     "cancelShipBuyOrder", "sellShipToOrder", "cancelOrder", "modifyOrder", "craft", "cancelCraftJob", "salvageWreck", "towWreck", "scrapWreck", "sellWreck",

@@ -574,10 +574,18 @@ class ActionVariant90(WireModel):
     type: Literal['say'] = Field(...)
 
 class ActionVariant91(WireModel):
+    request: ShipmentAcceptance = Field(...)
+    type: Literal['accept_shipment'] = Field(...)
+
+class ActionVariant92(WireModel):
+    request: ShipmentDelivery = Field(...)
+    type: Literal['deliver_shipment'] = Field(...)
+
+class ActionVariant93(WireModel):
     request: FacilityJobAddRequest = Field(...)
     type: Literal['facility_job_add'] = Field(...)
 
-class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91']):
+class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91 | ActionVariant92 | ActionVariant93']):
     model_config = ConfigDict(frozen=True)
 
 class ActionOverrideRequest(WireModel):
@@ -2569,6 +2577,7 @@ class RunProgress(WireModel):
     operation: str | None = Field(None)
     reason: ReceiptReason = Field(...)
     request_id: UUID | None = Field(None, alias='requestId')
+    shipment_details: ShipmentReceipt | None = Field(None, alias='shipmentDetails')
     tick: int | None = Field(None)
     transfer: TransferRequest | None = Field(None)
     upstream_code: str | None = Field(None, alias='upstreamCode')
@@ -2870,6 +2879,125 @@ class ShipCargoItem(WireModel):
     name: str | None = Field(None)
     quantity: int = Field(...)
     size: int | None = Field(None)
+
+class ShipmentAcceptance(WireModel):
+    base_reward: int = Field(...)
+    destination_base_id: str = Field(...)
+    failure_debt: int = Field(...)
+    minimum_deadline_ticks: int = Field(...)
+    origin_base_id: str = Field(...)
+    package_id: str = Field(...)
+    requires_hazmat: bool = Field(...)
+    shipment_id: str = Field(...)
+    shipper_id: str = Field(...)
+    shipper_kind: str = Field(...)
+
+class ShipmentActor(WireModel):
+    id: str = Field(...)
+    kind: ShipmentActorKind = Field(...)
+    name: str | None = Field(None)
+
+class ShipmentActorKind(RootModel["Literal['player', 'faction', 'station']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShipmentContract(WireModel):
+    accepted_at: datetime | None = Field(None)
+    accepted_tick: int | None = Field(None)
+    appraised_value: int | None = Field(None)
+    base_reward: int = Field(...)
+    breached_at: datetime | None = Field(None)
+    carrier_payout: int | None = Field(None)
+    claim_paid: int | None = Field(None)
+    claim_station_paid: int | None = Field(None)
+    contractor: ShipmentActor | None = Field(None)
+    covered_value: int | None = Field(None)
+    deadline_tick: int | None = Field(None)
+    delivered_at: datetime | None = Field(None)
+    destination_base_id: str = Field(...)
+    failure_debt: int = Field(...)
+    id: str = Field(...)
+    insurable: bool = Field(...)
+    insurer: ShipmentActor | None = Field(None)
+    invited_carrier: ShipmentActor | None = Field(None)
+    latest_beacon_at: datetime | None = Field(None)
+    latest_beacon_fingerprint: str | None = Field(None)
+    listing_expires_at: datetime = Field(...)
+    max_recent_defaults: int | None = Field(None)
+    max_speed_bonus: int = Field(...)
+    origin_base_id: str = Field(...)
+    package_id: str = Field(...)
+    package_recovered_at: datetime | None = Field(None)
+    package_recovery: ShipmentContractPackageRecovery | None = Field(None)
+    policy_status: ShipmentContractPolicyStatus = Field(...)
+    posted_at: datetime = Field(...)
+    premium: int | None = Field(None)
+    recipient: ShipmentActor = Field(...)
+    recovery_deadline_tick: int | None = Field(None)
+    reputation_eligible: bool | None = Field(None)
+    requires_hazmat: bool | None = Field(None)
+    reserved_exposure: int = Field(...)
+    reward_escrow: int = Field(...)
+    risk_band: ShipmentContractRiskBand = Field(...)
+    route_hops: int | None = Field(None)
+    salvage_owner: ShipmentActor | None = Field(None)
+    service_fee: int = Field(...)
+    service_level: ShipmentContractServiceLevel = Field(...)
+    settled_at: datetime | None = Field(None)
+    shipper: ShipmentActor = Field(...)
+    shipping_house_id: str = Field(...)
+    speed_bonus_escrow: int = Field(...)
+    status: ShipmentContractStatus = Field(...)
+    target_tick: int | None = Field(None)
+    terminal_reason: str | None = Field(None)
+    uninsurable_reason: str | None = Field(None)
+    visibility: ShipmentContractVisibility = Field(...)
+
+class ShipmentContractPackageRecovery(RootModel["Literal['reclaimed', 'returned']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShipmentContractPolicyStatus(RootModel["Literal['none', 'pending', 'active', 'expired', 'claimed', 'released']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShipmentContractRiskBand(RootModel["Literal['probationary', 'licensed', 'trusted', 'prime', 'unpriced']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShipmentContractServiceLevel(RootModel["Literal['standard', 'priority']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShipmentContractStatus(RootModel["Literal['posted', 'in_transit', 'delivered', 'returned', 'breached', 'defaulted', 'canceled']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShipmentContractVisibility(RootModel["Literal['public', 'faction', 'allies', 'invited']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShipmentDelivery(WireModel):
+    package_id: str = Field(...)
+    shipment_id: str = Field(...)
+
+class ShipmentReceipt(RootModel['ShippingContractResponse | ShippingSettlementResponse']):
+    model_config = ConfigDict(frozen=True)
+
+class ShippingContractResponse(WireModel):
+    action: ShippingContractResponseAction = Field(...)
+    contract: ShipmentContract = Field(...)
+
+class ShippingContractResponseAction(RootModel["Literal['post', 'get', 'accept']"]):
+    model_config = ConfigDict(frozen=True)
+
+class ShippingSettlementResponse(WireModel):
+    action: ShippingSettlementResponseAction = Field(...)
+    carrier_payout: int | None = Field(None)
+    claim_debt: int | None = Field(None)
+    claim_repaid: int | None = Field(None)
+    contract: ShipmentContract = Field(...)
+    debt_cleared: int | None = Field(None)
+    debt_created: int | None = Field(None)
+    late: bool | None = Field(None)
+    piloting_xp: int | None = Field(None)
+    shipper_refund: int | None = Field(None)
+
+class ShippingSettlementResponseAction(RootModel["Literal['deliver', 'return', 'cancel', 'reclaim']"]):
+    model_config = ConfigDict(frozen=True)
 
 class SkillDefinition(WireModel):
     bonus_per_level: FrozenDict[str, int] | None = Field(None)
@@ -3679,6 +3807,22 @@ SetOutputPriceResponse.model_rebuild()
 SetOutputPriceResponseAction.model_rebuild()
 ShipActiveBuff.model_rebuild()
 ShipCargoItem.model_rebuild()
+ShipmentAcceptance.model_rebuild()
+ShipmentActor.model_rebuild()
+ShipmentActorKind.model_rebuild()
+ShipmentContract.model_rebuild()
+ShipmentContractPackageRecovery.model_rebuild()
+ShipmentContractPolicyStatus.model_rebuild()
+ShipmentContractRiskBand.model_rebuild()
+ShipmentContractServiceLevel.model_rebuild()
+ShipmentContractStatus.model_rebuild()
+ShipmentContractVisibility.model_rebuild()
+ShipmentDelivery.model_rebuild()
+ShipmentReceipt.model_rebuild()
+ShippingContractResponse.model_rebuild()
+ShippingContractResponseAction.model_rebuild()
+ShippingSettlementResponse.model_rebuild()
+ShippingSettlementResponseAction.model_rebuild()
 SkillDefinition.model_rebuild()
 SpaceLootInfo.model_rebuild()
 StarSighting.model_rebuild()

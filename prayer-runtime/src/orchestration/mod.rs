@@ -228,6 +228,15 @@ impl CommandPlanner {
         }
 
         match action.as_str() {
+            "accept_shipment" | "deliver_shipment" => {
+                let request = required_text_arg(&self.command, 0, &action)?;
+                let intent = serde_json::from_str(request)
+                    .map_err(|e| OperationFailure::InvalidIntent(e.to_string()))?;
+                let (key, payload) = shipment_call(&intent)
+                    .ok_or_else(|| OperationFailure::InvalidIntent("invalid shipment".into()))?;
+                self.phase = Phase::AwaitFinalCall;
+                Ok(RuntimeOperation::SpaceMoltAction { action: key.into(), payload: Some(payload) })
+            }
             "facility_job_add" => {
                 let request = required_text_arg(&self.command, 0, "facility_job_add")?;
                 serde_json::from_str(request)
@@ -360,6 +369,22 @@ fn continue_transit_confirm(
 enum OrderSide {
     Buy,
     Sell,
+}
+
+/// Derive the mutation payload from the original intent for dispatch and receipt matching.
+pub fn shipment_call(intent: &Action) -> Option<(&'static str, Value)> {
+    use spacemolt_lib_rs::commands::{SpacemoltShippingAcceptParams, SpacemoltShippingDeliverParams};
+    match intent {
+        Action::AcceptShipment(r) => Some(("spacemolt_shipping/accept", serde_json::json!(SpacemoltShippingAcceptParams {
+            shipment_id: r.shipment_id.clone(),
+            carrier: Some("player".into()),
+        }))),
+        Action::DeliverShipment(r) => Some(("spacemolt_shipping/deliver", serde_json::json!(SpacemoltShippingDeliverParams {
+            shipment_id: Some(r.shipment_id.clone()),
+            package_id: None,
+        }))),
+        _ => None,
+    }
 }
 
 fn create_buy_order_call(item_id: &str, quantity: i64, price_each: i64) -> RuntimeOperation {

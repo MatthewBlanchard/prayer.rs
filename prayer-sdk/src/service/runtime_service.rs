@@ -66,6 +66,8 @@ mod persistence;
 mod refresh;
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "shipments.rs"]
+mod shipments;
 #[path = "storage_receipts.rs"]
 mod storage_receipts;
 

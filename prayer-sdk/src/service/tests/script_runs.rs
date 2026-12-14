@@ -55,6 +55,9 @@ async fn seeded_job_bot(
         loop {
             for request in server.sent().into_iter().skip(cursor) {
                 cursor += 1;
+                if kind == "shipping" && matches!(request.action.as_str(), "accept" | "deliver") {
+                    continue;
+                }
                 if matches!(request.action.as_str(), "job_add" | "deposit" | "withdraw") {
                     if kind == "hold" {
                         continue;
@@ -78,6 +81,7 @@ async fn seeded_job_bot(
                     continue;
                 }
                 let response = match request.action.as_str() {
+                    "list" | "get" if kind == "shipping" => payload.clone(),
                     "get_status" => state.clone(),
                     "list_ships" => serde_json::json!({
                         "active_ship_class":"test","active_ship_id":"ship","count":1,
@@ -2367,3 +2371,6 @@ async fn imported_marker_survives_restart_and_fences_only_its_own_lane() {
         .pending_write
         .is_none());
 }
+
+#[path = "shipments.rs"]
+mod shipments;

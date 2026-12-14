@@ -17,7 +17,7 @@ pub use prayer_actions::{
     Action, BuyRequest, CommissionShipRequest, CraftRequest, FacilityAccessRequest,
     FacilityJobAddRequest, FacilityNameRequest, FacilityOutputPriceRequest, FacilityUpgradeRequest,
     FindRequest, GoTarget, ItemId, RecycleRequest, RunId, SayRequest, SellRequest,
-    ServiceTransferRequest, TradeItem, TradeOfferRequest, TransferEndpoint, TransferItem,
+    ServiceTransferRequest, ShipmentAcceptance, ShipmentDelivery, TradeItem, TradeOfferRequest, TransferEndpoint, TransferItem,
     TransferRequest, TransferSubject,
 };
 use prayer_actions::{ActionEnvelope, ActionOrigin};
@@ -117,6 +117,15 @@ pub enum ReceiptReason {
     Cancelled,
 }
 
+/// Generated native receipt shapes. Keep raw wire details in progress to preserve
+/// the exact omitted fields of the original response.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ShipmentReceipt {
+    Accepted(Box<spacemolt_lib_rs::schema::ShippingContractResponse>),
+    Delivered(Box<spacemolt_lib_rs::schema::ShippingSettlementResponse>),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProgress {
@@ -131,6 +140,10 @@ pub struct RunProgress {
     pub action_index: Option<usize>,
     /// Original authorized intent, separate from the native result.
     pub transfer: Option<prayer_actions::TransferRequest>,
+    /// Original contract or settlement details from a verified shipment receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ShipmentReceipt>")]
+    pub shipment_details: Option<serde_json::Value>,
     pub native_success: Option<bool>,
 }
 impl RunProgress {
@@ -152,6 +165,7 @@ impl RunProgress {
             upstream_code: None,
             action_index: None,
             transfer: None,
+            shipment_details: None,
             native_success: None,
         }
     }
@@ -1341,7 +1355,7 @@ impl BotHandle {
             reserve(run).await?;
             return Ok(existing);
         }
-        self.start_actions_with_reservation(actions.clone(), |run| async move {
+        self.start_reserved_actions(actions.clone(), true, |run| async move {
             reserve(run.clone()).await?;
             service.bind_actions(id, key, &actions, &run)
         })
@@ -1367,8 +1381,24 @@ impl BotHandle {
         F: FnOnce(RunId) -> Fut,
         Fut: std::future::Future<Output = Result<(), SdkError>>,
     {
+        self.start_reserved_actions(actions, false, reserve).await
+    }
+
+    async fn start_reserved_actions<F, Fut>(
+        &self,
+        actions: impl IntoIterator<Item = Action>,
+        keyed: bool,
+        reserve: F,
+    ) -> Result<ActionRunHandle, SdkError>
+    where
+        F: FnOnce(RunId) -> Fut,
+        Fut: std::future::Future<Output = Result<(), SdkError>>,
+    {
         self.inner.ensure_running()?;
         let actions: Vec<Action> = actions.into_iter().collect();
+        if !keyed && actions.iter().any(Action::is_shipment) {
+            return Err(SdkError::BadRequest("shipment requires an idempotency key".into()));
+        }
         validate_action_batch(&actions)?;
         let lane = self.inner.try_acquire_action_lane().await?;
         let run_id = lane.run_id();
@@ -1443,6 +1473,9 @@ impl BotHandle {
         self.inner.ensure_running()?;
         let actions = actions.into_iter().collect::<Vec<_>>();
         validate_action_batch(&actions)?;
+        if actions.iter().any(Action::is_shipment) {
+            return Err(SdkError::BadRequest("shipment requires a keyed action run".into()));
+        }
         if matches!(actions.as_slice(), [Action::FacilityJobAdd(_)]) {
             return Err(SdkError::BadRequest(
                 "facility_job_add requires an action run".into(),
@@ -1786,6 +1819,9 @@ fn validate_action_batch(actions: &[Action]) -> Result<(), SdkError> {
         ));
     }
     for action in actions {
+        if actions.len() != 1 && action.is_shipment() {
+            return Err(SdkError::BadRequest("submit shipment alone".into()));
+        }
         if actions.len() != 1 && matches!(action, Action::FacilityJobAdd(_)) {
             return Err(SdkError::BadRequest("submit facility_job_add alone".into()));
         }

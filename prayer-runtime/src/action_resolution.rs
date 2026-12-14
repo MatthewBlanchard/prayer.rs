@@ -148,6 +148,18 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
                 integer(request.price)?,
             ],
         ),
+        ref intent @ (Action::AcceptShipment(_) | Action::DeliverShipment(_)) => {
+            let valid = |id: &str| !id.is_empty() && id.trim() == id;
+            let name = match intent {
+                Action::AcceptShipment(r) if valid(&r.shipment_id) && valid(&r.package_id)
+                    && valid(&r.origin_base_id) && valid(&r.destination_base_id)
+                    && valid(&r.shipper_id) && matches!(r.shipper_kind.as_str(), "player" | "faction" | "station")
+                    && r.base_reward >= 0 && r.failure_debt >= 0 && r.minimum_deadline_ticks > 0 => "accept_shipment",
+                Action::DeliverShipment(r) if valid(&r.shipment_id) && valid(&r.package_id) => "deliver_shipment",
+                _ => return Err(ActionBridgeError::Invalid("invalid shipment terms".into())),
+            };
+            one(name, serde_json::to_string(intent).map_err(|e| ActionBridgeError::Invalid(e.to_string()))?)
+        }
         Action::FacilityJobAdd(request) => {
             if request.facility_id.trim().is_empty()
                 || request.recipe_id.trim().is_empty()
