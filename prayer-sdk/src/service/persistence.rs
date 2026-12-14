@@ -1578,7 +1578,7 @@ impl SessionStore {
             if current.actions.get(index) != Some(&effect.action) || session.dispatch.is_some() {
                 return None;
             }
-            self.inventory_receipt(&effect, session.bot_id.as_ref(), &frame)
+            self.native_storage_receipt(&effect, session.bot_id.as_ref(), &frame)
         }) else {
             return Ok(());
         };
@@ -1587,6 +1587,11 @@ impl SessionStore {
             if !session
                 .engine
                 .reconcile_final_transfer(&run, &effect.action)?
+                && !(frame
+                    .payload
+                    .as_ref()
+                    .is_some_and(|p| p["command"] == "storage")
+                    && super::storage_receipts::stopped_transfer_prefix(session, &effect, &run))
             {
                 return Ok(());
             }
@@ -1691,8 +1696,11 @@ impl RuntimeService {
             }
             if let Some(frame) = self.session_store.proof(id, effect)? {
                 progress.native_success = effect.transfer_proof(&frame).or_else(|| {
-                    self.session_store
-                        .inventory_receipt(effect, session.bot_id.as_ref(), &frame)
+                    self.session_store.native_storage_receipt(
+                        effect,
+                        session.bot_id.as_ref(),
+                        &frame,
+                    )
                 });
                 if progress.native_success == Some(false)
                     && progress.reason == crate::ReceiptReason::Rejected
