@@ -831,6 +831,21 @@ impl RuntimeEngine {
         id: &RunId,
         action: &prayer_actions::ActionEnvelope,
     ) -> Result<bool, EngineError> {
+        if !matches!(
+            action.action,
+            prayer_actions::Action::Transfer(_) | prayer_actions::Action::TransferAt { .. }
+        ) {
+            return Ok(false);
+        }
+        self.reconcile_final_receipt(id, action)
+    }
+
+    /// Complete only a proven final transfer or a standalone shipment.
+    pub fn reconcile_final_receipt(
+        &mut self,
+        id: &RunId,
+        action: &prayer_actions::ActionEnvelope,
+    ) -> Result<bool, EngineError> {
         let Some(run) = self
             .action_run
             .as_mut()
@@ -841,7 +856,8 @@ impl RuntimeEngine {
         if !matches!(
             action.action,
             prayer_actions::Action::Transfer(_) | prayer_actions::Action::TransferAt { .. }
-        ) {
+        ) && !(action.action.is_shipment() && run.actions.len() == 1)
+        {
             return Ok(false);
         }
         if run.outcome.is_none() {

@@ -394,6 +394,33 @@ impl RuntimeService {
                         );
                         let mutation =
                             definition.kind == spacemolt_lib_rs::actions::ActionKind::Mutation;
+                        if tool == "spacemolt_shipping" {
+                            let account = self.spacemolt_account(id).await?;
+                            let Some(base) = plan_state.bot.location.docked_at.as_deref() else {
+                                break 'tick Err(OperationFailure::Policy("shipment requires docking".into()));
+                            };
+                            let Some(player) = plan_state.bot.player.id.as_deref() else {
+                                break 'tick Err(OperationFailure::Policy("missing carrier".into()));
+                            };
+                            let intent = {
+                                let handle = self.get_session(id).await?;
+                                let session = handle.lock().await;
+                                let lane = session.engine.scheduler_snapshot();
+                                let Some(active) = lane.running.filter(|_| lane.interrupt.is_none() && job_claim.is_some()) else {
+                                    return Ok(halted_step_response());
+                                };
+                                active.envelope.action
+                            };
+                            if prayer_runtime::orchestration::shipment_call(&intent).as_ref()
+                                .is_none_or(|(key, args)| *key != action || Some(args) != payload.as_ref()) {
+                                break 'tick Err(OperationFailure::Policy("mismatched shipment intent".into()));
+                            }
+                            match await_with_halt(&mut halt_rx, shipments::preflight(&account, &intent, player, base)).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) => break 'tick Err(OperationFailure::Policy(error.to_string())),
+                                Err(()) => return Ok(halted_step_response()),
+                            }
+                        }
                         let request = if mutation {
                             let request = match self
                                 .session_store
@@ -442,10 +469,11 @@ impl RuntimeService {
                             }
                             _ => false,
                         };
-                        let invalid_transfer = if mutation
+                        let invalid_receipt = if mutation
                             && matches!(
                                 action.as_str(),
                                 "spacemolt_storage/deposit" | "spacemolt_storage/withdraw"
+                                    | "spacemolt_shipping/accept" | "spacemolt_shipping/deliver"
                             ) {
                             let handle = self.get_session(id).await?;
                             let session = handle.lock().await;
@@ -455,6 +483,9 @@ impl RuntimeService {
                                     .ok()
                                     .flatten()
                                     .and_then(|frame| {
+                                        if effect.action.action.is_shipment() {
+                                            return effect.shipment_proof(session.bot_id.as_ref(), &frame);
+                                        }
                                         effect.synchronous_storage_proof(&frame).or_else(|| {
                                             self.session_store.native_storage_receipt(
                                                 effect,
@@ -468,7 +499,7 @@ impl RuntimeService {
                         } else {
                             false
                         };
-                        if mutation && (ambiguous || invalid_transfer) {
+                        if mutation && (ambiguous || invalid_receipt) {
                             uncertain = true;
                             break 'tick Err(OperationFailure::Policy(
                                 "Unconfirmed mutation: receipt unavailable".into(),

@@ -61,7 +61,7 @@ ACTION_TYPES = (
     "accept_mission abandon_mission decline_mission complete_mission load_passenger unload_passenger buy sell "
     "cancel_buy cancel_sell faction_create faction_invite faction_accept_invite faction_kick faction_set_role found_station "
     "facility_build faction_facility_build facility_upgrade faction_facility_upgrade facility_dismantle "
-    "faction_facility_dismantle facility_set_access facility_set_output_price facility_set_name facility_job_add use_item repair "
+    "faction_facility_dismantle facility_set_access facility_set_output_price facility_set_name accept_shipment deliver_shipment facility_job_add use_item repair "
     "recycle refuel self_destruct switch_ship rename_ship install_mod uninstall_mod buy_ship "
     "buy_listed_ship commission_ship sell_ship scrap_ship list_ship_for_sale refit_ship cancel_commission "
     "supply_commission cancel_ship_listing place_ship_buy_order cancel_ship_buy_order sell_ship_to_order "

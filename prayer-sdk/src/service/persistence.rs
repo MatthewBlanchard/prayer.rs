@@ -1591,6 +1591,12 @@ impl SessionStore {
             if current.actions.get(index) != Some(&effect.action) || session.dispatch.is_some() {
                 return None;
             }
+            if effect.action.action.is_shipment() {
+                if current.actions.len() != 1 {
+                    return None;
+                }
+                return effect.shipment_proof(session.bot_id.as_ref(), &frame);
+            }
             self.native_storage_receipt(&effect, session.bot_id.as_ref(), &frame)
         }) else {
             return Ok(());
@@ -1599,7 +1605,7 @@ impl SessionStore {
         if success {
             if !session
                 .engine
-                .reconcile_final_transfer(&run, &effect.action)?
+                .reconcile_final_receipt(&run, &effect.action)?
                 && !(frame
                     .payload
                     .as_ref()
@@ -1615,7 +1621,11 @@ impl SessionStore {
             if current.outcome.is_none() {
                 session
                     .engine
-                    .fail_action_run("Transfer refused by upstream".into())?;
+                    .fail_action_run(if effect.action.action.is_shipment() {
+                        "Shipment refused by upstream".into()
+                    } else {
+                        "Transfer refused by upstream".into()
+                    })?;
             }
         }
         if let Err(error) = self.archive(
@@ -1721,6 +1731,13 @@ impl RuntimeService {
                         &frame,
                     )
                 });
+                if effect.action.action.is_shipment() {
+                    progress.native_success = effect.shipment_proof(session.bot_id.as_ref(), &frame);
+                    if progress.native_success == Some(true) {
+                        progress.shipment_details = frame.payload.as_ref()
+                            .and_then(|p| p.pointer("/result/details")).cloned();
+                    }
+                }
                 if progress.native_success == Some(false)
                     && progress.reason == crate::ReceiptReason::Rejected
                 {

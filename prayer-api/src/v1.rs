@@ -1508,6 +1508,9 @@ async fn start_action_run(
         )));
     }
     let key = idempotency_key(&headers, request.idempotency_key.as_deref())?;
+    if key.is_none() && request.actions.iter().any(|a| a.0.is_shipment()) {
+        return Err(V1Error::Validation("shipment requires an idempotency key".into()));
+    }
     if key.is_none()
         && request
             .actions
@@ -2337,6 +2340,42 @@ mod tests {
             Action::try_from(transfer),
             Ok(Action::Transfer(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn shipments_require_key_and_preserve_the_original_run() {
+        let path = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
+        let app = router_with_store(
+            test_sdk().await,
+            IdempotencyStore::new(path),
+            AuthState { token: None },
+        );
+        let submit = |action: Value, keyed: bool| {
+            let mut post = Request::builder()
+                .method("POST")
+                .uri("/api/v1/bots/bot-1/action-runs")
+                .header("content-type", "application/json");
+            if keyed {
+                post = post.header("idempotency-key", "shipment");
+            }
+            app.clone().oneshot(
+                post.body(Body::from(json!({"actions":[action]}).to_string())).unwrap()
+            )
+        };
+        let mut deliver = json!({"type":"deliver_shipment","request":{
+            "shipment_id":"order","package_id":"parcel"
+        }});
+        assert_eq!(submit(deliver.clone(), false).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let mut invalid = deliver.clone();
+        invalid["request"]["carrier"] = json!("faction");
+        assert_eq!(submit(invalid, true).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let first = submit(deliver.clone(), true).await.unwrap();
+        assert_eq!(first.status(), StatusCode::ACCEPTED);
+        let retry = submit(deliver.clone(), true).await.unwrap();
+        assert_eq!(retry.status(), StatusCode::OK);
+        assert_eq!(json(first).await["runId"], json(retry).await["runId"]);
+        deliver["request"]["package_id"] = json!("different");
+        assert_eq!(submit(deliver, true).await.unwrap().status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
