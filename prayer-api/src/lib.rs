@@ -11,7 +11,7 @@ mod v1;
 pub use http::build_v1_resource_router;
 pub use openapi::openapi_v1;
 pub use process_telemetry::start_process_telemetry;
-pub use v1::build_v1_router;
+pub use v1::{build_v1_router, protect_extension_routes};
 
 pub fn build_router_with_sdk(sdk: std::sync::Arc<prayer_sdk::PrayerSdk>) -> axum::Router {
     build_v1_resource_router(std::sync::Arc::new(sdk.administration()))
