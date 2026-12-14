@@ -125,6 +125,19 @@ impl SessionStore {
         {
             return None;
         }
+        // Validate the pinned destination before checking the underlying
+        // transfer. Keep the original action in the scheduler and archive.
+        let mut plain;
+        let effect = if let Action::TransferAt { poi, transfer } = &effect.action.action {
+            if poi.trim().is_empty() || payload["result"]["location"]["poi_id"] != *poi {
+                return None;
+            }
+            plain = effect.clone();
+            plain.action.action = Action::Transfer(transfer.clone());
+            &plain
+        } else {
+            effect
+        };
         let Action::Transfer(intent) = &effect.action.action else {
             return None;
         };

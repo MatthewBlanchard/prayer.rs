@@ -1119,6 +1119,15 @@ async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
         progress.request_id.map(|id| id.to_string())
     );
     let service = sdk.service();
+    let handle = service.get_session(id).await.unwrap();
+    let marker = {
+        let mut session = handle.lock().await;
+        let held = session.hold.as_ref().unwrap();
+        let marker = serde_json::json!({"action":held.operation, "payload":held.arguments});
+        session.pending_write = Some(marker.clone());
+        service.session_store.commit(id, &session).unwrap();
+        marker
+    };
     let lanes = service.options.session_state_path.with_extension("lanes");
     let backup = lanes.with_extension("backup");
     std::fs::rename(&lanes, &backup).unwrap();
@@ -1134,12 +1143,14 @@ async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
         .await
         .hold
         .is_some());
+    assert_eq!(handle.lock().await.pending_write.as_ref(), Some(&marker));
     std::fs::remove_file(&lanes).unwrap();
     std::fs::rename(backup, lanes).unwrap();
     assert!(matches!(
         run.status().await.unwrap(),
         RunStatus::Terminal(ActionRunOutcome::Succeeded)
     ));
+    assert!(handle.lock().await.pending_write.is_none());
     let next = bot
         .start_actions([Action::Wait { ticks: 0 }])
         .await
@@ -1974,6 +1985,83 @@ async fn storage_receipt_restores_the_original_inventory_run_once() {
             .unwrap(),
         ActionRunOutcome::Succeeded
     ));
+
+    // Restore the same receipt against a pinned transfer. The on-disk
+    // envelope remains pinned, including when proof is missing or wrong.
+    for mode in [
+        "match",
+        "wrong_poi",
+        "wrong_marker",
+        "wrong_request",
+        "unknown_marker",
+    ] {
+        let cold = isolated_sdk();
+        let service = cold.service();
+        let mut saved = record.clone();
+        let dispatch = saved.dispatch.as_mut().unwrap();
+        let Action::Transfer(transfer) = dispatch.action.action.clone() else {
+            unreachable!()
+        };
+        dispatch.action.action = Action::TransferAt {
+            poi: "poi_home".into(),
+            transfer,
+        };
+        let execution = saved.execution.as_mut().unwrap();
+        execution.scheduler.running.as_mut().unwrap().envelope = dispatch.action.clone();
+        execution.action_run.as_mut().unwrap().actions[0] = dispatch.action.clone();
+        let mut marker = json!({"action":dispatch.operation,"payload":dispatch.arguments});
+        if mode == "wrong_marker" {
+            marker["payload"]["quantity"] = json!(3);
+        }
+        if mode == "unknown_marker" {
+            marker["request_id"] = json!("different");
+        }
+        saved.pending_write = Some(marker.clone());
+        let mut frame = proof.clone();
+        frame.payload.as_mut().unwrap()["result"]["location"]["poi_id"] =
+            json!(if mode == "wrong_poi" {
+                "elsewhere"
+            } else {
+                "poi_home"
+            });
+        if mode == "wrong_request" {
+            frame.request_id = Some(Uuid::new_v4().to_string());
+        }
+        service
+            .session_store
+            .archive(id, "wire", frame.request_id.as_deref().unwrap(), &frame)
+            .unwrap();
+        service.restore_persisted_session(saved).await.unwrap();
+        let found = cold
+            .bot("test")
+            .await
+            .unwrap()
+            .action_run(run.id().clone())
+            .await
+            .unwrap();
+        let status = found.status().await.unwrap();
+        let progress = found.progress(&status).await.unwrap();
+        let lane = service.get_session(id).await.unwrap();
+        let session = lane.lock().await;
+        if mode == "match" {
+            assert!(matches!(
+                status,
+                RunStatus::Terminal(ActionRunOutcome::Succeeded)
+            ));
+            assert!(session.pending_write.is_none() && session.hold.is_none());
+            assert_eq!(progress.native_success, Some(true));
+            assert!(progress.transfer.is_some());
+        } else {
+            assert_eq!(
+                progress.reason,
+                crate::ReceiptReason::UnknownEffect,
+                "{mode}"
+            );
+            assert_eq!(session.pending_write, Some(marker));
+            assert!(progress.native_success.is_none());
+            assert!(session.hold.is_some());
+        }
+    }
 
     let cold = isolated_sdk();
     let service = cold.service();
