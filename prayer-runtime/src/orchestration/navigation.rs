@@ -93,6 +93,29 @@ impl CommandPlanner {
         state: &PlanningState,
     ) -> Result<RuntimeOperation, OperationFailure> {
         let target_token = required_text_arg(&self.command, 0, "go")?.to_string();
+        if let Some(id) = target_token.strip_prefix("wormhole:") {
+            // Crossing is one explicit operation. Its exit is not the entrance
+            // and cannot be inferred from ordinary system connections.
+            let local = !id.trim().is_empty()
+                && state.current_poi.as_deref() == Some(id)
+                && state.galaxy.poi_records.get(id).is_some_and(|poi| {
+                    poi.info.poi_type == "wormhole_entrance"
+                        && !poi.system_id.is_empty()
+                        && state.system.as_deref() == Some(poi.system_id.as_str())
+                });
+            if !local || state.in_transit || state.docked {
+                return Err(OperationFailure::InvalidIntent(
+                    "Crossing requires an undocked ship at the specified entrance".into(),
+                ));
+            }
+            self.phase = Phase::AwaitFinalCall;
+            return Ok(RuntimeOperation::SpaceMoltAction {
+                action: "spacemolt/jump".into(),
+                payload: Some(serde_json::json!(
+                    spacemolt_lib_rs::commands::SpacemoltJumpParams { id: id.into() }
+                )),
+            });
+        }
         // A restricted tow can leave less than the ordinary exploration reserve.
         // Bind a rescue step to its origin. Never reroute or chain another jump.
         if let Some(step) = target_token.strip_prefix("rescue:") {
