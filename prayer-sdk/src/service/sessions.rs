@@ -3,6 +3,7 @@ use super::persistence::*;
 use super::*;
 
 pub struct SessionHandle {
+    pub(crate) combat: crate::combat::Controller,
     admission: Arc<Mutex<()>>,
     pub(super) restored_runner: Option<serde_json::Value>,
     pub(super) script_key: Option<(String, String, prayer_actions::RunId)>,
@@ -205,6 +206,7 @@ impl SessionHandle {
             restored_runner: None,
             script_key: None,
             dispatch: Default::default(),
+            combat: Default::default(),
             hold: None,
             pending_write: None,
 
