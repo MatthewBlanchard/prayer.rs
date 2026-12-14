@@ -121,6 +121,15 @@ fn collect_order_ids(value: &Value, out: &mut Vec<String>) {
                     }
                 }
             }
+            if let Some(ids) = map.get("order_ids").and_then(Value::as_array) {
+                out.extend(
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string),
+                );
+            }
             for nested in map.values() {
                 collect_order_ids(nested, out);
             }

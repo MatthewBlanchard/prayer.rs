@@ -4,7 +4,7 @@ The `xtask` crate is Prayer's cross-platform workspace task runner. Invoke it
 from the repository root as `cargo xtask <command>`; it changes to the workspace
 root before doing any work.
 
-Put Rust 1.88 or newer, Node.js 22 or newer, npm 10 or 11, and Python 3.11–3.13
+Put Rust 1.88 or newer, Node.js (`^22.13.0 || >=23.4.0`) with built-in SQLite, npm 10 or 11, and Python 3.11–3.13
 on `PATH`. The task runner uses `python` on Windows and `python3` elsewhere.
 
 ## Commands

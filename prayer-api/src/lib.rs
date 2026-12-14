@@ -5,6 +5,7 @@
 mod contracts;
 mod http;
 mod openapi;
+pub mod owner;
 mod process_telemetry;
 mod v1;
 pub use http::build_v1_resource_router;

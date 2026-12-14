@@ -71,6 +71,14 @@ explicit key; use a new key only to intentionally create new work. Recover
 known work by run id instead of submitting it again. Blank keys are rejected
 before network I/O.
 
+For a lost submission response, `prayer.lookupRun(botId, "actions", key, actions)`
+or `prayer.lookupRun(botId, "script", key, script)` verifies the original
+payload without admitting work. Supply the stable bot ID and a bearer token.
+The host and any proxy must support authenticated HTTP QUERY with a JSON
+body. A missing receipt returns null. A conflicting payload raises a 409
+error. Keep the claim until the original intent is verified. The previous
+key-only lookup signature cannot establish intent.
+
 Client-owned interruption policy can enqueue higher-precedence work with
 `bot.executeActionOverride(actions)` or
 `bot.executeScriptOverride(prayerlang)`. Pass `{ returnToOrigin: true }` for a

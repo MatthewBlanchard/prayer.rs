@@ -10,6 +10,7 @@ test("serializes rapid writes and reloads the newest revision", async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "job-runs-"));
   const file = path.join(directory, "runs.json");
   const store = new JobRunStore(file);
+  await store.claim();
   const run: JobRun = {
     id: "one",
     squadId: "squad-one",
@@ -29,6 +30,7 @@ test("serializes rapid writes and reloads the newest revision", async () => {
   run.revision = 2;
   const second = store.put(run);
   await Promise.all([first, second]);
+  await store.close();
   const loaded = new JobRunStore(file);
   await loaded.load();
   assert.equal(loaded.get("one")?.revision, 2);

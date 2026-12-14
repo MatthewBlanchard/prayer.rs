@@ -1,4 +1,5 @@
-import { actions, go, Prayer } from "@prayer/sdk";
+import type { JobSupervisor } from "./job-runner/supervisor.js";
+import { Prayer } from "@prayer/sdk";
 
 type FuelStation = { id: string; systemId: string };
 type MapSnapshot = { knownPois: readonly { id: string; systemId: string; type: string; hasBase: boolean }[] };
@@ -44,11 +45,13 @@ export async function nearestKnownFuelStation(origin: string, map: MapSnapshot, 
 }
 
 export class FuelWatcher {
-  private readonly dispatched = new Set<string>();
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
 
-  constructor(private readonly prayer: Prayer) {}
+  constructor(
+    private readonly prayer: Prayer,
+    private readonly supervisor: JobSupervisor,
+  ) {}
 
   start(): void {
     if (this.timer) return;
@@ -70,24 +73,16 @@ export class FuelWatcher {
       if (!map) return;
       for (const account of Object.values(snapshot.fleet.bots)) {
         if (account.state.fuel_pct >= LOW_FUEL_PERCENT) {
-          this.dispatched.delete(account.id);
+          await this.supervisor.clearFuelWatch(account.id);
           continue;
         }
-        if (String(account.connection).toLowerCase() !== "connected" || this.dispatched.has(account.id)) continue;
+        if (String(account.connection).toLowerCase() !== "connected" || !this.supervisor.canWatch(account.id)) continue;
         const origin = account.state.location.poi_id ?? account.state.location.system_id;
         if (!origin) continue;
         const station = await nearestKnownFuelStation(origin, map, snapshot.world.stationMarkets, (routes) => this.prayer.routes(routes, { safe: true }));
         if (!station) continue;
 
-        this.dispatched.add(account.id);
-        try {
-          const bot = await this.prayer.bot(account.id);
-          await bot.executeActionOverride([go({ poi: station }), actions.refuel()]);
-          console.info(`Fuel watcher sent ${account.username ?? account.id} to refuel at ${station}.`);
-        } catch (error) {
-          this.dispatched.delete(account.id);
-          console.warn(`Fuel watcher could not submit an override for ${account.username ?? account.id}:`, error);
-        }
+        await this.supervisor.watchFuel(account.id, station);
       }
     } catch (error) {
       console.warn("Fuel watcher check failed:", error);

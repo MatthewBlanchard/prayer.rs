@@ -7,6 +7,8 @@
 /reference-client-ts/dist/
 /reference-client-ts/.prayer-client-config.json
 /reference-client-ts/.prayer-client-jobs.json
+/reference-client-ts/.prayer-client-*.json.lease.sqlite*
+/reference-client-ts/.prayer-client-*.json.*.tmp
 /reference-client-ts/.prayer-client-arbitrage-profit.json
 /reference-client-ts/.prayer-client-bot-skills.json
 /reference-client-ts/.prayer-client-*.json

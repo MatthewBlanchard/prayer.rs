@@ -91,6 +91,10 @@ impl Correlator {
         self.pending.contains_key(request_id)
     }
 
+    pub(crate) fn has_live_mutation(&self, id: &str) -> bool {
+        matches!(self.pending.get(id),Some(Pending::Mutation{tx,..}) if !tx.is_closed())
+    }
+
     pub(crate) fn has_live_query(&self, request_id: &str) -> bool {
         matches!(self.pending.get(request_id), Some(Pending::Query { tx }) if !tx.is_closed())
     }

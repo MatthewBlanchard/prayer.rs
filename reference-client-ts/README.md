@@ -8,9 +8,14 @@ updates.
 It is an example operator application rather than the reusable SDK. Applications
 that only need Prayer's typed client should depend on `../prayer-sdk-ts`.
 
+The server needs exclusive access to its job snapshot on a local filesystem.
+Keep the adjacent `.lease.sqlite` file in place across restarts. See the
+[ownership and durability guarantees](../docs/recovery.md#job-store-ownership)
+before upgrading or moving state.
+
 ## Run locally
 
-The client requires Node.js 22 or newer and npm 10 or 11. It also expects the
+The client requires Node.js (`^22.13.0 || >=23.4.0`) with built-in SQLite and npm 10 or 11. It also expects the
 Prayer API at `http://127.0.0.1:7777` by default. From the repository root, the
 workspace runner installs dependencies, builds the local SDK, starts the API,
 and launches both client development servers:

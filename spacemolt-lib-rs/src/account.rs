@@ -1,6 +1,6 @@
 //! A single authenticated SpaceMolt connection.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
@@ -164,6 +164,7 @@ pub struct RegisterResult {
 /// A single SpaceMolt account.
 #[derive(Clone)]
 pub struct Account {
+    receipt: Option<(String, ReceiptSink)>,
     opts: AccountOptions,
     inner: Arc<Mutex<AccountInner>>,
     socket_factory: Option<Arc<dyn SocketFactory>>,
@@ -188,7 +189,76 @@ struct WalletSync {
     retry_at: Option<std::time::Instant>,
 }
 
+type ReceiptSink = Arc<dyn Fn(&RawFrame) + Send + Sync>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SubscriptionTicket {
+    socket: u64,
+    login: u64,
+    location: u64,
+    request: u64,
+    updates: u64,
+}
+
+#[derive(Default)]
+struct SubscriptionClock {
+    request: u64,
+    updates: u64,
+}
+
+impl AccountInner {
+    fn subscription_ticket(&self, market: bool) -> SubscriptionTicket {
+        let clock = if market {
+            &self.market_clock
+        } else {
+            &self.observation_clock
+        };
+        SubscriptionTicket {
+            socket: self.socket_epoch,
+            login: self.generation,
+            location: self.cache.location_epoch,
+            request: clock.request,
+            updates: clock.updates,
+        }
+    }
+    fn begin_subscription(&mut self, market: bool) -> SubscriptionTicket {
+        let clock = if market {
+            &mut self.market_clock
+        } else {
+            &mut self.observation_clock
+        };
+        clock.request = clock.request.wrapping_add(1);
+        self.subscription_ticket(market)
+    }
+    fn valid_subscription(&self, market: bool, ticket: SubscriptionTicket, seed: bool) -> bool {
+        let mut current = self.subscription_ticket(market);
+        if !seed {
+            current.updates = ticket.updates
+        }
+        self.last_closed != ticket.socket && current == ticket
+    }
+    fn matches_location(&self, key: &str, id: &str) -> bool {
+        !id.is_empty()
+            && self
+                .cache
+                .raw_section(StateSection::Location)
+                .is_none_or(|loc| loc.get(key).is_none_or(|v| v.as_str() == Some(id)))
+    }
+}
+
+// Some servers attach a numeric tick to the otherwise strict refuel DTO.
+// Keep the original envelope intact for raw listeners and ordering checks.
+fn decode_push<T: DeserializeOwned>(kind: &str, mut payload: Value) -> Option<T> {
+    if kind == "refueled_by" && payload.get("tick").is_some() {
+        payload.get("tick")?.as_u64()?;
+        payload.as_object_mut()?.remove("tick");
+    }
+    serde_json::from_value(payload).ok()
+}
+
 struct AccountInner {
+    receipts: HashMap<String, ReceiptSink>,
+    socket_epoch: u64,
+    last_closed: u64,
     generation: u64,
     wallet: WalletSync,
     cache: StateCache,
@@ -204,6 +274,8 @@ struct AccountInner {
     reconnected_listeners: Vec<ReconnectedHandler>,
     reconnecting_listeners: Vec<Arc<dyn Fn(u64) + Send + Sync>>,
     disconnected_listeners: Vec<DisconnectedHandler>,
+    market_clock: SubscriptionClock,
+    observation_clock: SubscriptionClock,
     market_cache: MarketCache,
     market_subscribed: bool,
     market_seed_generation: Option<u64>,
@@ -212,9 +284,9 @@ struct AccountInner {
     observation_subscribed: bool,
     observation_active_scan: bool,
     subscribed_observation_poi_id: Option<String>,
-    mutation_active: bool,
-    mutation_waiters: VecDeque<oneshot::Sender<()>>,
+    mutation_slot: Arc<tokio::sync::Semaphore>,
     reconnecting: bool,
+    storage_epochs: HashMap<(String, String), u64>,
     storage_cache: HashMap<(String, String), crate::schema::StorageResponse>,
 }
 
@@ -293,9 +365,12 @@ fn grant_expired() -> ClientError {
 
 /// One queued read. Holding this token keeps neither the account nor the query alive.
 pub struct ScopedQuery {
+    mutation: bool,
     grant: Option<Arc<Mutex<Instant>>>,
     inner: Weak<Mutex<AccountInner>>,
-    version: PlayerIdentityVersion,
+    version: Option<PlayerIdentityVersion>,
+    epoch: u64,
+    market: Option<Arc<MarketRead>>,
     request_id: String,
 }
 
@@ -305,7 +380,30 @@ impl ScopedQuery {
     pub fn dispatch<T>(self, send: impl FnOnce() -> T) -> Option<T> {
         let account = self.inner.upgrade()?;
         let mut inner = account.lock().expect("account");
-        if !self.version.matches(&inner) {
+        if inner.last_closed == self.epoch || self.epoch != inner.socket_epoch {
+            return None;
+        }
+        if self.mutation {
+            return inner
+                .correlator
+                .has_live_mutation(&self.request_id)
+                .then(send);
+        }
+        if self.epoch != inner.socket_epoch
+            || self.version.is_some_and(|v| !v.matches(&inner))
+            || self.market.as_ref().is_some_and(|m| {
+                !inner.authenticated
+                    || inner.generation != m.generation
+                    || inner.mutation_slot.available_permits() == 0
+                    || inner.cache.location().ok().flatten().is_none_or(|l| {
+                        l.poi_id.as_ref() != Some(&m.poi) || l.docked_at.as_ref() != Some(&m.base)
+                    })
+                    || inner.cache.player().ok().flatten().and_then(|p| p.id)
+                        != Some(m.player.clone())
+                    || !inner.market_subscribed
+                    || inner.subscribed_market_base_id.as_ref() != Some(&m.base)
+            })
+        {
             inner
                 .correlator
                 .reject_query(&self.request_id, identity_changed());
@@ -343,25 +441,17 @@ impl Drop for QueryRegistration {
     }
 }
 
-/// Owns the account's single mutation slot.
-///
-/// Mutation futures are routinely cancelled when a script is halted. Releasing
-/// the slot from `Drop` keeps cancellation from stranding every later mutation
-/// behind an operation that no longer has a future driving it.
 struct MutationPermit {
-    inner: Arc<Mutex<AccountInner>>,
+    epoch: u64,
+    _slot: tokio::sync::OwnedSemaphorePermit,
 }
 
-impl MutationPermit {
-    fn new(inner: Arc<Mutex<AccountInner>>) -> Self {
-        Self { inner }
-    }
-}
-
-impl Drop for MutationPermit {
-    fn drop(&mut self) {
-        finish_mutation(&self.inner);
-    }
+fn retired_socket() -> ClientError {
+    ClientError::ConnectionClosed(ConnectionClosedError::new(
+        "mutation socket retired",
+        None,
+        None,
+    ))
 }
 
 struct PendingAuth {
@@ -393,6 +483,17 @@ impl Account {
         account
     }
 
+    /// Correlate one journaled mutation. The id is not an upstream deduplication key.
+    /// The sink must not call back into this account. It survives a late outcome.
+    pub fn tracked_mutation(
+        &self,
+        id: Uuid,
+        sink: impl Fn(&RawFrame) + Send + Sync + 'static,
+    ) -> Self {
+        let mut handle = self.without_rate_limit_retries();
+        handle.receipt = Some((id.to_string(), Arc::new(sink)));
+        handle
+    }
     /// Create a disconnected account handle.
     pub fn new(opts: AccountOptions) -> Self {
         Self {
@@ -400,6 +501,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            receipt: None,
             query_grant: None,
             socket_factory: Some(Arc::new(TokioWebSocketFactory)),
         }
@@ -415,6 +517,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            receipt: None,
             query_grant: None,
             socket_factory: Some(socket_factory),
         }
@@ -455,6 +558,15 @@ impl Account {
         self.inner.lock().expect("account").authenticated
     }
 
+    /// The current socket has completed login and still owns this identity.
+    pub fn ready(&self) -> bool {
+        let inner = self.inner.lock().expect("account");
+        inner.authenticated
+            && inner.socket.is_some()
+            && inner.pending_auth.is_none()
+            && !inner.reconnecting
+            && inner.last_closed != inner.socket_epoch
+    }
     /// Raw payload from the most recent successful login.
     pub fn login_payload(&self) -> Option<Value> {
         self.inner.lock().expect("account").login_payload.clone()
@@ -467,15 +579,55 @@ impl Account {
                 "WebSocket socket implementation is not ported yet",
             ));
         };
+        let (epoch, old) = {
+            let mut inner = self.inner.lock().expect("account");
+            inner.receipts.clear();
+            inner.mutation_slot.close();
+            inner.mutation_slot = Arc::new(tokio::sync::Semaphore::new(1));
+            inner
+                .correlator
+                .reject_all_connection_closed(ConnectionClosedError::new(
+                    "socket replaced",
+                    None,
+                    None,
+                ));
+            inner.socket_epoch = inner.socket_epoch.wrapping_add(1);
+            inner.cache.begin_epoch();
+            inner.wallet.revision = inner.wallet.revision.wrapping_add(1);
+            inner.wallet.retry_at = None;
+            inner.storage_cache.clear();
+            inner.market_cache = MarketCache::default();
+            inner.market_seed_generation = None;
+            inner.observation_cache.clear();
+            inner.authenticated = false;
+            inner.welcome = None;
+            (inner.socket_epoch, inner.socket.take())
+        };
+        if let Some(old) = old {
+            old.close();
+        }
         let weak_for_frame = Arc::downgrade(&self.inner);
         let account_for_close = self.clone();
         let callbacks = SocketCallbacks::new(
-            move |frame| route_frame(&weak_for_frame, frame),
-            move |err| account_for_close.handle_close(err),
+            move |frame| route_frame(&weak_for_frame, epoch, frame),
+            move |err| account_for_close.handle_close(epoch, err),
         );
-        let socket = factory.connect(self.opts.url.clone(), callbacks).await?;
+        let socket = tokio::time::timeout(
+            Duration::from_millis(self.opts.connect_timeout_ms),
+            factory.connect(self.opts.url.clone(), callbacks),
+        )
+        .await
+        .map_err(|_| ClientError::Timeout("socket open timed out".into()))??;
         let mut inner = self.inner.lock().expect("account");
-        inner.welcome = None;
+        if inner.socket_epoch != epoch || inner.last_closed == epoch {
+            drop(inner);
+            socket.close();
+            return Err(ClientError::ConnectionClosed(ConnectionClosedError::new(
+                "socket superseded",
+                None,
+                None,
+            )));
+        }
         inner.generation = inner.generation.wrapping_add(1);
         inner.socket = Some(socket);
         Ok(())
@@ -500,7 +652,15 @@ impl Account {
         self.connect().await?;
         self.wait_for_welcome().await?;
         self.authenticate(credentials).await?;
-        self.restore_subscriptions().await
+        self.restore_subscriptions().await?;
+        let listeners = self
+            .inner
+            .lock()
+            .expect("account")
+            .reconnected_listeners
+            .clone();
+        emit_reconnected(&listeners);
+        Ok(())
     }
 
     /// Wait for the server welcome frame after `connect`.
@@ -553,8 +713,9 @@ impl Account {
         T: DeserializeOwned + 'static,
         F: Fn(&T) + Send + Sync + 'static,
     {
-        self.on(kind, move |payload| {
-            if let Ok(decoded) = serde_json::from_value::<T>(payload.clone()) {
+        let kind = kind.into();
+        self.on(kind.clone(), move |payload| {
+            if let Some(decoded) = decode_push::<T>(&kind, payload.clone()) {
                 handler(&decoded);
             }
         })
@@ -586,11 +747,12 @@ impl Account {
     where
         T: DeserializeOwned + Send + 'static,
     {
-        let mut raw = self.events(kind);
+        let kind = kind.into();
+        let mut raw = self.events(kind.clone());
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             while let Some(payload) = raw.recv().await {
-                let Ok(decoded) = serde_json::from_value(payload) else {
+                let Some(decoded) = decode_push(&kind, payload) else {
                     continue;
                 };
                 if tx.send(decoded).is_err() {
@@ -740,14 +902,14 @@ impl Account {
     pub fn subscribe_market(&self) -> AccountFuture<Value> {
         // Subscription intent survives reconnects. Only a seed from the
         // current login is evidence of an active watcher for one-shot reads.
-        let generation = self.inner.lock().expect("account").generation;
+        let ticket = self.inner.lock().expect("account").begin_subscription(true);
         let query = self.query("spacemolt_market", "subscribe_market", None);
         let account = self.clone();
         Box::pin(async move {
             let result = query.await?;
             let snapshot = result.structured_content.unwrap_or(Value::Null);
             if !snapshot.is_null() {
-                account.seed_market_subscription(&snapshot, generation);
+                account.seed_market_subscription(&snapshot, ticket)?;
             }
             Ok(snapshot)
         })
@@ -771,13 +933,18 @@ impl Account {
     /// Subscribe to live presence updates at the current point of interest.
     pub fn subscribe_observation(&self, active_scan: bool) -> AccountFuture<Value> {
         let payload = active_scan.then(|| serde_json::json!({ "active_scan": true }));
+        let ticket = self
+            .inner
+            .lock()
+            .expect("account")
+            .begin_subscription(false);
         let query = self.query("spacemolt", "subscribe_observation", payload);
         let account = self.clone();
         Box::pin(async move {
             let result = query.await?;
             let snapshot = result.structured_content.unwrap_or(Value::Null);
             if !snapshot.is_null() {
-                account.seed_observation_subscription(&snapshot, active_scan);
+                account.seed_observation_subscription(&snapshot, active_scan, ticket)?;
             }
             Ok(snapshot)
         })
@@ -846,14 +1013,14 @@ impl Account {
 
     /// Drain coalesced fill notifications. Never derive cash from trade totals.
     pub async fn reconcile_wallet(&self) -> Result<(), ClientError> {
-        let revision = {
+        let (revision, epoch) = {
             let mut inner = self.inner.lock().expect("account");
             let now = std::time::Instant::now();
             if !inner.wallet.pending || inner.wallet.retry_at.is_some_and(|t| now < t) {
                 return Ok(());
             }
             inner.wallet.retry_at = Some(now + Duration::from_secs(15));
-            inner.wallet.revision
+            (inner.wallet.revision, inner.socket_epoch)
         };
         let response = self.query("spacemolt", "get_player", None).await?;
         let state = response
@@ -861,7 +1028,10 @@ impl Account {
             .as_ref()
             .unwrap_or(&response.result);
         let mut inner = self.inner.lock().expect("account");
-        if inner.wallet.revision == revision {
+        if inner.socket_epoch == epoch
+            && inner.last_closed != epoch
+            && inner.wallet.revision == revision
+        {
             let changed = inner.apply_balance(state);
             if !changed.is_empty() {
                 emit_state_change(&inner.state_listeners, &changed);
@@ -881,6 +1051,14 @@ impl Account {
     pub fn refresh(&self) -> AccountFuture<Value> {
         let account = self.clone();
         Box::pin(async move {
+            let (revision, epoch, wallet) = {
+                let inner = account.inner.lock().expect("account");
+                (
+                    inner.cache.revision(),
+                    inner.socket_epoch,
+                    inner.wallet.revision,
+                )
+            };
             let result = account.query("spacemolt", "get_status", None).await?;
             let snapshot = result
                 .structured_content
@@ -889,8 +1067,30 @@ impl Account {
             if snapshot.is_object() {
                 let (listeners, changed) = {
                     let mut inner = account.inner.lock().expect("account");
-                    let changed = inner.seed_snapshot(&snapshot);
+                    if inner.socket_epoch != epoch || inner.last_closed == epoch {
+                        return Ok(inner
+                            .cache
+                            .raw_snapshot()
+                            .iter()
+                            .map(|(k, v)| (k.as_str().to_string(), v.clone()))
+                            .collect());
+                    }
+                    if !inner.matches_player(&snapshot) {
+                        return Err(identity_changed());
+                    }
+                    let wallet_current = inner.wallet.revision == wallet;
+                    let mut changed = inner.cache.seed_since(&snapshot, revision, wallet_current);
+                    if changed.contains(&StateSection::Player) {
+                        inner.wallet.revision = inner.wallet.revision.wrapping_add(1);
+                        inner.wallet.pending = snapshot
+                            .pointer("/player/credits")
+                            .and_then(Value::as_i64)
+                            .is_none();
+                    }
                     apply_silent_subscription_drops(&mut inner);
+                    if changed.contains(&StateSection::Location) {
+                        merge_changed(&mut changed, bridge_observation_to_location(&mut inner))
+                    }
                     (inner.state_listeners.clone(), changed)
                 };
                 if !changed.is_empty() {
@@ -940,7 +1140,14 @@ impl Account {
                         ("get_active_missions", &[StateSection::Missions][..])
                     }
                 };
-                let wallet_revision = account.inner.lock().expect("account").wallet.revision;
+                let (wallet_revision, revision, epoch) = {
+                    let inner = account.inner.lock().expect("account");
+                    (
+                        inner.wallet.revision,
+                        inner.cache.revision(),
+                        inner.socket_epoch,
+                    )
+                };
                 let result = account.query("spacemolt", action, None).await?;
                 let snapshot = result
                     .structured_content
@@ -948,6 +1155,9 @@ impl Account {
                     .unwrap_or(Value::Null);
                 let (listeners, changed) = {
                     let mut inner = account.inner.lock().expect("account");
+                    if inner.socket_epoch != epoch || inner.last_closed == epoch {
+                        continue;
+                    }
                     let mut changed = Vec::new();
                     if inner.wallet.revision == wallet_revision
                         && matches!(action, "get_ship" | "get_cargo" | "get_location")
@@ -955,27 +1165,39 @@ impl Account {
                         changed.extend(inner.apply_balance(&snapshot));
                     }
                     for candidate in returned.iter().copied() {
-                        if candidate == StateSection::Player {
-                            if inner.wallet.revision != wallet_revision {
+                        if inner.cache.section_revision(candidate) > revision {
+                            continue;
+                        }
+                        if candidate == StateSection::Player
+                            && (inner.wallet.revision != wallet_revision
+                                || !inner.matches_player(&snapshot))
+                        {
+                            continue;
+                        }
+                        let value = lean_section_value(candidate, &snapshot);
+                        if let Some(value) = value {
+                            if !inner.cache.accept_tick(
+                                candidate,
+                                snapshot.get("tick").and_then(Value::as_u64),
+                            ) {
                                 continue;
                             }
-                            if snapshot
-                                .pointer("/player/credits")
-                                .and_then(Value::as_i64)
-                                .is_some()
+                            if candidate == StateSection::Player
+                                && value.get("credits").and_then(Value::as_i64).is_some()
                             {
                                 inner.wallet.revision = inner.wallet.revision.wrapping_add(1);
                                 inner.wallet.pending = false;
                             }
-                        }
-                        let value = lean_section_value(candidate, &snapshot);
-                        if let Some(value) = value {
                             changed.extend(inner.cache.replace_section(
                                 candidate,
                                 value,
                                 &format!("spacemolt/{action}"),
                             ));
                         }
+                    }
+                    if changed.contains(&StateSection::Location) {
+                        apply_silent_subscription_drops(&mut inner);
+                        merge_changed(&mut changed, bridge_observation_to_location(&mut inner));
                     }
                     (inner.state_listeners.clone(), changed)
                 };
@@ -995,6 +1217,24 @@ impl Account {
         let account = self.clone();
         let station_id = station_id.into();
         Box::pin(async move {
+            let (key, sequence, epoch, identity, login) = {
+                let mut inner = account.inner.lock().expect("account");
+                let key = (
+                    inner
+                        .storage_owner_key(target)
+                        .ok_or_else(identity_changed)?,
+                    station_id.clone(),
+                );
+                let next = inner.storage_epochs.entry(key.clone()).or_default();
+                *next += 1;
+                (
+                    key,
+                    *next,
+                    inner.socket_epoch,
+                    inner.cache.identity_version,
+                    inner.generation,
+                )
+            };
             let target_name = match target {
                 StorageTarget::Personal => "self",
                 StorageTarget::Faction => "faction",
@@ -1019,13 +1259,38 @@ impl Account {
                         err.to_string(),
                     ))
                 })?;
-            let owner = account.storage_owner_key(target);
-            account
-                .inner
-                .lock()
-                .expect("account")
-                .storage_cache
-                .insert((owner, station_id), view.clone());
+            let mut inner = account.inner.lock().expect("account");
+            if inner.socket_epoch != epoch
+                || inner.last_closed == epoch
+                || inner.generation != login
+                || inner.storage_owner_key(target).as_ref() != Some(&key.0)
+                || inner.cache.identity_version != identity
+                || inner.storage_epochs.get(&key) != Some(&sequence)
+            {
+                return Err(identity_changed());
+            }
+            use crate::schema::StorageResponse;
+            let valid = match (&view, target) {
+                (StorageResponse::ViewStorageResponse(v), StorageTarget::Personal) => {
+                    v.base_id == station_id
+                }
+                (StorageResponse::ViewFactionStorageResponse(v), StorageTarget::Faction) => {
+                    v.base_id == station_id
+                        && !v.faction_id.trim().is_empty()
+                        && inner
+                            .cache
+                            .raw_section(StateSection::Player)
+                            .and_then(|p| p.get("faction_id"))
+                            .and_then(Value::as_str)
+                            == Some(v.faction_id.as_str())
+                        && key.0 == format!("faction:{}", v.faction_id)
+                }
+                _ => false,
+            };
+            if !valid || station_id.trim().is_empty() {
+                return Err(identity_changed());
+            }
+            inner.storage_cache.insert(key, view.clone());
             Ok(view)
         })
     }
@@ -1035,36 +1300,29 @@ impl Account {
         target: StorageTarget,
         station_id: &str,
     ) -> Option<crate::schema::StorageResponse> {
-        let owner = self.storage_owner_key(target);
-        self.inner
-            .lock()
-            .expect("account")
+        let inner = self.inner.lock().expect("account");
+        let owner = inner.storage_owner_key(target)?;
+        inner
             .storage_cache
             .get(&(owner, station_id.to_string()))
             .cloned()
-    }
-
-    fn storage_owner_key(&self, target: StorageTarget) -> String {
-        match target {
-            StorageTarget::Personal => {
-                format!("account:{}", self.opts.id.as_deref().unwrap_or("unknown"))
-            }
-            StorageTarget::Faction => {
-                let faction = self
-                    .player()
-                    .and_then(|player| player.faction_id)
-                    .unwrap_or_else(|| "unknown".to_string());
-                format!("faction:{faction}")
-            }
-        }
     }
 
     /// Log out and clear the local authenticated marker.
     pub fn logout(&self) -> AccountFuture<()> {
         let account = self.clone();
         Box::pin(async move {
+            let login = account.inner.lock().expect("account").generation;
             account.query("spacemolt_auth", "logout", None).await?;
-            account.inner.lock().expect("account").authenticated = false;
+            let mut inner = account.inner.lock().expect("account");
+            if inner.generation != login {
+                return Err(identity_changed());
+            }
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.reset_identity();
+            inner.authenticated = false;
+            inner.login_payload = None;
+            inner.seed_snapshot(&serde_json::json!({}));
             Ok(())
         })
     }
@@ -1073,10 +1331,18 @@ impl Account {
     pub fn unsubscribe_market(&self) -> AccountFuture<()> {
         let account = self.clone();
         Box::pin(async move {
+            let ticket = account
+                .inner
+                .lock()
+                .expect("account")
+                .begin_subscription(true);
             account
                 .query("spacemolt_market", "unsubscribe_market", None)
                 .await?;
             let mut inner = account.inner.lock().expect("account");
+            if !inner.valid_subscription(true, ticket, false) {
+                return Err(identity_changed());
+            }
             if let Some(base) = inner.subscribed_market_base_id.take() {
                 inner.market_cache.drop(&base);
             }
@@ -1089,10 +1355,18 @@ impl Account {
     pub fn unsubscribe_observation(&self) -> AccountFuture<()> {
         let account = self.clone();
         Box::pin(async move {
+            let ticket = account
+                .inner
+                .lock()
+                .expect("account")
+                .begin_subscription(false);
             account
                 .query("spacemolt", "unsubscribe_observation", None)
                 .await?;
             let mut inner = account.inner.lock().expect("account");
+            if !inner.valid_subscription(false, ticket, false) {
+                return Err(identity_changed());
+            }
             inner.observation_cache.clear();
             inner.observation_subscribed = false;
             inner.observation_active_scan = false;
@@ -1101,22 +1375,50 @@ impl Account {
         })
     }
 
-    fn seed_market_subscription(&self, snapshot: &Value, generation: u64) {
+    fn seed_market_subscription(
+        &self,
+        snapshot: &Value,
+        ticket: SubscriptionTicket,
+    ) -> Result<(), ClientError> {
+        let snapshot: crate::schema::SubscribeMarketResponse =
+            serde_json::from_value(snapshot.clone()).map_err(|_| identity_changed())?;
         let mut inner = self.inner.lock().expect("account");
-        if let Ok(snapshot) = serde_json::from_value(snapshot.clone()) {
-            let base_id = inner.market_cache.seed(snapshot);
-            inner.market_subscribed = true;
-            inner.market_seed_generation = Some(generation);
-            inner.subscribed_market_base_id = Some(base_id);
+        if !inner.valid_subscription(true, ticket, true)
+            || inner
+                .subscribed_market_base_id
+                .as_ref()
+                .is_some_and(|base| base != &snapshot.base_id)
+            || !inner.matches_location("docked_at", &snapshot.base_id)
+        {
+            return Err(identity_changed());
         }
+        let base_id = inner.market_cache.seed(snapshot);
+        inner.market_subscribed = true;
+        inner.market_seed_generation = Some(ticket.login);
+        inner.subscribed_market_base_id = Some(base_id);
+        Ok(())
     }
 
-    fn seed_observation_subscription(&self, snapshot: &Value, active_scan: bool) {
+    fn seed_observation_subscription(
+        &self,
+        snapshot: &Value,
+        active_scan: bool,
+        ticket: SubscriptionTicket,
+    ) -> Result<(), ClientError> {
+        let snapshot: crate::schema::SubscribeObservationResponse =
+            serde_json::from_value(snapshot.clone()).map_err(|_| identity_changed())?;
         let listeners = {
             let mut inner = self.inner.lock().expect("account");
-            let Ok(snapshot) = serde_json::from_value(snapshot.clone()) else {
-                return;
-            };
+            if !inner.valid_subscription(false, ticket, true)
+                || inner
+                    .subscribed_observation_poi_id
+                    .as_ref()
+                    .is_some_and(|poi| poi != &snapshot.poi_id)
+                || !inner.matches_location("poi_id", &snapshot.poi_id)
+                || !inner.matches_location("system_id", &snapshot.system_id)
+            {
+                return Err(identity_changed());
+            }
             let view = inner.observation_cache.seed(snapshot);
             let view_active_scan = view.active_scan;
             let view_poi_id = view.poi_id.clone();
@@ -1133,6 +1435,7 @@ impl Account {
         if let Some((listeners, changed)) = listeners {
             emit_state_change(&listeners, &changed);
         }
+        Ok(())
     }
 
     /// Authenticate with username and password.
@@ -1232,22 +1535,7 @@ impl Account {
         if !self.opts.seed_state {
             return Ok(());
         }
-        let result = self.query("spacemolt", "get_status", None).await?;
-        let snapshot = result
-            .structured_content
-            .or_else(|| result.result.is_object().then_some(result.result));
-        let Some(snapshot) = snapshot else {
-            return Ok(());
-        };
-        let changed = {
-            let mut inner = self.inner.lock().expect("account");
-            inner.seed_snapshot(&snapshot)
-        };
-        if !changed.is_empty() {
-            let listeners = self.inner.lock().expect("account").state_listeners.clone();
-            emit_state_change(&listeners, &changed);
-        }
-        Ok(())
+        self.refresh().await.map(drop)
     }
 
     fn clerk_http_client(&self) -> Arc<dyn ClerkHttpClient> {
@@ -1459,18 +1747,18 @@ impl Account {
                 payload,
                 request_id: Some(request_id.clone()),
             };
-            let result = match self.query_identity {
-                Some(version) => socket.send_scoped(
-                    frame,
-                    ScopedQuery {
-                        grant: self.query_grant.clone(),
-                        inner: Arc::downgrade(&self.inner),
-                        version,
-                        request_id: request_id.clone(),
-                    },
-                ),
-                None => socket.send(frame),
-            };
+            let result = socket.send_scoped(
+                frame,
+                ScopedQuery {
+                    mutation: false,
+                    grant: self.query_grant.clone(),
+                    inner: Arc::downgrade(&self.inner),
+                    version: self.query_identity,
+                    epoch: inner.socket_epoch,
+                    market: self.market_read.clone(),
+                    request_id: request_id.clone(),
+                },
+            );
             if let Err(err) = result {
                 inner.correlator.cancel(&request_id);
                 return ready_err(ClientError::ConnectionClosed(err));
@@ -1536,43 +1824,33 @@ impl Account {
         } else {
             self.opts.fast_mutation_timeout_ms
         };
-        let waiter = {
-            let mut inner = self.inner.lock().expect("account");
-            if inner.mutation_active {
-                let (tx, rx) = oneshot::channel();
-                inner.mutation_waiters.push_back(tx);
-                Some(rx)
-            } else {
-                inner.mutation_active = true;
-                None
-            }
+        let (epoch, slot) = {
+            let inner = self.inner.lock().expect("account");
+            (inner.socket_epoch, inner.mutation_slot.clone())
         };
         let account = self.clone();
-        let tool = tool.to_string();
-        let action = action.to_string();
-        if let Some(waiter) = waiter {
-            return Box::pin(async move {
-                waiter.await.map_err(|_| {
-                    ClientError::ConnectionClosed(ConnectionClosedError::new(
-                        "mutation canceled",
-                        None,
-                        None,
-                    ))
-                })?;
-                let permit = MutationPermit::new(Arc::clone(&account.inner));
-                account
-                    .start_mutation_now(tool, action, payload, on_ack, mutation_timeout_ms, permit)
-                    .await
-            });
+        let tool = tool.to_owned();
+        let action = action.to_owned();
+        let start = move |permit| {
+            account.start_mutation_now(
+                tool,
+                action,
+                payload,
+                on_ack,
+                mutation_timeout_ms,
+                MutationPermit {
+                    epoch,
+                    _slot: permit,
+                },
+            )
+        };
+        match slot.clone().try_acquire_owned() {
+            Ok(permit) => start(permit),
+            Err(_) => Box::pin(async move {
+                let permit = slot.acquire_owned().await.map_err(|_| retired_socket())?;
+                start(permit).await
+            }),
         }
-        self.start_mutation_now(
-            tool,
-            action,
-            payload,
-            on_ack,
-            mutation_timeout_ms,
-            MutationPermit::new(Arc::clone(&self.inner)),
-        )
     }
 
     fn start_mutation_now(
@@ -1587,7 +1865,9 @@ impl Account {
         let on_ack = Arc::new(Mutex::new(on_ack));
         let account = self.clone();
         let max_retries = self.opts.max_rate_limit_retries;
+        let epoch = permit.epoch;
         let first = self.start_mutation_attempt(
+            epoch,
             tool.clone(),
             action.clone(),
             payload.clone(),
@@ -1609,6 +1889,7 @@ impl Account {
                         attempts += 1;
                         tokio::time::sleep(Duration::from_millis(retry_after_ms(&err))).await;
                         next = account.start_mutation_attempt(
+                            epoch,
                             tool.clone(),
                             action.clone(),
                             payload.clone(),
@@ -1705,13 +1986,18 @@ impl Account {
 
     fn start_mutation_attempt(
         &self,
+        epoch: u64,
         tool: String,
         action: String,
         payload: Option<Value>,
         on_ack_handler: Arc<Mutex<Option<Box<dyn FnMut(MutationAck) + Send>>>>,
         mutation_timeout_ms: u64,
     ) -> AccountFuture<MutationResult> {
-        let request_id = self.next_request_id();
+        let request_id = self
+            .receipt
+            .as_ref()
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| self.next_request_id());
         let (ack_tx, ack_rx) = oneshot::channel();
         let mut ack_tx = Some(ack_tx);
         let on_ack = Box::new(move |ack: MutationAck| {
@@ -1725,6 +2011,9 @@ impl Account {
         });
         let rx = {
             let mut inner = self.inner.lock().expect("account");
+            if inner.socket_epoch != epoch || inner.last_closed == epoch {
+                return ready_err(retired_socket());
+            }
             let Some(socket) = inner.socket.clone() else {
                 return ready_err(ClientError::ConnectionClosed(ConnectionClosedError::new(
                     "cannot send before connect",
@@ -1732,17 +2021,32 @@ impl Account {
                     None,
                 )));
             };
+            if let Some((id, sink)) = &self.receipt {
+                inner.receipts.insert(id.clone(), sink.clone());
+            }
             let rx = inner.correlator.await_mutation_for(
                 request_id.clone(),
                 Some(on_ack),
                 tool == "spacemolt_facility" && action == "job_add",
             );
-            if let Err(err) = socket.send(InboundFrame {
-                tool,
-                action,
-                payload,
-                request_id: Some(request_id.clone()),
-            }) {
+            let scope = ScopedQuery {
+                mutation: true,
+                epoch,
+                inner: Arc::downgrade(&self.inner),
+                request_id: request_id.clone(),
+                version: None,
+                market: None,
+                grant: None,
+            };
+            if let Err(err) = socket.send_scoped(
+                InboundFrame {
+                    tool,
+                    action,
+                    payload,
+                    request_id: Some(request_id.clone()),
+                },
+                scope,
+            ) {
                 inner.correlator.cancel(&request_id);
                 return ready_err(ClientError::ConnectionClosed(err));
             }
@@ -1799,9 +2103,15 @@ impl Account {
         Uuid::new_v4().to_string()
     }
 
-    fn handle_close(&self, err: ConnectionClosedError) {
+    fn handle_close(&self, epoch: u64, err: ConnectionClosedError) {
         let (should_reconnect, disconnected_listeners) = {
             let mut inner = self.inner.lock().expect("account");
+            if inner.socket_epoch != epoch || inner.last_closed == epoch {
+                return;
+            }
+            inner.last_closed = epoch;
+            inner.mutation_slot.close();
+            inner.receipts.clear();
             inner.authenticated = false;
             if let Some(pending) = inner.pending_auth.take() {
                 pending.reject(ClientError::ConnectionClosed(err.clone()));
@@ -1901,7 +2211,10 @@ impl Account {
 
     async fn restore_subscriptions(&self) -> Result<(), ClientError> {
         let (restore_market, restore_observation, active_scan) = {
-            let inner = self.inner.lock().expect("account");
+            let mut inner = self.inner.lock().expect("account");
+            if inner.cache.raw_section(StateSection::Location).is_some() {
+                apply_silent_subscription_drops(&mut inner);
+            }
             (
                 inner.market_subscribed,
                 inner.observation_subscribed,
@@ -2013,6 +2326,43 @@ mod query_tests {
         Revoke,
         Renew,
         Unchanged,
+    }
+
+    #[tokio::test]
+    async fn retired_mutations_never_cross_socket_boundary() {
+        let account = Account::new(AccountOptions::default());
+        let (socket, rx) = socket_queue();
+        account.inner.lock().unwrap().socket = Some(socket);
+        let first = account.mutate("spacemolt", "repair", None);
+        let mut second = account.mutate("spacemolt", "repair", None);
+        assert!(poll!(&mut second).is_pending());
+        assert_eq!(rx.len(), 1);
+        let (release, gate) = oneshot::channel();
+        let (mut write, read) = GuardedSocket(DelayedSink {
+            reader: None,
+            gate: Some(gate),
+            sent: vec![],
+        })
+        .split();
+        let mut writer = Box::pin(write_queue(&mut write, rx));
+        assert!(poll!(&mut writer).is_pending());
+        let epoch = account.inner.lock().unwrap().socket_epoch;
+        account.handle_close(epoch, ConnectionClosedError::new("closed", None, None));
+        let (new_socket, new_rx) = socket_queue();
+        {
+            let mut inner = account.inner.lock().unwrap();
+            inner.socket_epoch += 1;
+            inner.socket = Some(new_socket);
+            inner.mutation_slot = Arc::new(tokio::sync::Semaphore::new(1));
+        }
+        assert!(first.await.is_err());
+        assert!(second.await.is_err());
+        release.send(()).unwrap();
+        writer.await.unwrap();
+        assert!(write.reunite(read).unwrap().0.sent.is_empty());
+        assert_eq!(new_rx.len(), 0);
+        let _fresh = account.mutate("spacemolt", "repair", None);
+        assert_eq!(new_rx.len(), 1);
     }
 
     async fn delayed_read(page: bool, change: WhileBlocked) {
@@ -2296,8 +2646,7 @@ impl AccountInner {
             && self.pending_auth.is_none()
             && self.socket.is_some()
             && !self.reconnecting
-            && !self.mutation_active
-            && self.mutation_waiters.is_empty()
+            && self.mutation_slot.available_permits() != 0
             && self.correlator.is_idle()
             && !self.cache.has_pending_action()
             && self.market_seed_generation == Some(self.generation)
@@ -2319,6 +2668,61 @@ impl WalletSync {
 }
 
 impl AccountInner {
+    fn player_id(&self) -> Option<&str> {
+        self.cache
+            .raw_section(StateSection::Player)?
+            .get("id")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+    }
+    fn matches_player(&self, snapshot: &Value) -> bool {
+        let player = snapshot.get("player").unwrap_or(snapshot);
+        player.get("id").is_none_or(|id| {
+            id.as_str()
+                .is_some_and(|id| self.player_id().is_none_or(|old| old == id))
+        })
+    }
+    fn storage_owner_key(&self, target: StorageTarget) -> Option<String> {
+        if !self.authenticated {
+            return None;
+        }
+        let id = self.player_id()?;
+        if self
+            .login_payload
+            .as_ref()
+            .and_then(|v| v.pointer("/player/id"))
+            .is_some_and(|v| v != id)
+        {
+            return None;
+        }
+        match target {
+            StorageTarget::Personal => Some(format!("account:{id}")),
+            StorageTarget::Faction => Some(format!(
+                "faction:{}",
+                self.cache
+                    .raw_section(StateSection::Player)?
+                    .get("faction_id")?
+                    .as_str()?
+            )),
+        }
+    }
+    fn reset_identity(&mut self) {
+        self.cache.begin_epoch();
+        self.wallet = WalletSync {
+            revision: self.wallet.revision.wrapping_add(1),
+            ..Default::default()
+        };
+        self.market_cache = MarketCache::default();
+        self.market_seed_generation = None;
+        self.market_subscribed = false;
+        self.subscribed_market_base_id = None;
+        self.observation_cache.clear();
+        self.observation_subscribed = false;
+        self.observation_active_scan = false;
+        self.subscribed_observation_poi_id = None;
+        self.storage_cache.clear();
+        self.storage_epochs.clear();
+    }
     fn seed_snapshot(&mut self, snapshot: &Value) -> Vec<StateSection> {
         // A complete snapshot supersedes any wallet read started before it.
         self.wallet.revision = self.wallet.revision.wrapping_add(1);
@@ -2354,6 +2758,12 @@ impl AccountInner {
                 return Vec::new();
             }
         }
+        if !self.cache.accept_tick(
+            StateSection::Player,
+            state.get("tick").and_then(Value::as_u64),
+        ) {
+            return Vec::new();
+        }
         self.wallet.revision = self.wallet.revision.wrapping_add(1);
         self.wallet.pending = false;
         if player.credits == Some(credits) {
@@ -2373,6 +2783,9 @@ impl Default for AccountInner {
         Self {
             wallet: WalletSync::default(),
             cache: StateCache::default(),
+            receipts: HashMap::new(),
+            socket_epoch: 0,
+            last_closed: u64::MAX,
             generation: 0,
             correlator: Correlator::default(),
             emitter: TypedEmitter::default(),
@@ -2386,6 +2799,8 @@ impl Default for AccountInner {
             reconnected_listeners: Vec::new(),
             reconnecting_listeners: Vec::new(),
             disconnected_listeners: Vec::new(),
+            market_clock: Default::default(),
+            observation_clock: Default::default(),
             market_cache: MarketCache::default(),
             market_subscribed: false,
             market_seed_generation: None,
@@ -2394,19 +2809,42 @@ impl Default for AccountInner {
             observation_subscribed: false,
             observation_active_scan: false,
             subscribed_observation_poi_id: None,
-            mutation_active: false,
-            mutation_waiters: VecDeque::new(),
+            mutation_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             reconnecting: false,
+            storage_epochs: HashMap::new(),
             storage_cache: HashMap::new(),
         }
     }
 }
 
-fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
+fn route_frame(inner: &Weak<Mutex<AccountInner>>, epoch: u64, frame: RawFrame) {
     let Some(inner) = inner.upgrade() else {
         return;
     };
     let mut inner = inner.lock().expect("account");
+    if inner.socket_epoch != epoch || inner.last_closed == epoch {
+        return;
+    }
+    if matches!(
+        frame.kind.as_str(),
+        "action_result" | "action_error" | "error"
+    ) || (frame.kind == "result"
+        && frame.payload.as_ref().is_some_and(|p| {
+            crate::transport::correlator::extract_pending_ack(
+                p.get("structuredContent")
+                    .or_else(|| p.get("structured_content")),
+            )
+            .is_none()
+        }))
+    {
+        if let Some(sink) = frame
+            .request_id
+            .as_ref()
+            .and_then(|id| inner.receipts.remove(id))
+        {
+            sink(&frame);
+        }
+    }
     match frame.kind.as_str() {
         "welcome" => {
             if let Some(payload) = frame.payload.as_ref() {
@@ -2421,6 +2859,18 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
         }
         "logged_in" => {
             if let Some(payload) = frame.payload.as_ref() {
+                if !inner.matches_player(payload)
+                    || (inner.authenticated && payload.pointer("/player/id").is_none())
+                {
+                    inner.reset_identity();
+                } else {
+                    inner.cache.begin_epoch();
+                    inner.market_seed_generation = None;
+                    inner.market_cache = MarketCache::default();
+                    inner.observation_cache.clear();
+                    inner.storage_cache.clear();
+                    inner.storage_epochs.clear();
+                }
                 inner.generation = inner.generation.wrapping_add(1);
                 inner.login_payload = Some(payload.clone());
                 if let Some(pending) = inner.pending_auth.take() {
@@ -2489,7 +2939,10 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
                     .and_then(|value| value.as_i64()),
                 "client action result state delta received"
             );
-            if let Some(delta) = delta {
+            let tick = payload.and_then(|p| p.get("tick")).and_then(Value::as_u64);
+            if let Some(raw) = delta {
+                let filtered = inner.cache.ordered_delta(raw, tick);
+                let delta = &filtered;
                 let mut changed = inner.cache.apply_delta(delta);
                 let balance = inner.apply_balance(delta);
                 merge_changed(&mut changed, balance);
@@ -2538,25 +2991,50 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
         }
         "refueled_by" => {
             if let Some(update) = frame.payload.as_ref().and_then(|payload| {
-                serde_json::from_value::<crate::schema::NotificationRefueledBy>(payload.clone())
-                    .ok()
+                decode_push::<crate::schema::NotificationRefueledBy>("refueled_by", payload.clone())
             }) {
-                let changed = inner.cache.patch_section(
+                if inner.cache.accept_tick(
                     StateSection::Ship,
-                    serde_json::Map::from_iter([
-                        ("fuel".to_owned(), Value::from(update.fuel_now)),
-                        ("max_fuel".to_owned(), Value::from(update.fuel_max)),
-                    ]),
-                );
-                if !changed.is_empty() {
-                    emit_state_change(&inner.state_listeners, &changed);
+                    frame
+                        .payload
+                        .as_ref()
+                        .and_then(|v| v.get("tick"))
+                        .and_then(Value::as_u64),
+                ) {
+                    let changed = inner.cache.patch_section(
+                        StateSection::Ship,
+                        serde_json::Map::from_iter([
+                            ("fuel".to_owned(), Value::from(update.fuel_now)),
+                            ("max_fuel".to_owned(), Value::from(update.fuel_max)),
+                        ]),
+                    );
+                    if !changed.is_empty() {
+                        emit_state_change(&inner.state_listeners, &changed);
+                    }
                 }
             }
         }
         "market_update" => {
-            if let Some(payload) = frame.payload.as_ref() {
-                if let Ok(update) = serde_json::from_value(payload.clone()) {
-                    inner.market_cache.apply_update(update);
+            if let Some(update) = frame.payload.as_ref().and_then(|v| {
+                serde_json::from_value::<crate::schema::NotificationMarketUpdate>(v.clone()).ok()
+            }) {
+                if inner.matches_location("docked_at", &update.base_id)
+                    && inner
+                        .subscribed_market_base_id
+                        .as_deref()
+                        .is_none_or(|id| id == update.base_id)
+                    && update.tick >= 0
+                    && inner
+                        .market_cache
+                        .book(&update.base_id)
+                        .is_none_or(|b| update.tick >= b.tick)
+                {
+                    inner.market_clock.updates = inner.market_clock.updates.wrapping_add(1);
+                    if inner.market_subscribed
+                        && inner.market_seed_generation == Some(inner.generation)
+                    {
+                        inner.market_cache.apply_update(update)
+                    }
                 }
             }
         }
@@ -2566,21 +3044,35 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
                     crate::schema::NotificationObservationUpdate,
                 >(payload.clone())
                 {
-                    // A late terminal frame must not clear a new watch at another POI.
-                    if inner.subscribed_observation_poi_id.as_deref()
-                        == Some(update.poi_id.as_str())
+                    if inner.matches_location("poi_id", &update.poi_id)
+                        && inner.matches_location("system_id", &update.system_id)
+                        && inner
+                            .subscribed_observation_poi_id
+                            .as_deref()
+                            .is_none_or(|poi| poi == update.poi_id)
+                        && update.tick >= 0
+                        && inner.observation_cache.current().is_none_or(|view| {
+                            view.system_id.as_ref() == Some(&update.system_id)
+                                && update.tick >= view.tick
+                        })
                     {
-                        inner
-                            .observation_cache
-                            .apply_update(update, payload.get("ship_counts").is_some());
-                        if inner.observation_cache.current().is_none() {
-                            inner.observation_subscribed = false;
-                            inner.observation_active_scan = false;
-                            inner.subscribed_observation_poi_id = None;
-                        } else {
-                            let changed = bridge_observation_to_location(&mut inner);
-                            if !changed.is_empty() {
-                                emit_state_change(&inner.state_listeners, &changed);
+                        inner.observation_clock.updates =
+                            inner.observation_clock.updates.wrapping_add(1);
+                        if inner.observation_subscribed
+                            && inner.observation_cache.current().is_some()
+                        {
+                            inner
+                                .observation_cache
+                                .apply_update(update, payload.get("ship_counts").is_some());
+                            if inner.observation_cache.current().is_none() {
+                                inner.observation_subscribed = false;
+                                inner.observation_active_scan = false;
+                                inner.subscribed_observation_poi_id = None;
+                            } else {
+                                let changed = bridge_observation_to_location(&mut inner);
+                                if !changed.is_empty() {
+                                    emit_state_change(&inner.state_listeners, &changed);
+                                }
                             }
                         }
                     }
@@ -2634,7 +3126,13 @@ fn apply_silent_subscription_drops(inner: &mut AccountInner) {
 
     if inner.observation_subscribed {
         if let Some(poi_id) = inner.subscribed_observation_poi_id.clone() {
-            if location_string(inner, "poi_id").as_deref() != Some(poi_id.as_str()) {
+            if location_string(inner, "poi_id").as_deref() != Some(poi_id.as_str())
+                || inner
+                    .observation_cache
+                    .current()
+                    .and_then(|v| v.system_id.as_deref())
+                    .is_some_and(|system| !inner.matches_location("system_id", system))
+            {
                 inner.observation_cache.clear();
                 inner.observation_subscribed = false;
                 inner.observation_active_scan = false;
@@ -2661,7 +3159,7 @@ fn bridge_observation_to_location(inner: &mut AccountInner) -> Vec<StateSection>
     let Value::Object(patch) = patch else {
         unreachable!()
     };
-    inner.cache.patch_section(StateSection::Location, patch)
+    inner.cache.patch_presence(patch)
 }
 
 fn location_string(inner: &AccountInner, key: &str) -> Option<String> {
@@ -2835,16 +3333,6 @@ async fn await_mutation_with_timeout(
             )))
         }
     }
-}
-
-fn finish_mutation(inner: &Arc<Mutex<AccountInner>>) {
-    let mut inner = inner.lock().expect("account");
-    while let Some(waiter) = inner.mutation_waiters.pop_front() {
-        if waiter.send(()).is_ok() {
-            return;
-        }
-    }
-    inner.mutation_active = false;
 }
 
 async fn await_query_receiver(

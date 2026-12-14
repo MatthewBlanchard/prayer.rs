@@ -323,8 +323,17 @@ impl RuntimeService {
             Ok(account) => account,
             Err(_) => return false,
         };
+        let Some((player, identity)) = account.authenticated_player() else {
+            return false;
+        };
+        if player.id.is_none() || player.id != state.bot.player.id {
+            return false;
+        }
         let response = match account
-            .refresh_storage(spacemolt_lib_rs::StorageTarget::Personal, station_id)
+            .refresh_storage(
+                spacemolt_lib_rs::StorageTarget::Personal,
+                station_id.clone(),
+            )
             .await
         {
             Ok(response) => response,
@@ -334,11 +343,16 @@ impl RuntimeService {
             }
         };
         let spacemolt_lib_rs::schema::StorageResponse::ViewStorageResponse(
-            spacemolt_lib_rs::schema::ViewStorageResponse { items, .. },
+            spacemolt_lib_rs::schema::ViewStorageResponse { items, base_id, .. },
         ) = response
         else {
             return false;
         };
+        if base_id != station_id
+            || account.authenticated_player().map(|(_, version)| version) != Some(identity)
+        {
+            return false;
+        }
         Arc::make_mut(&mut state.world.storage).insert(
             poi_id,
             items
@@ -359,13 +373,21 @@ impl RuntimeService {
         else {
             return false;
         };
-        let result = match self.spacemolt_account(id).await {
-            Ok(account) => account
-                .refresh_storage(spacemolt_lib_rs::StorageTarget::Faction, station_id.clone())
-                .await
-                .map_err(SdkError::from),
-            Err(err) => Err(err),
+        let Ok(account) = self.spacemolt_account(id).await else {
+            return false;
         };
+        let Some((player, identity)) = account.authenticated_player() else {
+            return false;
+        };
+        if player.id.is_none()
+            || player.id != state.bot.player.id
+            || player.faction_id.as_ref() != Some(&faction_id)
+        {
+            return false;
+        }
+        let result = account
+            .refresh_storage(spacemolt_lib_rs::StorageTarget::Faction, station_id.clone())
+            .await;
         let response = match result {
             Ok(value) => value,
             Err(err) => {
@@ -380,11 +402,16 @@ impl RuntimeService {
             }
         };
 
-        if let spacemolt_lib_rs::schema::StorageResponse::ViewFactionStorageResponse(
-            spacemolt_lib_rs::schema::ViewFactionStorageResponse { faction_id, .. },
-        ) = &response
+        let spacemolt_lib_rs::schema::StorageResponse::ViewFactionStorageResponse(view) = &response
+        else {
+            return false;
+        };
+        if view.base_id != station_id
+            || account.authenticated_player().map(|(_, version)| version) != Some(identity)
+            || view.faction_id != faction_id
+            || state.bot.player.faction_id.as_deref() != Some(&faction_id)
         {
-            state.bot.player.faction_id = Some(faction_id.clone());
+            return false;
         }
         state.world.faction_storage = Arc::new(faction_storage_items_from_view_response(&response));
         info!(

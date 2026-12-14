@@ -113,7 +113,16 @@ fn prerequisites() -> Result<()> {
 
 fn bootstrap(root: &Path) -> Result<()> {
     validate_version("cargo", &["--version"], 1, 88, None)?;
-    validate_version("node", &["--version"], 22, 0, None)?;
+    validate_version("node", &["--version"], 22, 13, None)?;
+    run(
+        "node",
+        &[
+            "--input-type=module",
+            "-e",
+            "import { DatabaseSync } from 'node:sqlite'",
+        ],
+    )
+    .context("the reference server requires Node with built-in SQLite enabled")?;
     validate_version(NPM, &["--version"], 10, 0, Some(12))?;
     let sdk = root.join("prayer-sdk-ts");
     run_in(sdk.clone(), NPM, &["ci"])?;

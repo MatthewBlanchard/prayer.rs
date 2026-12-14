@@ -12,13 +12,29 @@ from typing import Any, Generic, TypeVar
 import httpx
 
 from .actions import Action
-from .errors import PrayerCompatibilityError
+from .errors import PrayerApiError, PrayerCompatibilityError, PrayerConnectionError, PrayerTimeoutError
 from .generated.api import PrayerApi
 from .generated.models import Meta
-from .transport import RequestOptions, Transport
+from .transport import RequestOptions, Transport, _wire
 
 T = TypeVar("T", bound=Mapping[str, Any])
 StatusCallback = Callable[[T], None | Awaitable[None]]
+
+
+R = TypeVar("R")
+
+
+async def _recover(read: Callable[[], Awaitable[R]], *, follow: bool = False) -> R:
+    attempt = 0
+    while True:
+        try:
+            return await read()
+        except (PrayerConnectionError, PrayerApiError) as error:
+            if (attempt == 5 and not follow) or (isinstance(error, PrayerApiError) and not error.retryable):
+                raise
+            hint = (error.retry_after_ms or 0) if isinstance(error, PrayerApiError) else 0
+            await asyncio.sleep(max(hint / 1000, min(2, 0.1 * 2**attempt)))
+            attempt = min(5, attempt + 1)
 
 
 class Prayer:
@@ -34,11 +50,16 @@ class Prayer:
                       headers: Mapping[str, str] | None = None,
                       timeout: float | httpx.Timeout = 30.0,
                       client: httpx.AsyncClient | None = None,
+                      startup_timeout: float = 120.0,
                       close_client: bool | None = None) -> Prayer:
         prayer = cls(Transport(base_url, token=token, headers=headers, timeout=timeout,
                                client=client, close_client=close_client))
         try:
-            raw = await prayer.advanced.api.get_meta()
+            try:
+                async with asyncio.timeout(startup_timeout):
+                    raw = await _recover(prayer.advanced.api.get_meta, follow=True)
+            except TimeoutError as error:
+                raise PrayerTimeoutError(startup_timeout * 1000, error) from error
             prayer.meta = Meta.model_validate(raw)
             if prayer.meta.api_version.split(".", 1)[0] != "1":
                 raise PrayerCompatibilityError(f"Unsupported Prayer API {prayer.meta.api_version}")
@@ -51,13 +72,25 @@ class Prayer:
     async def __aexit__(self, *_: object) -> None: await self.aclose()
     async def aclose(self) -> None: await self._transport.aclose()
 
+    async def readiness(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
+        return _freeze(await self._transport.request("GET", "ready", options=options))
+
+    async def wait_for_bot(self, selector: str, *, options: RequestOptions | None = None) -> Bot:
+        delay = 0.25
+        while True:
+            bot = await _recover(lambda: self.bot(selector, options=options))
+            if bot.summary["connection"] == "connected":
+                return bot
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 5)
+
     async def bots(self, *, options: RequestOptions | None = None) -> tuple[Mapping[str, Any], ...]:
         raw = await self.advanced.api.list_bots(options=options)
         values = raw.get("bots", raw) if isinstance(raw, dict) else raw
         return tuple(_freeze(item) for item in values)
 
     async def bot(self, selector: str, *, options: RequestOptions | None = None) -> Bot:
-        return Bot(self, _freeze(await self.advanced.api.get_bot(selector, options=options)))
+        return Bot(self, _freeze(await _recover(lambda: self.advanced.api.get_bot(selector, options=options))))
 
     async def get_watched_market_book(
         self, poi_id: str, base_id: str, item_id: str, eligible_bot_ids: list[str] | tuple[str, ...],
@@ -132,14 +165,22 @@ class Bot:
                             options: RequestOptions | None = None) -> ActionRun:
         key = _idempotency_key(idempotency_key)
         items = list(actions) if isinstance(actions, (list, tuple)) else [actions]
-        raw = await self._prayer.advanced.api.start_action_run(
-            self.id, {"actions": items}, idempotency_key=key, options=options)
+        body = {"actions": _wire(items)}
+        raw = await _recover(lambda: self._prayer.advanced.api.start_action_run(
+            self.id, body, idempotency_key=key, options=options))
         return ActionRun(self._prayer.advanced.api, _freeze(raw), key)
 
     start = start_actions
 
+    async def reattach_actions(self, key: str, actions: Action | list[Action] | tuple[Action, ...], *,
+                               options: RequestOptions | None = None) -> ActionRun:
+        return await self.start_actions(actions, idempotency_key=key, options=options)
+
+    async def reattach_script(self, key: str, script: str, *, options: RequestOptions | None = None) -> ScriptRun:
+        return await self.start_script(script, idempotency_key=key, options=options)
+
     async def action_run(self, run_id: str, *, options: RequestOptions | None = None) -> ActionRun:
-        raw = await self._prayer.advanced.api.get_action_run(self.id, run_id, options=options)
+        raw = await _recover(lambda: self._prayer.advanced.api.get_action_run(self.id, run_id, options=options))
         return ActionRun(self._prayer.advanced.api, _freeze(raw))
 
     async def execute(self, actions: Action | list[Action] | tuple[Action, ...], *,
@@ -163,12 +204,12 @@ class Bot:
     async def start_script(self, script: str, *, idempotency_key: str | None = None,
                            options: RequestOptions | None = None) -> ScriptRun:
         key = _idempotency_key(idempotency_key)
-        raw = await self._prayer.advanced.api.start_script_run(
-            self.id, {"script": script}, idempotency_key=key, options=options)
+        raw = await _recover(lambda: self._prayer.advanced.api.start_script_run(
+            self.id, {"script": script}, idempotency_key=key, options=options))
         return ScriptRun(self._prayer.advanced.api, _freeze(raw), key)
 
     async def script_run(self, run_id: str, *, options: RequestOptions | None = None) -> ScriptRun:
-        raw = await self._prayer.advanced.api.get_script_run(self.id, run_id, options=options)
+        raw = await _recover(lambda: self._prayer.advanced.api.get_script_run(self.id, run_id, options=options))
         return ScriptRun(self._prayer.advanced.api, _freeze(raw))
 
 
@@ -184,6 +225,9 @@ class Run(Generic[T]):
     @property
     def snapshot(self) -> T: return self._current
     @property
+    def progress(self) -> Mapping[str, Any] | None:
+        return self._current.get("progress")
+    @property
     def is_terminal(self) -> bool: return self._current["status"] != "running"
     @property
     def succeeded(self) -> bool: return self._current["status"] == "succeeded"
@@ -197,13 +241,21 @@ class Run(Generic[T]):
         outcome = self._current.get("outcome", {})
         return outcome.get("message", outcome.get("reason"))
     async def wait(self, *, poll_interval: float = 0.25, on_status: StatusCallback[T] | None = None,
-                   options: RequestOptions | None = None) -> T:
-        while not self.is_terminal:
-            await asyncio.sleep(poll_interval)
-            await self.status(options=options)
-            if on_status:
+                   options: RequestOptions | None = None, follow_recovery: bool = False) -> T:
+        previous = None
+        checks = 0
+        while not self.is_terminal or ((self.progress or {}).get("disposition") == "reconcile" and (checks < 4 or (follow_recovery and (self.progress or {}).get("transfer")))):
+            interval = poll_interval
+            if (self.progress or {}).get("disposition") == "reconcile":
+                interval = min(15, 0.25 * 2**min(6, checks))
+                checks += 1
+            await asyncio.sleep(interval)
+            await _recover(lambda: self.status(options=options), follow=follow_recovery)
+            revision = (self._current["status"], self._current.get("runVersion"), self.progress)
+            if on_status and previous != revision:
                 result = on_status(self._current)
                 if inspect.isawaitable(result): await result
+            previous = revision
         return self._current
 
 

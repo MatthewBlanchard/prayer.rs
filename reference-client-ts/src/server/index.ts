@@ -16,6 +16,7 @@ import { SquadStore } from "./squads.js";
 import { registerSquadRoutes } from "./routes/squads.js";
 import { registerRoutingRoutes } from "./routes/routing.js";
 import { discoverPlugins } from "./plugins/registry.js";
+import { identities } from "./job-runner/identities.js";
 import { FuelWatcher } from "./fuel-watcher.js";
 
 // ---------------------------------------------------------------------------
@@ -24,32 +25,47 @@ import { FuelWatcher } from "./fuel-watcher.js";
 
 async function main(): Promise<void> {
   const { prayerApiUrl, port } = parseArgs();
+  const jobRunStore = new JobRunStore(JOB_RUNS_PATH);
+  await jobRunStore.claim();
   const archivedLegacyJobs = await archiveLegacyJobs(JOBS_PATH);
   if (archivedLegacyJobs) {
     console.warn(`Archived legacy squad conversations at ${archivedLegacyJobs}; they were not converted into executable jobs.`);
   }
-  const prayer = await Prayer.connect({ baseUrl: prayerApiUrl });
-  const fuelWatcher = new FuelWatcher(prayer);
-  fuelWatcher.start();
+  const startup = new AbortController();
+  const cancel = () => startup.abort();
+  process.once("SIGINT", cancel);
+  process.once("SIGTERM", cancel);
+  const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(180_000)]);
+  const prayer = await Prayer.connect({
+    baseUrl: prayerApiUrl,
+    token: process.env["PRAYER_CLIENT_API_TOKEN"],
+    signal: startup.signal,
+    startupTimeoutMs: 150_000,
+  });
   const sse = new SseHub();
   const productionPlugins = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../plugin-runtime/plugins");
   const pluginRegistry = await discoverPlugins(import.meta.url.includes("/dist/server/") ? productionPlugins : path.resolve("plugins"));
   console.log(`Loaded ${pluginRegistry.plugins.length} plugin(s): ${pluginRegistry.plugins.map((plugin) => plugin.id).join(", ") || "none"}`);
-  const jobRunStore = new JobRunStore(JOB_RUNS_PATH);
-  await jobRunStore.load();
   const squadStore = new SquadStore(SQUADS_PATH, JOBS_PATH);
   await squadStore.load();
-  const fleetIdentities = new Map((await prayer.bots()).flatMap((bot) => [[bot.botId, bot.botId], ...(bot.name ? [[bot.name, bot.botId] as const] : [])]));
+  const fleet = await prayer.bots({ signal, followRecovery: true });
+  const resolve = identities(fleet);
   for (const squad of squadStore.list()) {
-    const stableBotIds = squad.botIds.map((id) => fleetIdentities.get(id) ?? id);
+    const stableBotIds = squad.botIds.map(resolve);
     if (stableBotIds.some((id, index) => id !== squad.botIds[index])) await squadStore.update(squad.id, { botIds: stableBotIds });
   }
-  const jobSupervisor = new JobSupervisor(
-    prayer,
-    jobRunStore,
-    (run) => sse.broadcast({ type: "job_run_updated", run }),
-    pluginRegistry,
-  );
+  const jobSupervisor = new JobSupervisor(prayer, jobRunStore, (run) => sse.broadcast({ type: "job_run_updated", run }), pluginRegistry);
+  const profilePath = process.env.PRAYER_LOCAL_JOB_PROFILE;
+  if (profilePath && process.platform !== "win32")
+    process.on("SIGHUP", () => {
+      void import("node:fs/promises")
+        .then(async ({ readFile }) => {
+          const [generation, mode] = (await readFile(profilePath, "utf8")).trim().split(" ");
+          if (mode !== "standard" && mode !== "patient") throw new Error("unknown turn profile");
+          await jobSupervisor.selectProfile(Number(generation), mode);
+        })
+        .catch((error) => console.error("Rejected turn profile", error));
+    });
   // ---------------------------------------------------------------------------
   // Express app
   // ---------------------------------------------------------------------------
@@ -95,7 +111,11 @@ async function main(): Promise<void> {
 
   registerConfigRoutes(app, { prayerApiUrl });
 
-  await jobSupervisor.recover();
+  await jobSupervisor.recover(fleet, signal);
+  process.off("SIGINT", cancel);
+  process.off("SIGTERM", cancel);
+  const fuelWatcher = new FuelWatcher(prayer, jobSupervisor);
+  fuelWatcher.start();
   app.listen(port, () => {
     console.log(`reference-client-ts running at http://localhost:${port}`);
   });

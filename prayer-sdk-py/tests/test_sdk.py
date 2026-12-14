@@ -98,13 +98,13 @@ async def test_timeout_connection_and_cancellation_are_distinct() -> None:
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("late", request=request)
     with pytest.raises(PrayerTimeoutError):
-        await Prayer.connect("http://test", client=httpx.AsyncClient(transport=Timeout()))
+        await Prayer.connect("http://test", startup_timeout=0.15, client=httpx.AsyncClient(transport=Timeout()))
 
     class Offline(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("offline", request=request)
     with pytest.raises(PrayerConnectionError):
-        await Prayer.connect("http://test", client=httpx.AsyncClient(transport=Offline()))
+        await Prayer.connect("http://test", startup_timeout=0.15, client=httpx.AsyncClient(transport=Offline()))
 
     async def cancelled(request: httpx.Request) -> httpx.Response:
         raise asyncio.CancelledError
@@ -213,3 +213,66 @@ async def test_watched_market_book_is_a_single_uncached_read() -> None:
             await prayer.get_watched_market_book("p", "b", "sample", ("reader",))
         assert exc.value.code == "rate_limited" and exc.value.retry_after_ms == 125
         assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_recover_key_and_follow_late_receipt_without_reissuing_effect() -> None:
+    writes: list[tuple[str, bytes]] = []
+    polls = 0
+    events: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        if request.url.path.endswith("/meta"):
+            return response(META)
+        if request.url.path.endswith("/bots/a"):
+            return response({"botId": "a", "connection": "connected"})
+        snapshot = {"botId": "a", "runId": "original", "status": "running", "runVersion": 1}
+        if request.method == "POST":
+            writes.append((request.headers["Idempotency-Key"], request.content))
+            if len(writes) == 1:
+                raise httpx.ReadError("lost reply", request=request)
+            return response(snapshot)
+        assert request.url.path.endswith("/action-runs/original")
+        polls += 1
+        if polls < 3:
+            return response(snapshot)
+        if polls == 3:
+            return response({**snapshot, "status": "failed", "progress": {"disposition": "reconcile"}})
+        return response({**snapshot, "status": "succeeded", "progress": {"disposition": "complete"}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        prayer = await Prayer.connect("http://example.invalid/", client=client)
+        bot = await prayer.bot("a")
+        run = await bot.reattach_actions("same", dock())
+        result = await run.wait(poll_interval=0, on_status=lambda state: events.append(state["status"]))
+        assert result["status"] == "succeeded"
+        assert len(writes) == 2 and writes[0] == writes[1] and writes[0][0] == "same"
+        assert events == ["running", "failed", "succeeded"]
+        assert polls == 4
+
+
+def test_error_disposition_is_not_derived_from_message() -> None:
+    error = PrayerApiError.from_envelope(409, {"error": {
+        "code": "unresolved_effect", "message": "opaque", "disposition": "reconcile"}})
+    assert error.disposition == "reconcile" and not error.retryable
+
+@pytest.mark.asyncio
+async def test_maintenance_startup_and_cancel() -> None:
+    calls = 0
+    async def reply(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls < 7:
+            raise httpx.ConnectError("maintenance", request=request)
+        return httpx.Response(200, json={"apiVersion":"1.0","serverVersion":"test","actionSchemaVersion":5,"capabilities":[]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        await Prayer.connect("http://test", client=client, startup_timeout=10)
+        assert calls == 7
+        calls = 0
+        task = asyncio.create_task(Prayer.connect("http://test", client=client))
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert calls == 1

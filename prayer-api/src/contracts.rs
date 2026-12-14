@@ -143,6 +143,8 @@ pub struct V1CancelRequest {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct V1RunIdentity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<prayer_sdk::RunProgress>,
     pub run_id: String,
     pub bot_id: String,
     pub run_version: u64,
@@ -216,6 +218,7 @@ pub struct V1ErrorEnvelope {
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct V1ErrorDetail {
+    pub disposition: prayer_sdk::Disposition,
     pub code: String,
     pub message: String,
     pub retryable: bool,

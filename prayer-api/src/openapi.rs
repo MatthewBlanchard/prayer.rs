@@ -90,6 +90,13 @@ pub fn openapi_v1() -> Value {
     receipt["responses"]["401"] = errors["401"].clone();
     receipt["responses"]["422"] = errors["422"].clone();
     receipt["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1}}]);
+    let mut script_receipt = receipt.clone();
+    script_receipt["operationId"] = json!("getScriptRunReceipt");
+    script_receipt["summary"] = json!("Look up the original script run by key");
+    paths.insert(
+        "/api/v1/bots/{botId}/script-run-receipt".into(),
+        json!({"get":script_receipt}),
+    );
     paths.insert(
         "/api/v1/bots/{botId}/action-run-receipt".into(),
         json!({"get":receipt}),
@@ -470,7 +477,7 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 36);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 37);
         assert_eq!(
             schema["paths"]["/api/v1/bots/{botId}/action-run-receipt"]["get"]["operationId"],
             "getActionRunReceipt"
@@ -543,6 +550,7 @@ mod tests {
     #[test]
     fn typed_run_serialization_matches_discriminated_openapi_contracts() {
         let identity = crate::contracts::V1RunIdentity {
+            progress: None,
             run_id: "run-1".into(),
             bot_id: "bot-1".into(),
             run_version: 2,

@@ -61,9 +61,27 @@ impl SocketFactory for TokioWebSocketFactory {
             let closed = Arc::new(AtomicBool::new(false));
 
             let callbacks_for_read = callbacks.clone();
+            let callbacks_for_write = callbacks.clone();
+            let closed_for_write = closed.clone();
+            let writer = tokio::spawn(async move {
+                if let Err(err) =
+                    write_with_heartbeat(&mut write, rx, std::time::Duration::from_secs(15)).await
+                {
+                    notify_close_once(&callbacks_for_write, &closed_for_write, err);
+                }
+            });
             let closed_for_read = Arc::clone(&closed);
             tokio::spawn(async move {
-                while let Some(next) = read.next().await {
+                struct StopWriter(tokio::task::JoinHandle<()>);
+                impl Drop for StopWriter {
+                    fn drop(&mut self) {
+                        self.0.abort();
+                    }
+                }
+                let _writer = StopWriter(writer);
+                while let Ok(Some(next)) =
+                    tokio::time::timeout(std::time::Duration::from_secs(75), read.next()).await
+                {
                     match next {
                         Ok(Message::Text(text)) => callbacks_for_read.raw_message(&text),
                         Ok(Message::Binary(bytes)) => {
@@ -95,18 +113,6 @@ impl SocketFactory for TokioWebSocketFactory {
                     &closed_for_read,
                     ConnectionClosedError::new("WebSocket connection closed", None, None),
                 );
-            });
-
-            let callbacks_for_write = callbacks;
-            let closed_for_write = Arc::clone(&closed);
-            tokio::spawn(async move {
-                if let Err(err) = write_queue(&mut write, rx).await {
-                    notify_close_once(
-                        &callbacks_for_write,
-                        &closed_for_write,
-                        connection_error_from_tungstenite(err),
-                    );
-                }
             });
 
             Ok(socket)
@@ -161,6 +167,33 @@ impl<S: Sink<Message> + Unpin> Sink<Outbound> for GuardedSocket<S> {
     }
 }
 
+async fn write_with_heartbeat<S: Sink<Outbound, Error = TungsteniteError> + Unpin>(
+    write: &mut S,
+    mut rx: mpsc::UnboundedReceiver<Outbound>,
+    write_limit: std::time::Duration,
+) -> Result<(), ConnectionClosedError> {
+    use tokio::time::{timeout, Duration};
+    loop {
+        let frame = match timeout(Duration::from_secs(25), rx.recv()).await {
+            Ok(None) => return Ok(()),
+            Ok(Some(frame)) => frame,
+            Err(_) => Outbound {
+                message: Message::Ping(Vec::new()),
+                scope: None,
+            },
+        };
+        let close = frame.message.is_close();
+        timeout(write_limit, write.send(frame))
+            .await
+            .map_err(|_| ConnectionClosedError::new("socket write stalled", None, None))?
+            .map_err(connection_error_from_tungstenite)?;
+        if close {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn write_queue<S: Sink<Outbound> + Unpin>(
     write: &mut S,
     mut rx: mpsc::UnboundedReceiver<Outbound>,
@@ -355,4 +388,21 @@ pub fn delayed_socket() -> (
         frames
     };
     (socket, drain)
+}
+
+#[tokio::test]
+async fn write_stall_exits_instead_of_holding_the_socket() {
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(Outbound {
+        message: Message::Ping(Vec::new()),
+        scope: None,
+    })
+    .unwrap();
+    let mut sink = Box::pin(futures_util::sink::unfold((), |(), _: Outbound| {
+        std::future::pending::<Result<(), TungsteniteError>>()
+    }));
+    let error = write_with_heartbeat(&mut sink, rx, std::time::Duration::from_millis(10))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("stalled"));
 }

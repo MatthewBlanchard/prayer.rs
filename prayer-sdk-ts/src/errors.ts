@@ -1,12 +1,18 @@
 import type { ErrorEnvelope } from "./generated/types.js";
 
 export class PrayerApiError extends Error {
+  disposition?: ErrorEnvelope["error"]["disposition"];
   readonly retryAfterMs?: number;
   constructor(public readonly status: number, public readonly code: string, message: string, public readonly retryable: boolean, public readonly details?: unknown, public readonly requestId?: string, options?: ErrorOptions) {
     super(message, options); this.name = "PrayerApiError";
     this.retryAfterMs = retryAfter(details);
   }
   static from(status: number, body: ErrorEnvelope): PrayerApiError {
+    const error = this.classify(status, body);
+    error.disposition = body.error.disposition;
+    return error;
+  }
+  private static classify(status: number, body: ErrorEnvelope): PrayerApiError {
     if (body.error.code === "lane_busy") return new LaneBusyError(status, body);
     if (status === 400 || body.error.code === "validation" || body.error.code === "bad_request") return new PrayerValidationError(status, body);
     if (status === 401 || status === 403) return new PrayerAuthenticationError(status, body);

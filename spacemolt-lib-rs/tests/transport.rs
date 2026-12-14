@@ -828,3 +828,39 @@ fn json_frame(kind: &str, payload: Value) -> String {
     })
     .expect("frame")
 }
+
+#[tokio::test]
+async fn station_and_storage_family_are_bound_to_request() {
+    use spacemolt_lib_rs::account::StorageTarget::*;
+    let (account, socket) = connected().await;
+    socket.server_send(RawFrame {
+        kind: "logged_in".into(),
+        request_id: None,
+        payload: Some(json!({"player":{"id":"p","faction_id":"team"}})),
+    });
+    let personal = json!({"action":"view_storage","base_id":"a","items":[],"ships":[],"locations":[],"hint":""});
+    let faction = json!({"action":"view_faction_storage","base_id":"a","buckets":[],"faction_id":"other","faction_name":"other","faction_tag":"tag","credits":0,"items":[],"recent_activity":[],"hint":""});
+    let mut matching = faction.clone();
+    matching["faction_id"] = "team".into();
+    for (target, station, reply, ok) in [
+        (Personal, "b", personal.clone(), false),
+        (Personal, "a", faction.clone(), false),
+        (Faction, "a", personal.clone(), false),
+        (Faction, "a", faction, false),
+        (Personal, "a", personal, true),
+        (Faction, "b", matching.clone(), false),
+        (Faction, "a", matching, true),
+    ] {
+        let n = socket.sent().len();
+        let task = tokio::spawn(account.refresh_storage(target, station));
+        wait_for_sent_len(&socket, n + 1).await;
+        socket.server_send(RawFrame {
+            kind: "result".into(),
+            request_id: Some(socket.last_request_id()),
+            payload: Some(json!({"result":"ok","structuredContent":reply})),
+        });
+        let result = task.await.unwrap();
+        assert_eq!(result.is_ok(), ok, "{result:?}");
+        assert_eq!(account.storage(target, station).is_some(), ok);
+    }
+}

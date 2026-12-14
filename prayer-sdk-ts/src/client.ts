@@ -1,6 +1,6 @@
 import type { Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse, WorldState } from "./generated/types.js";
 import type { StateSnapshot, WorldStateUpdate } from "./conveniences.js";
-import { PrayerCompatibilityError } from "./errors.js";
+import { PrayerTimeoutError, PrayerAbortError, PrayerCompatibilityError, PrayerConnectionError, PrayerApiError } from "./errors.js";
 import { Transport, type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
 
@@ -14,6 +14,22 @@ export interface RouteOptions { safe?: boolean }
 export type RouteRequest = RouteQuery;
 export type AuthoritativeRoute = CachedRouteSelection;
 
+export interface Readiness { ready: boolean; revision: { name: string; generation: number; owner: string; schema: number }; failed: boolean }
+
+// The caller captures one immutable request. Never wrap registration, overrides,
+// cancellation, or an upstream command in this recovery policy.
+async function recover<T>(read: () => Promise<T>, options?: RequestOptions): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await read(); }
+    catch (error) {
+      const transient = error instanceof PrayerConnectionError || (error instanceof PrayerApiError && error.retryable);
+      if (!transient || (attempt >= 5 && !options?.followRecovery)) throw error;
+      const hint = error instanceof PrayerApiError ? error.retryAfterMs : undefined;
+      await delay(Math.max(hint ?? 0, Math.min(2000, 100 * 2 ** attempt)), options?.signal);
+    }
+  }
+}
+
 export class Prayer {
   private readonly transport: Transport;
   readonly advanced: PrayerAdvanced;
@@ -21,18 +37,52 @@ export class Prayer {
   private stateCache: StateSnapshot | undefined;
   private constructor(options: TransportOptions) { this.transport = new Transport(options); this.advanced = Object.freeze({ api: new PrayerApi(this.transport) }); }
   static async connect(options: TransportOptions): Promise<Prayer> {
-    const prayer = new Prayer(options); const meta = await prayer.api.getMeta();
+    const prayer = new Prayer(options);
+    const deadline = AbortSignal.timeout(options.startupTimeoutMs ?? 120_000);
+    const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+    const meta = await recover(() => prayer.api.getMeta({ signal }), { signal, followRecovery: true }).catch((error: unknown) => {
+      if (options.signal?.aborted) throw new PrayerAbortError(options.signal.reason);
+      if (deadline.aborted) throw new PrayerTimeoutError(options.startupTimeoutMs ?? 120_000, error);
+      throw error;
+    });
     if (meta.apiVersion.split(".")[0] !== "1") throw new PrayerCompatibilityError(`Unsupported Prayer API ${meta.apiVersion}`);
     return prayer;
   }
-  async bots(options?: RequestOptions): Promise<BotSummary[]> { return this.api.listBots(options); }
+  async lookupRun(botId: string, kind: "actions" | "script", key: string, payload: ActionInput | string, options?: RequestOptions): Promise<string | null> {
+    if ((kind === "script") !== (typeof payload === "string")) throw new Error("receipt kind changed");
+    const body = JSON.stringify(typeof payload === "string" ? { script: payload } : { actions: Array.isArray(payload) ? payload : [payload] });
+    const path = `api/v1/bots/${encodeURIComponent(botId)}/${kind === "actions" ? "action" : "script"}-run-receipt`;
+    const receipt = await recover(() => this.transport.request<{ botId: string; runId: string | null; intentVerified: boolean }>(
+      path, { method: "QUERY", redirect: "error", headers: { "Idempotency-Key": key }, body }, options), options);
+    if (receipt.botId !== botId) throw new Error("receipt identity changed");
+    if (receipt.runId === null) return null;
+    if (receipt.intentVerified !== true || !receipt.runId) throw new Error("unverified receipt intent");
+    return receipt.runId;
+  }
+  async readiness(options?: RequestOptions): Promise<Readiness> {
+    return this.transport.request<Readiness>("ready", {}, options);
+  }
+  async waitForBot(id: string, options?: RequestOptions): Promise<Bot> {
+    for (let attempt = 0; ; attempt++) {
+      const summary = await recover(() => this.api.getBot(id, options), options);
+      if (summary.connection === "connected") return new Bot(this.api, summary, (o) => this.state(o));
+      await delay(Math.min(5000, 250 * 2 ** attempt), options?.signal);
+    }
+  }
+  async bots(options?: RequestOptions): Promise<BotSummary[]> { return recover(() => this.api.listBots(options), options); }
   async route(from: string, to: string, options: RouteOptions = {}, requestOptions?: RequestOptions): Promise<AuthoritativeRoute | null> {
     return (await this.routes([{ from, to }], options, requestOptions))[0] ?? null;
   }
   async routes(routes: readonly RouteRequest[], options: RouteOptions = {}, requestOptions?: RequestOptions): Promise<Array<AuthoritativeRoute | null>> {
     return (await this.api.selectRoutes({ routes: [...routes], safe: options.safe ?? true }, requestOptions)).routes;
   }
+  private stateTail: Promise<void> = Promise.resolve();
   async state(options?: RequestOptions): Promise<StateSnapshot> {
+    const next = this.stateTail.then(() => this.loadState(options));
+    this.stateTail = next.then(() => undefined, () => undefined);
+    return next;
+  }
+  private async loadState(options?: RequestOptions): Promise<StateSnapshot> {
     const versions = this.stateCache?.versions;
     const response = await this.api.getState(versions && {
       fleetVersion: versions.fleet, worldVersion: versions.world, mapVersion: versions.map,
@@ -60,7 +110,7 @@ export class Prayer {
     return this.stateCache;
   }
   async bot(selector: string, options?: RequestOptions): Promise<Bot> {
-    const summary = await this.api.getBot(selector, options); return new Bot(this.api, summary, (stateOptions) => this.state(stateOptions));
+    const summary = await recover(()=>this.api.getBot(selector, options), options); return new Bot(this.api, summary, (stateOptions) => this.state(stateOptions));
   }
 }
 
@@ -107,13 +157,20 @@ export class Bot {
   async halt(reason?: string, options?: RequestOptions): Promise<void> { await this.api.haltBot(this.id, reason ? { reason } : undefined, options); }
   async startActions(actions: ActionInput, options: SubmitOptions = {}): Promise<ActionRun> {
     const idempotencyKey = effectiveIdempotencyKey(options.idempotencyKey);
-    const response = await this.api.startActionRun(this.id, { actions: Array.isArray(actions) ? [...actions] : [actions as Action] }, idempotencyKey, options);
+    const body = structuredClone({ actions: Array.isArray(actions) ? [...actions] : [actions as Action] });
+    const response = await recover(() => this.api.startActionRun(this.id, body, idempotencyKey, options), options);
     return new ActionRun(this.api, response, idempotencyKey);
+  }
+  async reattachActions(key: string, actions: ActionInput, options?: RequestOptions): Promise<ActionRun> {
+    return this.startActions(actions, { ...options, idempotencyKey: key });
+  }
+  async reattachScript(key: string, script: string, options?: RequestOptions): Promise<ScriptRun> {
+    return this.startScript(script, { ...options, idempotencyKey: key });
   }
   /** @deprecated Prefer the explicit `startActions` name. */
   async start(actions: ActionInput, options: SubmitOptions = {}): Promise<ActionRun> { return this.startActions(actions, options); }
   async actionRun(runId: string, options?: RequestOptions): Promise<ActionRun> {
-    return new ActionRun(this.api, await this.api.getActionRun(this.id, runId, options));
+    return new ActionRun(this.api, await recover(()=>this.api.getActionRun(this.id, runId, options),options));
   }
   async execute(actions: ActionInput, options: ExecuteOptions = {}): Promise<ActionRunResponse> {
     return (await this.startActions(actions, options)).wait(options);
@@ -132,11 +189,11 @@ export class Bot {
   }
   async startScript(script: string, options: SubmitOptions = {}): Promise<ScriptRun> {
     const idempotencyKey = effectiveIdempotencyKey(options.idempotencyKey);
-    const response = await this.api.startScriptRun(this.id, { script }, idempotencyKey, options);
+    const response = await recover(() => this.api.startScriptRun(this.id, { script }, idempotencyKey, options), options);
     return new ScriptRun(this.api, response, idempotencyKey);
   }
   async scriptRun(runId: string, options?: RequestOptions): Promise<ScriptRun> {
-    return new ScriptRun(this.api, await this.api.getScriptRun(this.id, runId, options));
+    return new ScriptRun(this.api, await recover(()=>this.api.getScriptRun(this.id, runId, options),options));
   }
 }
 
@@ -151,7 +208,20 @@ abstract class Run<T extends ActionRunResponse | ScriptRunResponse> {
   }
   abstract get errorMessage(): string | undefined;
   abstract status(options?: RequestOptions): Promise<T>;
-  async wait(options: WaitOptions<T> = {}): Promise<T> { while (this.current.status === "running") { await delay(options.pollMs ?? 250, options.signal); await this.status(options); await options.onStatus?.(this.current); } return this.current; }
+  get progress() { return this.current.progress; }
+  async wait(options: WaitOptions<T> = {}): Promise<T> {
+    let previous: string | undefined;
+    let checks=0;
+    while (this.current.status === "running" || (this.progress?.disposition === "reconcile" && (checks < 4 || (options.followRecovery && !!this.progress.transfer)))) {
+      const interval = this.progress?.disposition === "reconcile" ? Math.min(15_000, 250 * 2 ** checks++) : options.pollMs ?? 250;
+      await delay(interval, options.signal);
+      await recover(() => this.status(options), options);
+      const revision = JSON.stringify([this.current.status, this.current.runVersion, this.progress]);
+      if (revision !== previous) await options.onStatus?.(this.current);
+      previous = revision;
+    }
+    return this.current;
+  }
   abstract cancel(reason?: string, options?: RequestOptions): Promise<T>;
 }
 export class ActionRun extends Run<ActionRunResponse> {

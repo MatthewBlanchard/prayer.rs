@@ -598,8 +598,6 @@ pub struct RuntimeService {
     session_labels: RwLock<HashMap<String, Uuid>>,
     session_summary_cache: ParkingMutex<HashMap<Uuid, SessionSummary>>,
     active_script_runs: Arc<ParkingMutex<HashMap<Uuid, ScriptRunInfo>>>,
-    action_run_history:
-        ParkingMutex<HashMap<(Uuid, String), prayer_runtime::execution::PersistedActionRun>>,
     spacemolt_client: Arc<SpacemoltClient>,
     spacemolt_base_url: String,
     canonical_catalog_gate: Mutex<()>,
@@ -679,6 +677,7 @@ impl RuntimeService {
                 sessions: Arc::clone(&sessions),
                 session_state_path: session_state_path.clone(),
                 persistence_telemetry: Arc::clone(&persistence_telemetry),
+                #[cfg(test)]
                 writer: Mutex::new(()),
             }),
             sessions,
@@ -689,7 +688,7 @@ impl RuntimeService {
             session_labels: RwLock::new(HashMap::new()),
             session_summary_cache: ParkingMutex::new(HashMap::new()),
             active_script_runs: Arc::new(ParkingMutex::new(HashMap::new())),
-            action_run_history: ParkingMutex::new(HashMap::new()),
+
             spacemolt_client,
             spacemolt_base_url,
             canonical_catalog_gate: Mutex::new(()),

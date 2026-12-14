@@ -164,6 +164,11 @@ class PrayerApi:
         query = None
         return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
+    async def get_script_run_receipt(self, bot_id: Any, idempotency_key: Any, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/bots/{bot_id}/script-run-receipt'.format(bot_id=quote(str(bot_id), safe=''))
+        query = None
+        return await self._transport.request('GET', path, query=query, json=None, headers={'Idempotency-Key': idempotency_key}, options=options)
+
     async def start_script_run(self, bot_id: Any, body: Any, idempotency_key: Any = None, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/bots/{bot_id}/script-runs'.format(bot_id=quote(str(bot_id), safe=''))
         query = None

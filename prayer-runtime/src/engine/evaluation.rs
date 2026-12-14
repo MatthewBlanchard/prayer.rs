@@ -824,6 +824,46 @@ impl RuntimeEngine {
         Ok(self.action_run.clone())
     }
 
+    /// Install a proven final storage receipt without re-running the planner.
+    /// Only the exact final normal action can close the batch this way.
+    pub fn reconcile_final_transfer(
+        &mut self,
+        id: &RunId,
+        action: &prayer_actions::ActionEnvelope,
+    ) -> Result<bool, EngineError> {
+        let Some(run) = self
+            .action_run
+            .as_mut()
+            .filter(|r| &r.run_id == id && r.actions.last() == Some(action))
+        else {
+            return Ok(false);
+        };
+        if !matches!(action.action, prayer_actions::Action::Transfer(_)) {
+            return Ok(false);
+        }
+        if run.outcome.is_none() {
+            let lane = self.scheduler.snapshot();
+            if lane.interrupt.is_some()
+                || !lane.pending.is_empty()
+                || lane.running.as_ref().map(|r| &r.envelope) != Some(action)
+            {
+                return Ok(false);
+            }
+            self.scheduler
+                .complete(Lane::Normal, prayer_actions::ActionOutcome::Succeeded)
+                .map_err(|err| EngineError::InvalidState(err.to_string()))?;
+            if let Some(claim) = self.queue_claim.take() {
+                self.scheduler
+                    .release(&claim)
+                    .map_err(|err| EngineError::InvalidState(err.to_string()))?;
+            }
+        } else if !matches!(run.outcome, Some(ActionBatchOutcome::Failed { .. })) {
+            return Ok(false);
+        }
+        run.outcome = Some(ActionBatchOutcome::Succeeded);
+        Ok(true)
+    }
+
     /// Stop all runtime execution and leave the scheduler immediately reusable.
     pub fn halt(&mut self, reason: &str) {
         self.producer.is_halted = false;

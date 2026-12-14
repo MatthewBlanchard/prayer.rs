@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use prayer_api::{build_router_with_sdk, start_process_telemetry};
+use prayer_api::{owner::ApiOwner, start_process_telemetry};
 use prayer_sdk::RuntimeServiceOptions;
 use spacemolt_lib_rs::auth::MemoryCredentialStore;
 use spacemolt_lib_rs::{SpacemoltClient, SpacemoltClientOptions};
@@ -39,13 +39,43 @@ async fn main() {
         spacemolt_options,
         MemoryCredentialStore::default(),
     ));
+    let runtime = runtime_service_options();
+    let _lease = prayer_api::owner::OwnerLease::acquire(&runtime.session_state_path)
+        .expect("acquire exclusive runtime ownership");
     let sdk_options = prayer_sdk::with_runtime_options(
         prayer_sdk::options_from_client(spacemolt_client, spacemolt_origin),
-        runtime_service_options(),
+        runtime,
     );
     let sdk = Arc::new(prayer_sdk::sdk_from_options(sdk_options));
-    let app = build_router_with_sdk(Arc::clone(&sdk));
-    prayer_sdk::start_background_workers(&sdk);
+    let owner = ApiOwner::new(sdk.clone(), env!("CARGO_PKG_VERSION").into());
+    let app = owner.router();
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("PRAYER_LOCAL_PROFILE") {
+        let host = owner.clone();
+        let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .expect("profile listener");
+        tokio::spawn(async move {
+            while signal.recv().await.is_some() {
+                let expected = host.revision();
+                let file = path.clone();
+                let Ok(Ok(config)) =
+                    tokio::task::spawn_blocking(move || std::fs::read_to_string(file)).await
+                else {
+                    continue;
+                };
+                let Some((generation, mode)) = config.trim().split_once(' ') else {
+                    continue;
+                };
+                if generation.parse::<u64>().ok() != Some(expected.generation)
+                    || !matches!(mode, "standard" | "compact")
+                {
+                    continue;
+                }
+                let result = host.profile(&expected, mode == "compact").await;
+                tracing::info!(?result, "local read policy");
+            }
+        });
+    }
 
     let addr: SocketAddr = std::env::var("PRAYER_RS_BIND")
         .ok()
@@ -66,9 +96,8 @@ async fn main() {
     let listener = TcpListener::bind(addr).await.expect("bind listener");
     tracing::info!(%addr, "prayer-api listening");
 
-    let restore_sdk = Arc::clone(&sdk);
     tokio::spawn(async move {
-        if let Err(error) = prayer_sdk::restore(&restore_sdk).await {
+        if let Err(error) = owner.restore().await {
             tracing::warn!(%error, "Prayer SDK restore failed");
         }
     });

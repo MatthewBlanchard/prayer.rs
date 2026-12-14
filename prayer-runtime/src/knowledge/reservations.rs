@@ -106,7 +106,7 @@ pub struct InventoryReservationOutcome {
     pub unavailable_claims: Vec<InventoryClaim>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct InventoryReservationLedger {
     movements: HashMap<Uuid, InventoryMovement>,
     reserved_by_key: HashMap<String, i64>,
@@ -115,6 +115,37 @@ pub struct InventoryReservationLedger {
 }
 
 impl InventoryReservationLedger {
+    /// Reject snapshots with missing claims or inconsistent reservation order.
+    pub fn valid_snapshot(&self) -> bool {
+        let mut totals = HashMap::<String, i64>::new();
+        let mut positions = std::collections::HashSet::new();
+        for (id, m) in &self.movements {
+            let Some(&order) = self.reservation_order.get(id) else {
+                return false;
+            };
+            if id != &m.movement_id
+                || order >= self.next_reservation_order
+                || !positions.insert(order)
+                || (m.claims.is_empty() && m.virtual_order_uses.is_empty())
+            {
+                return false;
+            }
+            for claim in &m.claims {
+                if claim.quantity <= 0 {
+                    return false;
+                }
+                if m.status.is_active() {
+                    let n = totals.entry(claim.key()).or_default();
+                    let Some(sum) = n.checked_add(claim.quantity) else {
+                        return false;
+                    };
+                    *n = sum;
+                }
+            }
+        }
+        totals == self.reserved_by_key && self.movements.len() == self.reservation_order.len()
+    }
+
     pub fn movements(&self) -> Vec<InventoryMovement> {
         let mut movements = self.movements.values().cloned().collect::<Vec<_>>();
         movements.sort_by_key(|movement| {

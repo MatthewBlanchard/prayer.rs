@@ -12,7 +12,22 @@ export type JobDefinition = {
   capabilities: string[];
 };
 export type JobRunEvent = { at: string; level: "info" | "warning" | "error"; message: string };
+export type ChildIntent = {
+  servingRevision?: string;
+  pollMs?: number;
+  automatic?: boolean;
+  submitted?: boolean;
+  outcome?: import("@prayer/sdk").ActionRun["snapshot"];
+  key: string;
+  botId: string;
+  kind: "actions" | "script";
+  payload: import("@prayer/sdk").ActionInput | string;
+  runId?: string;
+  status: "reserved" | "running" | "confirmed" | "reconcile" | "rejected";
+  progress?: import("@prayer/sdk").ActionRun["progress"];
+};
 export type JobBotRunState = {
+  child?: ChildIntent;
   botId: string;
   name?: string;
   status: string;
@@ -27,6 +42,10 @@ export type JobBotRunState = {
 export type JobRun = {
   id: string;
   pluginId?: string;
+  helpers?: string[];
+  identities?: { botId: string; name?: string | null }[];
+  fuelWatch?: { station: string; cleared?: boolean };
+  servingRevision?: string;
   squadId: string;
   squadName: string;
   kind: JobKind;
@@ -38,6 +57,8 @@ export type JobRun = {
   updatedAt: string;
   finishedAt?: string;
   stopRequestedAt?: string;
+  stopMode?: "after_current" | "halt_now";
+  automaticSequence?: number;
   summary: Record<string, number | string | boolean | null>;
   botStates: Record<string, JobBotRunState>;
   events: JobRunEvent[];
