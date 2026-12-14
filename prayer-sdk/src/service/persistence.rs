@@ -635,6 +635,10 @@ pub struct PersistedRuntimeSession {
     pub(super) dispatch: Option<Dispatch>,
     #[serde(default)]
     pub(super) hold: Option<Dispatch>,
+    // An imported, unacknowledged write may predate typed dispatch records.
+    // Preserve it opaquely until the exact effect has been reconciled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pending_write: Option<serde_json::Value>,
 
     pub id: Uuid,
     pub label: String,
@@ -1358,6 +1362,7 @@ impl SessionStore {
             script_key: session.script_key.clone(),
             dispatch: session.dispatch.clone(),
             hold: session.hold.clone(),
+            pending_write: session.pending_write.clone(),
 
             id,
             label: session.label.clone(),
@@ -1443,7 +1448,7 @@ impl SessionStore {
             return Ok(None);
         }
         self.reconcile(id, &mut session)?;
-        if session.hold.is_some() {
+        if session.hold.is_some() || session.pending_write.is_some() {
             return Err(checkpoint_error("unresolved effect on this account"));
         }
         let snapshot = session.engine.scheduler_snapshot();
@@ -1549,6 +1554,11 @@ impl SessionStore {
         let Some(effect) = session.hold.clone() else {
             return Ok(());
         };
+        if session.pending_write.as_ref().is_some_and(|marker| {
+            marker["action"] != effect.operation || marker.get("payload") != effect.arguments.as_ref()
+        }) {
+            return Ok(());
+        }
         let Some(claim) = effect.claim.as_ref() else {
             return Ok(());
         };
@@ -1590,7 +1600,9 @@ impl SessionStore {
             return Err(error);
         }
         session.hold = None;
+        let marker = session.pending_write.take();
         if let Err(err) = self.commit(id, session) {
+            session.pending_write = marker;
             session.hold = Some(effect);
             session.engine.restore_execution_checkpoint(before)?;
             return Err(err);
@@ -1642,7 +1654,7 @@ impl RuntimeService {
         let refused: Option<Dispatch> = self.session_store.read(id, "refused", &run.0)?;
         let unknown: Option<Dispatch> = self.session_store.read(id, "uncertain", &run.0)?;
         let mut progress = crate::RunProgress::new(
-            if hold.is_some() || (unknown.is_some() && confirmed.is_none() && refused.is_none()) {
+            if hold.is_some() || (session.pending_write.is_some() && session.engine.action_run(run).is_some()) || (unknown.is_some() && confirmed.is_none() && refused.is_none()) {
                 crate::ReceiptReason::UnknownEffect
             } else {
                 reason
@@ -1852,7 +1864,7 @@ impl RuntimeService {
             let current = serde_json::to_value(session.engine.execution_checkpoint()?)
                 .map_err(checkpoint_error)?;
             if session.restored_runner.take() != Some(current)
-                || session.hold.is_some()
+                || (session.hold.is_some() || session.pending_write.is_some())
                 || self.active_script_runs.lock().contains_key(&id)
             {
                 return Ok(false);

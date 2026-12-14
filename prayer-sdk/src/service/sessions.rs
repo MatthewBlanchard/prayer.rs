@@ -8,6 +8,9 @@ pub struct SessionHandle {
     pub(super) script_key: Option<(String, String, prayer_actions::RunId)>,
     pub(super) dispatch: Option<Dispatch>,
     pub(super) hold: Option<Dispatch>,
+    // An imported, unacknowledged write may predate typed dispatch records.
+    // Preserve it opaquely until the exact effect has been reconciled.
+    pub(super) pending_write: Option<serde_json::Value>,
 
     pub(super) intel: super::intel::PilotIntel,
     pub bot_id: Option<BotId>,
@@ -203,6 +206,7 @@ impl SessionHandle {
             script_key: None,
             dispatch: Default::default(),
             hold: None,
+            pending_write: None,
 
             bot_id: None,
             label,
@@ -501,6 +505,7 @@ impl RuntimeService {
         session.script_key = record.script_key;
         session.dispatch = record.dispatch;
         session.hold = record.hold;
+        session.pending_write = record.pending_write;
 
         session.last_updated_utc = record.last_updated_utc;
         session.current_control_input = record.current_control_input;
@@ -568,7 +573,7 @@ impl RuntimeService {
             "startup session hydration: checkpoint restored"
         );
 
-        if should_kick && session.hold.is_none() {
+        if should_kick && session.hold.is_none() && session.pending_write.is_none() {
             session.restored_runner = Some(
                 serde_json::to_value(session.engine.execution_checkpoint()?)
                     .map_err(|e| SdkError::InvalidRuntimeState(e.to_string()))?,
@@ -1279,7 +1284,7 @@ impl RuntimeService {
                         runtime: &runtime,
                     });
             self.session_store.reconcile(id, &mut session)?;
-            if session.hold.is_some() || session.dispatch.is_some() {
+            if (session.hold.is_some() || session.pending_write.is_some()) || session.dispatch.is_some() {
                 return Err(SdkError::UnresolvedEffect);
             }
             self.archive_terminal(id, &session)?;
@@ -1790,7 +1795,7 @@ impl RuntimeService {
             });
         }
         self.session_store.reconcile(id, &mut session)?;
-        if session.hold.is_some() || session.dispatch.is_some() {
+        if (session.hold.is_some() || session.pending_write.is_some()) || session.dispatch.is_some() {
             return Err(SdkError::UnresolvedEffect);
         }
         self.archive_terminal(id, &session)?;
@@ -1865,7 +1870,7 @@ impl RuntimeService {
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
         self.session_store.reconcile(id, &mut session)?;
-        if session.hold.is_some() {
+        if session.hold.is_some() || session.pending_write.is_some() {
             return Err(SdkError::UnresolvedEffect);
         }
         if session.engine.override_lane_busy() {
