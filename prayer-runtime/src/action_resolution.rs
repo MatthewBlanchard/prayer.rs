@@ -212,7 +212,15 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
         Action::ScrapWreck => plain("scrap_wreck"),
         Action::SellWreck => plain("sell_wreck"),
         Action::ReleaseWreck => plain("release_wreck"),
-        Action::InsureShip { ticks } => ("insure_ship".into(), vec![integer(ticks)?]),
+        Action::InsureShip { ticks: Some(ticks) } => ("insure_ship".into(), vec![integer(ticks)?]),
+        Action::DirectGo { .. }
+        | Action::MineAt { .. }
+        | Action::TransferAt { .. }
+        | Action::PayBounty { .. }
+        | Action::InteractPoi
+        | Action::InsureShip { ticks: None } => {
+            return Err(ActionBridgeError::Invalid("unsupported archived action".into()));
+        }
         Action::CitizenshipApply { empire_id } => one("citizenship_apply", empire_id),
         Action::CitizenshipWithdraw { empire_id } => one("citizenship_withdraw", empire_id),
         Action::CitizenshipRenounce { empire_id } => one("citizenship_renounce", empire_id),

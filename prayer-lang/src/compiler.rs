@@ -371,7 +371,7 @@ fn command_action(name: &str, args: &[String]) -> Result<Action, CompileError> {
         "sell_wreck" => Action::SellWreck,
         "release_wreck" => Action::ReleaseWreck,
         "insure_ship" => Action::InsureShip {
-            ticks: parse_u(name, args, 0)?,
+            ticks: Some(parse_u(name, args, 0)?),
         },
         "citizenship_apply" => Action::CitizenshipApply { empire_id: req(0)? },
         "citizenship_withdraw" => Action::CitizenshipWithdraw { empire_id: req(0)? },
