@@ -25,14 +25,67 @@ impl RuntimeService {
             }
         });
 
+        // A delayed remote enrichment must never prevent publication of
+        // already received pushes. Coalesce the slow work once per account.
+        let Some(mut events) = self.account_state_rx.lock().take() else {
+            return;
+        };
+        let pending = Arc::new(ParkingMutex::new(HashSet::<Uuid>::new()));
+        let wake = Arc::new(Notify::new());
+        let fast = Arc::clone(&self);
+        let dirty = pending.clone();
+        let notify = wake.clone();
+        self.spawn_background(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            let mut active = HashMap::new();
+            let mut waiting = HashSet::new();
+            loop {
+                tokio::select! {
+                    _ = fast.shutdown_requested() => break,
+                    next = events.recv() => {
+                        let Some(first) = next else { break };
+                        let mut batch = HashSet::from([first]);
+                        for _ in 0..1023 {
+                            let Ok(id) = events.try_recv() else { break };
+                            batch.insert(id);
+                        }
+                        dirty.lock().extend(batch.iter().copied());
+                        notify.notify_one();
+                        waiting.extend(batch);
+                    }
+                    Some(result) = tasks.join_next_with_id(), if !tasks.is_empty() => {
+                        let key = match result {
+                            Ok((key, ())) => key,
+                            Err(err) => {
+                                warn!(error = %err, "cached observation task failed");
+                                err.id()
+                            }
+                        };
+                        active.remove(&key);
+                    }
+                }
+                // One locked session must not block other sessions or occupy
+                // all workers when many events arrive for that same account.
+                while tasks.len() < 4 {
+                    let Some(id) = waiting
+                        .iter()
+                        .copied()
+                        .find(|id| !active.values().any(|busy| busy == id))
+                    else {
+                        break;
+                    };
+                    waiting.remove(&id);
+                    let svc = fast.clone();
+                    let task = tasks.spawn(async move { svc.publish_cached_actor(id).await });
+                    active.insert(task.id(), id);
+                }
+            }
+        });
+
         let service = Arc::clone(&self);
         self.spawn_background(async move {
             let mut interval = tokio::time::interval(IDLE_SESSION_REFRESH_INTERVAL);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let Some(mut account_state_rx) = service.account_state_rx.lock().take() else {
-                warn!("account state event loop already started");
-                return;
-            };
             loop {
                 if service.is_shutting_down() {
                     break;
@@ -40,12 +93,8 @@ impl RuntimeService {
                 tokio::select! {
                     _ = service.shutdown_requested() => break,
                     _ = interval.tick() => service.refresh_idle_sessions_once().await,
-                    changed = account_state_rx.recv() => {
-                        let Some(id) = changed else { break };
-                        let mut changed_ids = HashSet::from([id]);
-                        while let Ok(id) = account_state_rx.try_recv() {
-                            changed_ids.insert(id);
-                        }
+                    _ = wake.notified() => {
+                        let changed_ids = std::mem::take(&mut *pending.lock());
                         for id in changed_ids {
                             if let Err(err) = service.refresh_state_for_host_loop(id, false).await {
                                 debug!(%id, error = %err, "account state event projection failed");

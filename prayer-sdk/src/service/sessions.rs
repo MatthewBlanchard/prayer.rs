@@ -33,6 +33,12 @@ pub struct SessionHandle {
     pub state_version: u64,
     pub knowledge_version: u64,
     pub(crate) tax_estimate_cache: Option<CachedTaxEstimate>,
+    // Cache pushes do not consume the first map read or a station change.
+    pub(super) hydrated_scope: Option<(
+        Option<spacemolt_lib_rs::account::PlayerIdentityVersion>,
+        Option<String>,
+        Option<String>,
+    )>,
     pub state_refresh_lock: Arc<Mutex<()>>,
     pub market_read_lock: Arc<Mutex<()>>,
     pub last_state_refresh_completed_at: Option<Instant>,
@@ -229,6 +235,7 @@ impl SessionHandle {
             state_version: 1,
             knowledge_version: 0,
             tax_estimate_cache: None,
+            hydrated_scope: None,
             state_refresh_lock: Arc::new(Mutex::new(())),
             market_read_lock: Arc::new(Mutex::new(())),
             last_state_refresh_completed_at: None,
