@@ -29,7 +29,7 @@ async fn bot_with_job_response(
         serde_json::json!({
             "player":{"id":"test","username":"test"},
             "ship":{"id":"ship","fuel":100,"max_fuel":100},
-            "location":{"system_id":"alpha","poi_id":"poi_home"}
+            "location":{"system_id":"alpha","poi_id":"poi_home","docked_at":"base"}
         }),
     )
     .await;
@@ -46,7 +46,7 @@ async fn bot_with_job_response(
         loop {
             for request in server.sent().into_iter().skip(cursor) {
                 cursor += 1;
-                if request.action == "job_add" {
+                if request.action == "job_add" || request.action == "deposit" {
                     if kind == "hold" {
                         continue;
                     }
@@ -452,21 +452,19 @@ async fn facility_job_add_reservation_precedes_scheduling_and_recovers_an_empty_
 
 #[tokio::test]
 async fn facility_job_add_checkpoint_failure_releases_lane_without_sending() {
-    let (sdk, bot, _, socket) = script_bot().await;
+    let (sdk, bot, _id, socket) = script_bot().await;
     std::fs::create_dir_all(
         sdk.service()
             .options
             .session_state_path
-            .with_extension("tmp"),
+            .with_extension("lanes")
+            .join(format!("{_id}.tmp")),
     )
     .unwrap();
-    let run = bot.start_actions([facility_action()]).await.unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(3), run.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(outcome, ActionRunOutcome::Failed { message, .. }
-        if message.contains("checkpoint failed")));
+    let result = bot.start_actions([facility_action()]).await;
+    assert!(
+        matches!(result,Err(crate::SdkError::InvalidRuntimeState(message)) if message.contains("checkpoint failed"))
+    );
     assert!(bot.queue().await.unwrap().owner.is_none());
     assert!(!socket.sent().iter().any(|r| r.action == "job_add"));
 }
@@ -715,8 +713,11 @@ async fn late_finalization_cannot_stop_a_replacement() {
     assert_eq!(session.engine.normal_lane_claim().unwrap(), claim);
     drop(session);
     assert!(matches!(
-        run.status().await,
-        Err(crate::SdkError::RunNotFound { .. })
+        run.status().await.unwrap(),
+        RunStatus::Terminal(ScriptRunOutcome::Error {
+            kind: crate::ScriptErrorKind::UserHalt,
+            ..
+        })
     ));
     let current = bot.script_execution().await.unwrap().unwrap();
     let new_run = bot.script_run(current.run_id.unwrap()).await.unwrap();
@@ -941,4 +942,430 @@ async fn delayed_guard_exit_preserves_replacement_on_the_same_claim() {
             .count(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn hundred_independent_lane_writes_do_not_copy_history() {
+    let sdk = Arc::new(isolated_sdk());
+    let service = sdk.service();
+    let path = service.options.session_state_path.clone();
+    let mut ids = Vec::new();
+    for _ in 0..100 {
+        let id = service.create_session();
+        service
+            .session_store
+            .archive(id, "sample", "cold", &"x".repeat(65536))
+            .unwrap();
+        ids.push(id);
+    }
+    let start = Instant::now();
+    let mut tasks = tokio::task::JoinSet::new();
+    for id in ids {
+        let sdk = sdk.clone();
+        tasks.spawn(async move {
+            let now = Instant::now();
+            let service = sdk.service();
+            let run = prayer_actions::RunId(id.to_string());
+            let claim = service
+                .try_acquire_action_lane(id, run.clone())
+                .await
+                .unwrap();
+            service
+                .submit_action_batch(
+                    id,
+                    &claim,
+                    crate::action_envelopes(&run, vec![Action::Wait { ticks: 0 }]),
+                )
+                .await
+                .unwrap();
+            now.elapsed()
+        });
+    }
+    let mut times = Vec::new();
+    while let Some(t) = tasks.join_next().await {
+        times.push(t.unwrap());
+    }
+    times.sort();
+    let elapsed = start.elapsed();
+    let files = std::fs::read_dir(path.with_extension("lanes"))
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .collect::<Vec<_>>();
+    assert_eq!(files.len(), 100);
+    assert!(files.iter().all(|n| *n < 65536));
+    assert_eq!(
+        super::super::load_runtime_sessions(&path).unwrap().len(),
+        100
+    );
+    eprintln!("100 pilots, 200 commits, cold bytes 6553600, final bytes {}, p50 {:?}, p95 {:?}, max {:?}, total {:?}",files.iter().sum::<u64>(),times[49],times[94],times[99],elapsed);
+}
+
+#[tokio::test]
+async fn cold_displaced_scripts_and_actions_keep_original_receipts() {
+    let (sdk, bot, _, socket) = script_bot().await;
+    let batch = bot
+        .start_actions([Action::Wait { ticks: 0 }])
+        .await
+        .unwrap();
+    let expected = batch.wait().await.unwrap();
+    let source = "rename_ship First; rename_ship Second;";
+    let first = bot
+        .start_keyed_script(source.into(), "one".into())
+        .await
+        .unwrap();
+    first.wait().await.unwrap();
+    let second = bot
+        .start_keyed_script("rename_ship Third;".into(), "two".into())
+        .await
+        .unwrap();
+    second.wait().await.unwrap();
+    let restored = PrayerSdk::new(
+        PrayerSdkOptions::new(
+            Arc::new(crate::SpacemoltClient::default()),
+            "http://example.invalid",
+        )
+        .with_state_directory(sdk.service().options.session_state_path.parent().unwrap()),
+    );
+    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
+        .unwrap()
+        .pop()
+        .unwrap();
+    restored
+        .service()
+        .restore_persisted_session(record)
+        .await
+        .unwrap();
+    let cold = restored.bot("test").await.unwrap();
+    assert_eq!(
+        cold.action_run(batch.id().clone())
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap(),
+        expected
+    );
+    let replay = cold
+        .start_keyed_script(source.into(), "one".into())
+        .await
+        .unwrap();
+    assert_eq!(replay.id(), first.id());
+    assert_eq!(replay.prayerlang(), first.prayerlang());
+    assert!(matches!(
+        replay.status().await.unwrap(),
+        RunStatus::Terminal(ScriptRunOutcome::Success { .. })
+    ));
+    assert!(matches!(
+        cold.start_keyed_script("halt;".into(), "one".into()).await,
+        Err(crate::SdkError::KeyConflict)
+    ));
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|f| f.action == "rename_ship")
+            .count(),
+        3
+    );
+}
+
+fn gift() -> Action {
+    Action::Transfer(prayer_actions::TransferRequest {
+        subject: prayer_actions::TransferSubject::Credits { quantity: 7 },
+        from: prayer_actions::TransferEndpoint::Cargo,
+        to: prayer_actions::TransferEndpoint::Faction,
+    })
+}
+
+#[tokio::test]
+async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
+    let (sdk, bot, id, socket) = bot_with_job_response("hold", Value::Null).await;
+    let run = bot.start_actions([gift()]).await.unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(4), run.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let progress = run
+        .progress(&RunStatus::Terminal(outcome.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        progress.reason,
+        crate::ReceiptReason::UnknownEffect,
+        "{outcome:?} {:?}",
+        socket.sent()
+    );
+    assert!(matches!(
+        bot.start_actions([gift()]).await,
+        Err(crate::SdkError::UnresolvedEffect)
+    ));
+    let request = socket
+        .sent()
+        .into_iter()
+        .find(|f| f.action == "deposit")
+        .unwrap();
+    assert_eq!(
+        request.request_id,
+        progress.request_id.map(|id| id.to_string())
+    );
+    let service = sdk.service();
+    let lanes = service.options.session_state_path.with_extension("lanes");
+    let backup = lanes.with_extension("backup");
+    std::fs::rename(&lanes, &backup).unwrap();
+    std::fs::write(&lanes, b"fault").unwrap();
+    socket.server_send(RawFrame{kind:"action_result".into(),request_id:request.request_id,
+        payload:Some(serde_json::json!({"command":"deposit","tick":42,"result":{"success":true,"details":{"item_id":"credits","quantity":7}}}))});
+    assert!(run.status().await.is_err());
+    assert!(service
+        .get_session(id)
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .hold
+        .is_some());
+    std::fs::remove_file(&lanes).unwrap();
+    std::fs::rename(backup, lanes).unwrap();
+    assert!(matches!(
+        run.status().await.unwrap(),
+        RunStatus::Terminal(ActionRunOutcome::Succeeded)
+    ));
+    let next = bot
+        .start_actions([Action::Wait { ticks: 0 }])
+        .await
+        .unwrap();
+    next.wait().await.unwrap();
+    let path = service.options.session_state_path.clone();
+    let restored = PrayerSdk::new(
+        PrayerSdkOptions::new(
+            Arc::new(crate::SpacemoltClient::default()),
+            "http://example.invalid",
+        )
+        .with_state_directory(path.parent().unwrap()),
+    );
+    restored
+        .service()
+        .restore_persisted_session(
+            super::super::load_runtime_sessions(&path)
+                .unwrap()
+                .pop()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let receipt = restored
+        .bot("test")
+        .await
+        .unwrap()
+        .action_run(run.id().clone())
+        .await
+        .unwrap();
+    let status = receipt.status().await.unwrap();
+    assert!(matches!(
+        status,
+        RunStatus::Terminal(ActionRunOutcome::Succeeded)
+    ));
+    let proof = receipt.progress(&status).await.unwrap();
+    assert_eq!(
+        (proof.tick, proof.request_id),
+        (Some(42), progress.request_id)
+    );
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|f| f.action == "deposit")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn explicit_transfer_refusal_is_terminal() {
+    let (_,bot,_,socket)=bot_with_job_response("action_error",serde_json::json!({"command":"deposit","tick":41,"code":"insufficient_credits","message":"declined"})).await;
+    let run = bot.start_actions([gift()]).await.unwrap();
+    let outcome = run.wait().await.unwrap();
+    let proof = run.progress(&RunStatus::Terminal(outcome)).await.unwrap();
+    assert_eq!(proof.reason, crate::ReceiptReason::Refused);
+    assert_eq!(proof.native_success, Some(false));
+    assert_eq!(proof.upstream_code.as_deref(), Some("insufficient_credits"));
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|f| f.action == "deposit")
+            .count(),
+        1
+    );
+    bot.start_actions([Action::Wait { ticks: 0 }])
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn restart_at_dispatch_only_accepts_matching_terminal_proof() {
+    let (sdk, bot, session, socket) = bot_with_job_response("hold", Value::Null).await;
+    let run = bot.start_actions([gift()]).await.unwrap();
+    let request = socket.wait_for_action("deposit").await;
+    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let dispatch = record.dispatch.as_ref().unwrap();
+    assert_eq!(request.request_id, Some(dispatch.request_id.to_string()));
+    let receipt = serde_json::json!({"command":"deposit","tick":82,"result":{"details":{
+        "action":"faction_deposit_credits","amount":7,"player_credits":93,"faction_credits":107
+    }}});
+    for mode in [
+        "absent",
+        "empty",
+        "conflict",
+        "pending",
+        "wrong_command",
+        "error",
+        "refused",
+        "success",
+    ] {
+        let restored = isolated_sdk();
+        let service = restored.service();
+        let mut proof = receipt.clone();
+        let mut kind = "action_result";
+        match mode {
+            "empty" => proof["result"] = serde_json::json!({}),
+            "conflict" => proof["result"]["details"]["amount"] = 8.into(),
+            "pending" => proof["pending"] = true.into(),
+            "wrong_command" => proof["command"] = "withdraw".into(),
+            "error" => proof["result"]["error"] = "failed".into(),
+            "refused" => {
+                kind = "action_error";
+                proof = serde_json::json!({"command":"deposit","tick":82,"code":"insufficient_credits","message":"declined"});
+            }
+            _ => {}
+        }
+        if mode != "absent" {
+            let frame = RawFrame {
+                kind: kind.into(),
+                request_id: request.request_id.clone(),
+                payload: Some(proof),
+            };
+            service
+                .session_store
+                .archive(session, "wire", &dispatch.request_id.to_string(), &frame)
+                .unwrap();
+        }
+        service
+            .restore_persisted_session(record.clone())
+            .await
+            .unwrap();
+        let cold = restored.bot("test").await.unwrap();
+        let found = cold.action_run(run.id().clone()).await.unwrap();
+        let status = found.status().await.unwrap();
+        let evidence = found.progress(&status).await.unwrap();
+        let expected = match mode {
+            "success" => crate::ReceiptReason::Confirmed,
+            "refused" => crate::ReceiptReason::Refused,
+            _ => crate::ReceiptReason::UnknownEffect,
+        };
+        assert_eq!(evidence.reason, expected, "{mode}: {status:?}");
+        assert_eq!(evidence.request_id, Some(dispatch.request_id));
+        if expected == crate::ReceiptReason::UnknownEffect {
+            assert!(matches!(
+                cold.start_actions([gift()]).await,
+                Err(crate::SdkError::UnresolvedEffect)
+            ));
+        }
+    }
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|f| f.action == "deposit")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn cancellation_during_dispatch_preserves_exclusion() {
+    let (_sdk, bot, _, socket) = bot_with_job_response("hold", Value::Null).await;
+    let run = bot.start_actions([gift()]).await.unwrap();
+    socket.wait_for_action("deposit").await;
+    run.cancel("cancel").await.unwrap();
+    let status = run.status().await.unwrap();
+    assert_eq!(
+        run.progress(&status).await.unwrap().disposition,
+        crate::Disposition::Reconcile
+    );
+    assert!(matches!(
+        bot.start_actions([gift()]).await,
+        Err(crate::SdkError::UnresolvedEffect)
+    ));
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|f| f.action == "deposit")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn embedded_callers_share_one_durable_action_binding() {
+    let (sdk, bot, _, socket) = script_bot().await;
+    let mut calls = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let bot = bot.clone();
+        calls.spawn(async move {
+            bot.start_keyed_actions([Action::Wait { ticks: 0 }], "same".into())
+                .await
+                .unwrap()
+        });
+    }
+    let first = calls.join_next().await.unwrap().unwrap();
+    while let Some(call) = calls.join_next().await {
+        assert_eq!(call.unwrap().id(), first.id());
+    }
+    let expected = first.wait().await.unwrap();
+    assert!(matches!(
+        bot.start_keyed_actions([Action::Dock], "same".into()).await,
+        Err(crate::SdkError::KeyConflict)
+    ));
+    bot.start_actions([Action::Wait { ticks: 0 }])
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let path = sdk.service().options.session_state_path.clone();
+    let restored = PrayerSdk::new(
+        PrayerSdkOptions::new(
+            Arc::new(crate::SpacemoltClient::default()),
+            "http://example.invalid",
+        )
+        .with_state_directory(path.parent().unwrap()),
+    );
+    restored
+        .service()
+        .restore_persisted_session(
+            super::super::load_runtime_sessions(&path)
+                .unwrap()
+                .pop()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let replay = restored
+        .bot("test")
+        .await
+        .unwrap()
+        .start_keyed_actions([Action::Wait { ticks: 0 }], "same".into())
+        .await
+        .unwrap();
+    assert_eq!(replay.id(), first.id());
+    assert_eq!(replay.wait().await.unwrap(), expected);
+    assert!(!socket.sent().iter().any(|f| f.action == "dock"));
 }

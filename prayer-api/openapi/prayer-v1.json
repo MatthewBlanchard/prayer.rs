@@ -2194,6 +2194,16 @@
               "prayerlang": {
                 "type": "string"
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runId": {
                 "type": "string"
               },
@@ -2228,6 +2238,16 @@
               },
               "prayerlang": {
                 "type": "string"
+              },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "runId": {
                 "type": "string"
@@ -2265,6 +2285,16 @@
               "prayerlang": {
                 "type": "string"
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runId": {
                 "type": "string"
               },
@@ -2301,6 +2331,16 @@
               "prayerlang": {
                 "type": "string"
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runId": {
                 "type": "string"
               },
@@ -2336,6 +2376,16 @@
               },
               "prayerlang": {
                 "type": "string"
+              },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "runId": {
                 "type": "string"
@@ -4527,6 +4577,18 @@
           }
         },
         "type": "object"
+      },
+      "Disposition": {
+        "description": "Recovery decisions are part of the wire contract. Never infer them from messages.",
+        "enum": [
+          "await_receipt",
+          "reconcile",
+          "complete",
+          "stop",
+          "retry_same_key",
+          "wait_for_owner"
+        ],
+        "type": "string"
       },
       "EmptyRequest": {
         "additionalProperties": false,
@@ -8345,6 +8407,18 @@
               "null"
             ]
           },
+          "projection": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Projection"
+              }
+            ],
+            "default": {
+              "revision": 0,
+              "sections": {},
+              "tick": null
+            }
+          },
           "script_execution": {
             "anyOf": [
               {
@@ -11749,6 +11823,34 @@
         ],
         "type": "string"
       },
+      "Projection": {
+        "properties": {
+          "revision": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sections": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SectionObservation"
+            },
+            "type": "object"
+          },
+          "tick": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "sections"
+        ],
+        "type": "object"
+      },
       "QueueLane": {
         "properties": {
           "active": {
@@ -12040,6 +12142,18 @@
           "per_cycle"
         ],
         "type": "object"
+      },
+      "ReceiptReason": {
+        "enum": [
+          "in_progress",
+          "confirmed",
+          "rejected",
+          "refused",
+          "unknown_effect",
+          "interrupted",
+          "cancelled"
+        ],
+        "type": "string"
       },
       "RecipeInput": {
         "additionalProperties": false,
@@ -12407,6 +12521,83 @@
           "to",
           "toSystem",
           "totalJumps"
+        ],
+        "type": "object"
+      },
+      "RunProgress": {
+        "properties": {
+          "actionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actionIndex": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "disposition": {
+            "$ref": "#/components/schemas/Disposition"
+          },
+          "interrupt": {
+            "type": "boolean"
+          },
+          "nativeSuccess": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "operation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReceiptReason"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tick": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "transfer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransferRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original authorized intent, separate from the native result."
+          },
+          "upstreamCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "disposition",
+          "interrupt",
+          "reason"
         ],
         "type": "object"
       },
@@ -13391,6 +13582,16 @@
               "prayerlang": {
                 "type": "string"
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runId": {
                 "type": "string"
               },
@@ -13425,6 +13626,16 @@
               },
               "prayerlang": {
                 "type": "string"
+              },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "runId": {
                 "type": "string"
@@ -13462,6 +13673,16 @@
               "prayerlang": {
                 "type": "string"
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runId": {
                 "type": "string"
               },
@@ -13497,6 +13718,16 @@
               },
               "prayerlang": {
                 "type": "string"
+              },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "runId": {
                 "type": "string"
@@ -13534,6 +13765,16 @@
               "prayerlang": {
                 "type": "string"
               },
+              "progress": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunProgress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "runId": {
                 "type": "string"
               },
@@ -13561,6 +13802,46 @@
           }
         ],
         "title": "V1ScriptRunResponse"
+      },
+      "SectionObservation": {
+        "properties": {
+          "dirty_since": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tick": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       },
       "SellRequest": {
         "properties": {
@@ -15071,6 +15352,9 @@
             "type": "string"
           },
           "details": true,
+          "disposition": {
+            "$ref": "#/components/schemas/Disposition"
+          },
           "message": {
             "type": "string"
           },
@@ -15080,6 +15364,7 @@
         },
         "required": [
           "code",
+          "disposition",
           "message",
           "retryable"
         ],

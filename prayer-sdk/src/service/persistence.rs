@@ -194,7 +194,195 @@ pub struct PersistedRuntimeSessionsV1 {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Dispatch {
+    pub request_id: Uuid,
+    pub index: Option<usize>,
+    pub claim: Option<prayer_scheduler::QueueClaim>,
+    pub action: prayer_actions::ActionEnvelope,
+    pub operation: String,
+    pub arguments: Option<serde_json::Value>,
+    pub started: DateTime<Utc>,
+    pub interrupt: bool,
+}
+
+impl Dispatch {
+    /// Match correlation, command and positive evidence. Do not promote a
+    /// pending acknowledgement, arbitrary delta or balance change to success.
+    pub(super) fn transfer_proof(
+        &self,
+        frame: &spacemolt_lib_rs::protocol::RawFrame,
+    ) -> Option<bool> {
+        use serde_json::Value;
+        if !matches!(
+            self.operation.as_str(),
+            "spacemolt_storage/deposit" | "spacemolt_storage/withdraw"
+        ) || frame.request_id.as_deref() != Some(self.request_id.to_string().as_str())
+        {
+            return None;
+        }
+        let payload = frame.payload.as_ref()?;
+        let command = self.operation.rsplit('/').next()?;
+        if payload.get("pending_command").is_some()
+            || payload.get("pending") == Some(&Value::Bool(true))
+        {
+            return None;
+        }
+        if frame.kind == "error"
+            && payload.get("result").is_none()
+            && payload.get("command").is_none_or(|v| v == command)
+            && payload
+                .get("message")?
+                .as_str()
+                .is_some_and(|m| !m.trim().is_empty())
+            && matches!(
+                payload.get("code")?.as_str()?,
+                "invalid_request"
+                    | "invalid_params"
+                    | "insufficient_credits"
+                    | "insufficient_items"
+                    | "not_docked"
+                    | "permission_denied"
+                    | "rate_limited"
+            )
+        {
+            return Some(false);
+        }
+        if frame.kind == "result" {
+            if payload.get("error").is_some() || payload.get("code").is_some() {
+                return None;
+            }
+            let structured = payload
+                .get("structuredContent")
+                .or_else(|| payload.get("structured_content"))?;
+            if structured.get("command").is_some_and(|v| v != command)
+                || structured.get("error").is_some()
+                || structured.get("pending") == Some(&Value::Bool(true))
+                || structured.get("success") == Some(&Value::Bool(false))
+            {
+                return None;
+            }
+            return self.typed_transfer(command, structured.get("details")?);
+        }
+        if payload.get("command")?.as_str()? != command {
+            return None;
+        }
+        payload.get("tick")?.as_u64()?;
+        if frame.kind == "action_error"
+            && payload.get("result").is_none()
+            && payload
+                .get("code")?
+                .as_str()
+                .is_some_and(|c| !c.trim().is_empty() && c != "action_pending")
+            && payload
+                .get("message")?
+                .as_str()
+                .is_some_and(|m| !m.trim().is_empty())
+        {
+            return Some(false);
+        }
+        if frame.kind != "action_result"
+            || payload.get("error").is_some()
+            || payload.get("code").is_some()
+        {
+            return None;
+        }
+        let result = payload.get("result")?;
+        for fields in std::iter::once(result).chain(result.get("details")) {
+            if !fields.is_object()
+                || fields.get("error").is_some()
+                || fields.get("code").is_some()
+                || fields.get("pending") == Some(&Value::Bool(true))
+                || fields.get("success").is_some_and(|v| v != true)
+            {
+                return None;
+            }
+            for name in ["source", "target", "quantity", "item_id", "items"] {
+                if let Some(value) = fields.get(name) {
+                    if self.arguments.as_ref()?.get(name) != Some(value) {
+                        return None;
+                    }
+                }
+            }
+        }
+        if result
+            .get("details")
+            .is_some_and(|d| d.get("action").is_some())
+        {
+            return self.typed_transfer(command, result.get("details")?);
+        }
+        (result.get("success")?.as_bool()?
+            && result
+                .get("details")
+                .is_some_and(|d| d.get("quantity").is_some() && d.get("item_id").is_some()))
+        .then_some(true)
+    }
+
+    fn typed_transfer(&self, command: &str, details: &serde_json::Value) -> Option<bool> {
+        use spacemolt_lib_rs::schema::*;
+        let args = self.arguments.as_ref()?;
+        for (actual, requested) in [
+            ("item_id", "item_id"),
+            ("quantity", "quantity"),
+            ("amount", "quantity"),
+            ("source", "source"),
+            ("target", "target"),
+            ("ship_id", "ship_id"),
+        ] {
+            if let Some(v) = details.get(actual) {
+                if args.get(requested) != Some(v) {
+                    return None;
+                }
+            }
+        }
+        if details.get("amount").is_some() && args.get("item_id")?.as_str()? != "credits" {
+            return None;
+        }
+        macro_rules! valid {
+            ($t:ty) => {
+                serde_json::from_value::<$t>(details.clone()).is_ok()
+            };
+        }
+        let valid = match (command, details.get("action")?.as_str()?) {
+            ("deposit", "faction_deposit_credits") => {
+                args["target"] == "faction" && valid!(FactionDepositCreditsResponse)
+            }
+            ("withdraw", "faction_withdraw_credits") => {
+                args["target"] == "faction" && valid!(FactionWithdrawCreditsResponse)
+            }
+            ("deposit", "deposit_items") => valid!(DepositItemsResponse),
+            ("withdraw", "withdraw_items") => valid!(WithdrawItemsResponse),
+            ("deposit", "faction_deposit_items") => valid!(FactionDepositItemsResponse),
+            ("withdraw", "faction_withdraw_items") => valid!(FactionWithdrawItemsResponse),
+            (_, "transfer") => valid!(TransferCreditsResponse) || valid!(TransferItemsResponse),
+            ("deposit", "send_gift") => valid!(SendGiftResponse),
+            ("deposit", "gift_ship") => valid!(GiftShipResponse),
+            ("deposit", "faction_gift") => valid!(FactionGiftResponse),
+            ("deposit", "faction_garage_store") => valid!(FactionGarageStoreResponse),
+            ("deposit", "faction_deposit_fuel") => valid!(FactionDepositFuelResponse),
+            ("deposit", "empire_gift_credits" | "empire_gift_items" | "empire_gift_ship") => {
+                valid!(EmpireGiftResponse)
+            }
+            ("deposit", "bulk_deposit") | ("withdraw", "bulk_withdraw") | (_, "bulk_transfer") => {
+                valid!(BulkStorageResponse)
+                    && details["failed"] == 0
+                    && details["requested"] == details["succeeded"]
+                    && details["requested"].as_u64().is_some_and(|n| n > 0)
+            }
+            _ => false,
+        };
+        valid.then_some(true)
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PersistedRuntimeSession {
+    #[serde(default)]
+    pub(super) script_key: Option<(String, String, prayer_actions::RunId)>,
+    #[serde(default)]
+    pub(super) dispatch: Option<Dispatch>,
+    #[serde(default)]
+    pub(super) hold: Option<Dispatch>,
+
     pub id: Uuid,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -701,6 +889,36 @@ mod knowledge_schema_tests {
 }
 
 pub fn load_runtime_sessions(path: &Path) -> Result<Vec<PersistedRuntimeSession>, io::Error> {
+    let mut records = HashMap::new();
+    for record in load_legacy(path)? {
+        if records.insert(record.id, record).is_some() {
+            return Err(io::Error::other("duplicate session"));
+        }
+    }
+    let root = path.with_extension("lanes");
+    if root.try_exists()? {
+        for file in fs::read_dir(root)? {
+            let file = file?.path();
+            if file.extension() != Some(std::ffi::OsStr::new("json")) {
+                continue;
+            }
+            let record: PersistedRuntimeSession = serde_json::from_slice(&fs::read(&file)?)?;
+            if file.file_stem() != Some(std::ffi::OsStr::new(&record.id.to_string())) {
+                return Err(io::Error::other("session identity mismatch"));
+            }
+            if let Some(old) = records.insert(record.id, record.clone()) {
+                if old.bot_id.is_some() && old.bot_id != record.bot_id {
+                    return Err(io::Error::other("conflicting bot identity"));
+                }
+            }
+        }
+    }
+    let mut records: Vec<_> = records.into_values().collect();
+    records.sort_by_key(|record| record.created_utc);
+    Ok(records)
+}
+
+fn load_legacy(path: &Path) -> io::Result<Vec<PersistedRuntimeSession>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -805,26 +1023,33 @@ pub fn save_knowledge_state(path: &Path, state: &WorldState) -> Result<(), io::E
     Ok(())
 }
 
-pub fn save_runtime_sessions(
-    path: &Path,
-    sessions: Vec<PersistedRuntimeSession>,
-) -> Result<(), io::Error> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+// The lane head is replaced atomically. Receipts are immutable and addressed
+// independently, so an admission never rewrites another pilot or its history.
+fn durable_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().unwrap();
+    if !parent.try_exists()? {
+        fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        fs::File::open(
+            parent
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?
+        .sync_all()?;
     }
-
-    let _guard = acquire_file_lock(path)?;
-    let payload = PersistedRuntimeSessionsV1 {
-        session_schema_version: SESSION_SCHEMA_VERSION,
-        sessions,
-    };
-    let bytes = serde_json::to_vec_pretty(&payload).map_err(io::Error::other)?;
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
+    let mut file = fs::File::create(&tmp)?;
+    io::Write::write_all(&mut file, bytes)?;
+    file.sync_all()?;
     fs::rename(tmp, path)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
+}
+
+fn checkpoint_error(error: impl std::fmt::Display) -> SdkError {
+    SdkError::InvalidRuntimeState(format!("session checkpoint failed: {error}"))
 }
 
 pub(super) type SessionMap = Arc<RwLock<HashMap<Uuid, Arc<Mutex<SessionHandle>>>>>;
@@ -835,6 +1060,7 @@ pub(super) struct SessionStore {
     pub(super) sessions: SessionMap,
     pub(super) session_state_path: PathBuf,
     pub(super) persistence_telemetry: Arc<PersistenceTelemetry>,
+    #[cfg(test)]
     pub(super) writer: Mutex<()>,
 }
 
@@ -862,6 +1088,10 @@ impl SessionStore {
 
     fn record(id: Uuid, session: &SessionHandle) -> Result<PersistedRuntimeSession, SdkError> {
         Ok(PersistedRuntimeSession {
+            script_key: session.script_key.clone(),
+            dispatch: session.dispatch.clone(),
+            hold: session.hold.clone(),
+
             id,
             label: session.label.clone(),
             bot_id: session.bot_id.as_ref().map(ToString::to_string),
@@ -876,13 +1106,65 @@ impl SessionStore {
         })
     }
 
-    pub(super) async fn checkpoint_facility_dispatch(
+    fn archive_path(&self, id: Uuid, kind: &str, key: &str) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        self.session_state_path
+            .with_extension("receipts")
+            .join(format!("{id}-{kind}-{:x}.json", Sha256::digest(key)))
+    }
+    pub(super) fn read<T: serde::de::DeserializeOwned>(
         &self,
         id: Uuid,
-        claim: &prayer_scheduler::QueueClaim,
-    ) -> Result<bool, SdkError> {
-        let _writer = self.writer.lock().await;
-        let mut records = self.records(Some(id)).await;
+        kind: &str,
+        key: &str,
+    ) -> Result<Option<T>, SdkError> {
+        match fs::read(self.archive_path(id, kind, key)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(checkpoint_error),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(checkpoint_error(e)),
+        }
+    }
+    pub(super) fn archive(
+        &self,
+        id: Uuid,
+        kind: &str,
+        key: &str,
+        value: &impl serde::Serialize,
+    ) -> Result<(), SdkError> {
+        let path = self.archive_path(id, kind, key);
+        let bytes = serde_json::to_vec(value).map_err(checkpoint_error)?;
+        if path.try_exists().map_err(checkpoint_error)? {
+            let old: serde_json::Value = self
+                .read(id, kind, key)?
+                .ok_or_else(|| checkpoint_error("missing receipt"))?;
+            if old != serde_json::to_value(value).map_err(checkpoint_error)? {
+                return Err(checkpoint_error("conflicting immutable receipt"));
+            }
+            return Ok(());
+        }
+        durable_write(&path, &bytes).map_err(checkpoint_error)
+    }
+    // Caller holds this session's mutex through publication, including terminal
+    // transitions. Never acquire a second session or the fleet writer here.
+    pub(super) fn commit(&self, id: Uuid, session: &SessionHandle) -> Result<(), SdkError> {
+        let value = Self::record(id, session)?;
+        let bytes = serde_json::to_vec(&value).map_err(checkpoint_error)?;
+        let path = self
+            .session_state_path
+            .with_extension("lanes")
+            .join(format!("{id}.json"));
+        durable_write(&path, &bytes).map_err(checkpoint_error)
+    }
+    pub(super) async fn fence(
+        &self,
+        id: Uuid,
+        claim: &Option<prayer_scheduler::QueueClaim>,
+        operation: &str,
+        arguments: Option<serde_json::Value>,
+        facility: bool,
+    ) -> Result<Option<Uuid>, SdkError> {
         let handle = self
             .sessions
             .read()
@@ -890,28 +1172,157 @@ impl SessionStore {
             .cloned()
             .ok_or(SdkError::SessionNotFound)?;
         let mut session = handle.lock().await;
-        if !session.engine.begin_facility_dispatch(claim) {
-            return Ok(false);
+        if &session.engine.normal_lane_claim() != claim {
+            return Ok(None);
         }
-        records.push(Self::record(id, &session)?);
-        let path = &self.session_state_path;
-        // Flush only this write-ahead checkpoint, under the session writer.
-        let persist = || -> io::Result<()> {
-            save_runtime_sessions(path, records)?;
-            fs::OpenOptions::new().write(true).open(path)?.sync_all()?;
-            #[cfg(unix)]
-            fs::File::open(
-                path.parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new(".")),
-            )?
-            .sync_all()?;
-            Ok(())
+        self.reconcile(id, &mut session)?;
+        if session.hold.is_some() {
+            return Err(checkpoint_error("unresolved effect on this account"));
+        }
+        let snapshot = session.engine.scheduler_snapshot();
+        let interrupt = snapshot.interrupt.is_some();
+        let action = snapshot
+            .interrupt
+            .or(snapshot.running)
+            .ok_or_else(|| checkpoint_error("no active action"))?
+            .envelope;
+        if facility
+            && !claim
+                .as_ref()
+                .is_some_and(|c| session.engine.begin_facility_dispatch(c))
+        {
+            return Ok(None);
+        }
+        let request_id = Uuid::new_v4();
+        let index = claim
+            .as_ref()
+            .and_then(|c| session.engine.action_run(&queue_owner_run_id(&c.owner)))
+            .and_then(|r| r.actions.iter().position(|a| a == &action));
+        session.dispatch = Some(Dispatch {
+            index,
+            request_id,
+            claim: claim.clone(),
+            action,
+            operation: operation.into(),
+            arguments,
+            started: Utc::now(),
+            interrupt,
+        });
+        if let Err(error) = self.commit(id, &session) {
+            session.dispatch = None;
+            return Err(error);
+        }
+        Ok(Some(request_id))
+    }
+
+    pub(super) fn track(self: &Arc<Self>, id: Uuid, account: &Account, request: Uuid) -> Account {
+        let store = Arc::downgrade(self);
+        account.tracked_mutation(request, move |frame| {
+            if let Some(store) = store.upgrade() {
+                if let Err(error) = store.archive(id, "wire", &request.to_string(), frame) {
+                    warn!(%id,%error,"cannot persist native receipt");
+                } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    runtime.spawn(async move {
+                        let handle = store.sessions.read().get(&id).cloned();
+                        if let Some(handle) = handle {
+                            let mut session = handle.lock().await;
+                            if session
+                                .hold
+                                .as_ref()
+                                .is_some_and(|e| e.request_id == request)
+                            {
+                                if let Err(err) = store.reconcile(id, &mut session) {
+                                    warn!(%id,%err,"receipt remains held")
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        })
+    }
+
+    pub(super) fn proof(
+        &self,
+        id: Uuid,
+        effect: &Dispatch,
+    ) -> Result<Option<spacemolt_lib_rs::protocol::RawFrame>, SdkError> {
+        let frame: Option<spacemolt_lib_rs::protocol::RawFrame> =
+            self.read(id, "wire", &effect.request_id.to_string())?;
+        if let Some(value) = &frame {
+            if value.request_id != Some(effect.request_id.to_string()) {
+                return Err(checkpoint_error("receipt identity mismatch"));
+            }
+        }
+        Ok(frame)
+    }
+
+    pub(super) fn quarantine(&self, id: Uuid, session: &mut SessionHandle) -> Result<(), SdkError> {
+        if let Some(effect) = session.dispatch.take() {
+            session.hold = Some(effect.clone());
+            if let Some(claim) = &effect.claim {
+                self.archive(
+                    id,
+                    "uncertain",
+                    &queue_owner_run_id(&claim.owner).0,
+                    &effect,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reconcile(&self, id: Uuid, session: &mut SessionHandle) -> Result<(), SdkError> {
+        let Some(effect) = session.hold.clone() else {
+            return Ok(());
         };
-        persist().map_err(|error| {
-            SdkError::InvalidRuntimeState(format!("facility dispatch checkpoint failed: {error}"))
-        })?;
-        Ok(true)
+        let Some(claim) = effect.claim.as_ref() else {
+            return Ok(());
+        };
+        let run = queue_owner_run_id(&claim.owner);
+        let Some(frame) = self.proof(id, &effect)? else {
+            return Ok(());
+        };
+        if effect.interrupt {
+            return Ok(());
+        }
+        let Some(success) = effect.transfer_proof(&frame) else {
+            return Ok(());
+        };
+        let before = session.engine.execution_checkpoint()?;
+        if success {
+            if !session
+                .engine
+                .reconcile_final_transfer(&run, &effect.action)?
+            {
+                return Ok(());
+            }
+        } else {
+            let Some(current) = session.engine.action_run(&run) else {
+                return Ok(());
+            };
+            if current.outcome.is_none() {
+                session
+                    .engine
+                    .fail_action_run("Transfer refused by upstream".into())?;
+            }
+        }
+        if let Err(error) = self.archive(
+            id,
+            if success { "confirmed" } else { "refused" },
+            &run.0,
+            &effect,
+        ) {
+            session.engine.restore_execution_checkpoint(before)?;
+            return Err(error);
+        }
+        session.hold = None;
+        if let Err(err) = self.commit(id, session) {
+            session.hold = Some(effect);
+            session.engine.restore_execution_checkpoint(before)?;
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub(super) async fn checkpoint_script_exit(
@@ -920,10 +1331,8 @@ impl SessionStore {
         handle: &Arc<Mutex<SessionHandle>>,
         finish: impl FnOnce(&mut SessionHandle) -> Result<bool, SdkError>,
     ) -> Result<(), SdkError> {
+        #[cfg(test)]
         let _writer = self.writer.lock().await;
-        // Gather the other sessions first. No await or reentrant snapshot
-        // between changing the receipt and publishing the checkpoint.
-        let mut records = self.records(Some(id)).await;
         let mut session = handle.lock().await;
         if !self
             .sessions
@@ -934,46 +1343,98 @@ impl SessionStore {
             return Ok(());
         }
         if finish(&mut session)? {
-            records.push(Self::record(id, &session)?);
-            self.save(records, "after script exit");
+            self.quarantine(id, &mut session)?;
+            self.commit(id, &session)?;
         }
         Ok(())
-    }
-
-    fn save(&self, mut records: Vec<PersistedRuntimeSession>, context: &'static str) {
-        records.sort_by_key(|record| record.created_utc);
-        if let Err(err) = save_runtime_sessions(&self.session_state_path, records) {
-            let failures = self
-                .persistence_telemetry
-                .save_failures
-                .fetch_add(1, Ordering::Relaxed)
-                + 1;
-            warn!(
-                path = %self.session_state_path.display(),
-                failures,
-                error = %err,
-                context,
-                "runtime session store save failed"
-            );
-        }
     }
 }
 
 impl RuntimeService {
+    pub(crate) async fn progress(
+        &self,
+        id: Uuid,
+        run: &prayer_actions::RunId,
+        reason: crate::ReceiptReason,
+    ) -> Result<crate::RunProgress, SdkError> {
+        let handle = self.get_session(id).await?;
+        let session = handle.lock().await;
+        let matches = |e: &&Dispatch| {
+            e.claim
+                .as_ref()
+                .is_some_and(|c| queue_owner_run_id(&c.owner) == *run)
+        };
+        let hold = session.hold.as_ref().filter(matches);
+        let confirmed: Option<Dispatch> = self.session_store.read(id, "confirmed", &run.0)?;
+        let refused: Option<Dispatch> = self.session_store.read(id, "refused", &run.0)?;
+        let unknown: Option<Dispatch> = self.session_store.read(id, "uncertain", &run.0)?;
+        let mut progress = crate::RunProgress::new(
+            if hold.is_some() || (unknown.is_some() && confirmed.is_none() && refused.is_none()) {
+                crate::ReceiptReason::UnknownEffect
+            } else {
+                reason
+            },
+        );
+        let last: Option<Dispatch> = self.session_store.read(id, "last", &run.0)?;
+        if let Some(effect) = hold
+            .or(confirmed.as_ref())
+            .or(refused.as_ref())
+            .or(unknown.as_ref())
+            .or(session.dispatch.as_ref().filter(matches))
+            .or(last.as_ref())
+        {
+            progress.action_id = Some(effect.action.id.0.clone());
+            progress.action_index = effect.index;
+            progress.operation = Some(effect.operation.clone());
+            progress.request_id = Some(effect.request_id);
+            progress.interrupt = effect.interrupt;
+            if let prayer_actions::Action::Transfer(intent) = &effect.action.action {
+                progress.transfer = Some(intent.clone());
+            }
+            if let Some(frame) = self.session_store.proof(id, effect)? {
+                progress.native_success = effect.transfer_proof(&frame);
+                if progress.native_success == Some(false)
+                    && progress.reason == crate::ReceiptReason::Rejected
+                {
+                    progress.reason = crate::ReceiptReason::Refused;
+                }
+                if let Some(payload) = frame.payload {
+                    progress.tick = payload.get("tick").and_then(|v| v.as_u64());
+                    progress.upstream_code = payload
+                        .get("code")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                }
+            }
+        }
+        Ok(progress)
+    }
     pub async fn persisted_session_records(&self) -> Vec<PersistedRuntimeSession> {
         let mut records = self.session_store.records(None).await;
         records.sort_by_key(|record| record.created_utc);
         records
     }
 
+    pub(super) async fn persist_required(&self, id: Uuid) -> Result<(), SdkError> {
+        let handle = self.get_session(id).await?;
+        let session = handle.lock().await;
+        self.session_store.commit(id, &session)
+    }
     pub async fn persist_sessions(&self, context: &'static str) {
-        let _writer = self.session_store.writer.lock().await;
-        self.session_store
-            .save(self.session_store.records(None).await, context);
+        let ids: Vec<_> = self.sessions.read().keys().copied().collect();
+        for id in ids {
+            if let Err(err) = self.persist_required(id).await {
+                self.session_store
+                    .persistence_telemetry
+                    .save_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                warn!(%id,%err,context,"session checkpoint failed");
+            }
+        }
     }
 
     /// Restore persisted runtime sessions and kick non-halted scripts once.
-    pub async fn restore_persisted_sessions_on_startup(self: Arc<Self>) {
+    pub async fn restore_persisted_sessions_on_startup(self: Arc<Self>) -> Result<(), SdkError> {
         let records = match load_runtime_sessions(&self.session_state_path) {
             Ok(records) => records,
             Err(err) => {
@@ -988,7 +1449,7 @@ impl RuntimeService {
                     error = %err,
                     "failed to load runtime session store"
                 );
-                Vec::new()
+                return Err(SdkError::InvalidRuntimeState(err.to_string()));
             }
         };
 
@@ -1034,9 +1495,7 @@ impl RuntimeService {
                             "startup session hydration: persisted session skipped during restore"
                         );
                     }
-                    Err(err) => {
-                        warn!(error = %err, "failed to restore persisted runtime session")
-                    }
+                    Err(err) => return Err(err),
                 }
             }
         }
@@ -1126,6 +1585,7 @@ impl RuntimeService {
             .await;
 
         info!("startup session hydration: complete");
+        Ok(())
     }
 
     pub async fn connect_owned_spacemolt_accounts_on_startup(

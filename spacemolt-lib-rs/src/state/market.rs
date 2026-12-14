@@ -62,6 +62,9 @@ impl MarketCache {
                 tick: 0,
                 items: HashMap::new(),
             });
+        if update.tick < book.tick {
+            return;
+        }
         book.tick = update.tick;
         if update.base_name.is_some() {
             book.base_name = update.base_name;

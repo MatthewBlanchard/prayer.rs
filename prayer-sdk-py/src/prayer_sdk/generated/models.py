@@ -581,6 +581,7 @@ class ActionRunRequest(WireModel):
 class ActionRunResponseVariant1(WireModel):
     bot_id: str = Field(..., alias='botId')
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['running'] = Field(...)
@@ -589,6 +590,7 @@ class ActionRunResponseVariant2(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['succeeded'] = Field(...)
@@ -597,6 +599,7 @@ class ActionRunResponseVariant3(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['failed'] = Field(...)
@@ -605,6 +608,7 @@ class ActionRunResponseVariant4(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['cancelled'] = Field(...)
@@ -613,6 +617,7 @@ class ActionRunResponseVariant5(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['halted'] = Field(...)
@@ -997,6 +1002,9 @@ class CraftingQueueProjection(WireModel):
     source: str | None = Field(None)
     station_id: str | None = Field(None)
     status: CraftJobStatus | None = Field(None)
+
+class Disposition(RootModel["Literal['await_receipt', 'reconcile', 'complete', 'stop', 'retry_same_key', 'wait_for_owner']"]):
+    model_config = ConfigDict(frozen=True)
 
 class EmptyRequest(RootModel['FrozenDict[str, Any]']):
     model_config = ConfigDict(frozen=True)
@@ -1728,6 +1736,7 @@ class FleetEntry(WireModel):
     id: str = Field(...)
     in_transit: bool | None = Field(None)
     observed_at: datetime | None = Field(None)
+    projection: Projection | None = Field(None)
     script_execution: ScriptExecution | None = Field(None)
     state: BotState = Field(...)
     transit_dest_poi: str | None = Field(None)
@@ -2340,6 +2349,11 @@ class PrizeInfoStatus(RootModel["Literal['available', 'claimed', 'in_transit', '
 class PrizeInfoWaitReason(RootModel["Literal['no_route', 'no_fuel', 'destination_missing', 'incapacitated', 'manual_stop']"]):
     model_config = ConfigDict(frozen=True)
 
+class Projection(WireModel):
+    revision: int = Field(...)
+    sections: FrozenDict[str, SectionObservation] = Field(...)
+    tick: int | None = Field(None)
+
 class QueueLane(WireModel):
     active: bool = Field(...)
     pending_actions: int = Field(..., alias='pendingActions')
@@ -2401,6 +2415,9 @@ class RanchStatusResponse(WireModel):
 class RanchYieldInfo(WireModel):
     item: str = Field(...)
     per_cycle: float = Field(...)
+
+class ReceiptReason(RootModel["Literal['in_progress', 'confirmed', 'rejected', 'refused', 'unknown_effect', 'interrupted', 'cancelled']"]):
+    model_config = ConfigDict(frozen=True)
 
 class RecipeInput(WireModel):
     item_id: str = Field(...)
@@ -2476,6 +2493,19 @@ class RouteSelection(WireModel):
     to: str = Field(...)
     to_system: str = Field(..., alias='toSystem')
     total_jumps: int = Field(..., alias='totalJumps')
+
+class RunProgress(WireModel):
+    action_id: str | None = Field(None, alias='actionId')
+    action_index: int | None = Field(None, alias='actionIndex')
+    disposition: Disposition = Field(...)
+    interrupt: bool = Field(...)
+    native_success: bool | None = Field(None, alias='nativeSuccess')
+    operation: str | None = Field(None)
+    reason: ReceiptReason = Field(...)
+    request_id: UUID | None = Field(None, alias='requestId')
+    tick: int | None = Field(None)
+    transfer: TransferRequest | None = Field(None)
+    upstream_code: str | None = Field(None, alias='upstreamCode')
 
 class RuntimeGalaxyKnownPoiInfoDto(WireModel):
     base_id: str | None = Field(None, alias='baseId')
@@ -2665,6 +2695,7 @@ class ScriptRunRequest(WireModel):
 class ScriptRunResponseVariant1(WireModel):
     bot_id: str = Field(..., alias='botId')
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['running'] = Field(...)
@@ -2673,6 +2704,7 @@ class ScriptRunResponseVariant2(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ScriptRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['succeeded'] = Field(...)
@@ -2681,6 +2713,7 @@ class ScriptRunResponseVariant3(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ScriptRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['failed'] = Field(...)
@@ -2689,6 +2722,7 @@ class ScriptRunResponseVariant4(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ScriptRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['cancelled'] = Field(...)
@@ -2697,12 +2731,20 @@ class ScriptRunResponseVariant5(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ScriptRunOutcome = Field(...)
     prayerlang: str = Field(...)
+    progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
     status: Literal['halted'] = Field(...)
 
 class ScriptRunResponse(RootModel['ScriptRunResponseVariant1 | ScriptRunResponseVariant2 | ScriptRunResponseVariant3 | ScriptRunResponseVariant4 | ScriptRunResponseVariant5']):
     model_config = ConfigDict(frozen=True)
+
+class SectionObservation(WireModel):
+    dirty_since: datetime | None = Field(None)
+    observed_at: datetime | None = Field(None)
+    revision: int | None = Field(None)
+    source: str | None = Field(None)
+    tick: int | None = Field(None)
 
 class SellRequest(WireModel):
     item: str | None = Field(None)
@@ -3004,6 +3046,7 @@ class V1BotSummary(WireModel):
 class V1ErrorDetail(WireModel):
     code: str = Field(...)
     details: Any | None = Field(None)
+    disposition: Disposition = Field(...)
     message: str = Field(...)
     retryable: bool = Field(...)
 
@@ -3355,6 +3398,7 @@ CraftJobStatus.model_rebuild()
 CraftRequest.model_rebuild()
 CraftReservationResponse.model_rebuild()
 CraftingQueueProjection.model_rebuild()
+Disposition.model_rebuild()
 EmptyRequest.model_rebuild()
 ErrorEnvelope.model_rebuild()
 EscrowSummary.model_rebuild()
@@ -3503,6 +3547,7 @@ PoiHazardType.model_rebuild()
 PrizeInfo.model_rebuild()
 PrizeInfoStatus.model_rebuild()
 PrizeInfoWaitReason.model_rebuild()
+Projection.model_rebuild()
 QueueLane.model_rebuild()
 QueueResponse.model_rebuild()
 QueueSnapshot.model_rebuild()
@@ -3510,6 +3555,7 @@ RanchFeedInfo.model_rebuild()
 RanchSetCullResponse.model_rebuild()
 RanchStatusResponse.model_rebuild()
 RanchYieldInfo.model_rebuild()
+ReceiptReason.model_rebuild()
 RecipeInput.model_rebuild()
 RecipeOutput.model_rebuild()
 RecycleRequest.model_rebuild()
@@ -3524,6 +3570,7 @@ RouteBatchRequest.model_rebuild()
 RouteBatchResponse.model_rebuild()
 RouteQuery.model_rebuild()
 RouteSelection.model_rebuild()
+RunProgress.model_rebuild()
 RuntimeGalaxyKnownPoiInfoDto.model_rebuild()
 RuntimeGalaxyPoiInfoDto.model_rebuild()
 RuntimeGalaxySystemInfoDto.model_rebuild()
@@ -3546,6 +3593,7 @@ ScriptOverrideRequest.model_rebuild()
 ScriptRunOutcome.model_rebuild()
 ScriptRunRequest.model_rebuild()
 ScriptRunResponse.model_rebuild()
+SectionObservation.model_rebuild()
 SellRequest.model_rebuild()
 ServiceTransferRequest.model_rebuild()
 SetAccessResponse.model_rebuild()

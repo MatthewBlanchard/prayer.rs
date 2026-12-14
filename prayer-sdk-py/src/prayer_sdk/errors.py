@@ -11,6 +11,7 @@ class PrayerApiError(Exception):
         super().__init__(message)
         self.status = status
         self.code = code
+        self.disposition: str | None = None
         self.retryable = retryable
         self.details = details
         self.request_id = request_id
@@ -31,9 +32,11 @@ class PrayerApiError(Exception):
             kind = PrayerNotFoundError
         else:
             kind = cls
-        return kind(status, code, str(error.get("message", f"Prayer API returned {status}")),
+        exception = kind(status, code, str(error.get("message", f"Prayer API returned {status}")),
                     bool(error.get("retryable", False)), error.get("details"),
                     body.get("requestId") or body.get("request_id"))
+        exception.disposition = error.get("disposition")
+        return exception
 
 
 class PrayerValidationError(PrayerApiError): pass

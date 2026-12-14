@@ -36,6 +36,7 @@ async function main(): Promise<void> {
   const pluginRegistry = await discoverPlugins(import.meta.url.includes("/dist/server/") ? productionPlugins : path.resolve("plugins"));
   console.log(`Loaded ${pluginRegistry.plugins.length} plugin(s): ${pluginRegistry.plugins.map((plugin) => plugin.id).join(", ") || "none"}`);
   const jobRunStore = new JobRunStore(JOB_RUNS_PATH);
+  await jobRunStore.claim();
   await jobRunStore.load();
   const squadStore = new SquadStore(SQUADS_PATH, JOBS_PATH);
   await squadStore.load();

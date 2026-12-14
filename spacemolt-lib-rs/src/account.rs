@@ -164,6 +164,7 @@ pub struct RegisterResult {
 /// A single SpaceMolt account.
 #[derive(Clone)]
 pub struct Account {
+    receipt: Option<(String, ReceiptSink)>,
     opts: AccountOptions,
     inner: Arc<Mutex<AccountInner>>,
     socket_factory: Option<Arc<dyn SocketFactory>>,
@@ -188,7 +189,11 @@ struct WalletSync {
     retry_at: Option<std::time::Instant>,
 }
 
+type ReceiptSink = Arc<dyn Fn(&RawFrame) + Send + Sync>;
 struct AccountInner {
+    receipts: HashMap<String, ReceiptSink>,
+    socket_epoch: u64,
+    last_closed: u64,
     generation: u64,
     wallet: WalletSync,
     cache: StateCache,
@@ -215,6 +220,7 @@ struct AccountInner {
     mutation_active: bool,
     mutation_waiters: VecDeque<oneshot::Sender<()>>,
     reconnecting: bool,
+    storage_epochs: HashMap<(String, String), u64>,
     storage_cache: HashMap<(String, String), crate::schema::StorageResponse>,
 }
 
@@ -295,7 +301,9 @@ fn grant_expired() -> ClientError {
 pub struct ScopedQuery {
     grant: Option<Arc<Mutex<Instant>>>,
     inner: Weak<Mutex<AccountInner>>,
-    version: PlayerIdentityVersion,
+    version: Option<PlayerIdentityVersion>,
+    epoch: u64,
+    market: Option<Arc<MarketRead>>,
     request_id: String,
 }
 
@@ -305,7 +313,21 @@ impl ScopedQuery {
     pub fn dispatch<T>(self, send: impl FnOnce() -> T) -> Option<T> {
         let account = self.inner.upgrade()?;
         let mut inner = account.lock().expect("account");
-        if !self.version.matches(&inner) {
+        if self.epoch != inner.socket_epoch
+            || self.version.is_some_and(|v| !v.matches(&inner))
+            || self.market.as_ref().is_some_and(|m| {
+                !inner.authenticated
+                    || inner.generation != m.generation
+                    || inner.mutation_active
+                    || inner.cache.location().ok().flatten().is_none_or(|l| {
+                        l.poi_id.as_ref() != Some(&m.poi) || l.docked_at.as_ref() != Some(&m.base)
+                    })
+                    || inner.cache.player().ok().flatten().and_then(|p| p.id)
+                        != Some(m.player.clone())
+                    || !inner.market_subscribed
+                    || inner.subscribed_market_base_id.as_ref() != Some(&m.base)
+            })
+        {
             inner
                 .correlator
                 .reject_query(&self.request_id, identity_changed());
@@ -393,6 +415,17 @@ impl Account {
         account
     }
 
+    /// Correlate one journaled mutation. The id is not an upstream deduplication key.
+    /// The sink must not call back into this account. It survives a late outcome.
+    pub fn tracked_mutation(
+        &self,
+        id: Uuid,
+        sink: impl Fn(&RawFrame) + Send + Sync + 'static,
+    ) -> Self {
+        let mut handle = self.without_rate_limit_retries();
+        handle.receipt = Some((id.to_string(), Arc::new(sink)));
+        handle
+    }
     /// Create a disconnected account handle.
     pub fn new(opts: AccountOptions) -> Self {
         Self {
@@ -400,6 +433,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            receipt: None,
             query_grant: None,
             socket_factory: Some(Arc::new(TokioWebSocketFactory)),
         }
@@ -415,6 +449,7 @@ impl Account {
             inner: Arc::new(Mutex::new(AccountInner::default())),
             market_read: None,
             query_identity: None,
+            receipt: None,
             query_grant: None,
             socket_factory: Some(socket_factory),
         }
@@ -455,6 +490,15 @@ impl Account {
         self.inner.lock().expect("account").authenticated
     }
 
+    /// The current socket has completed login and still owns this identity.
+    pub fn ready(&self) -> bool {
+        let inner = self.inner.lock().expect("account");
+        inner.authenticated
+            && inner.socket.is_some()
+            && inner.pending_auth.is_none()
+            && !inner.reconnecting
+            && inner.last_closed != inner.socket_epoch
+    }
     /// Raw payload from the most recent successful login.
     pub fn login_payload(&self) -> Option<Value> {
         self.inner.lock().expect("account").login_payload.clone()
@@ -467,15 +511,39 @@ impl Account {
                 "WebSocket socket implementation is not ported yet",
             ));
         };
+        let (epoch, old) = {
+            let mut inner = self.inner.lock().expect("account");
+            inner.receipts.clear();
+            inner.socket_epoch = inner.socket_epoch.wrapping_add(1);
+            inner.authenticated = false;
+            inner.welcome = None;
+            (inner.socket_epoch, inner.socket.take())
+        };
+        if let Some(old) = old {
+            old.close();
+        }
         let weak_for_frame = Arc::downgrade(&self.inner);
         let account_for_close = self.clone();
         let callbacks = SocketCallbacks::new(
-            move |frame| route_frame(&weak_for_frame, frame),
-            move |err| account_for_close.handle_close(err),
+            move |frame| route_frame(&weak_for_frame, epoch, frame),
+            move |err| account_for_close.handle_close(epoch, err),
         );
-        let socket = factory.connect(self.opts.url.clone(), callbacks).await?;
+        let socket = tokio::time::timeout(
+            Duration::from_millis(self.opts.connect_timeout_ms),
+            factory.connect(self.opts.url.clone(), callbacks),
+        )
+        .await
+        .map_err(|_| ClientError::Timeout("socket open timed out".into()))??;
         let mut inner = self.inner.lock().expect("account");
-        inner.welcome = None;
+        if inner.socket_epoch != epoch || inner.last_closed == epoch {
+            drop(inner);
+            socket.close();
+            return Err(ClientError::ConnectionClosed(ConnectionClosedError::new(
+                "socket superseded",
+                None,
+                None,
+            )));
+        }
         inner.generation = inner.generation.wrapping_add(1);
         inner.socket = Some(socket);
         Ok(())
@@ -500,7 +568,15 @@ impl Account {
         self.connect().await?;
         self.wait_for_welcome().await?;
         self.authenticate(credentials).await?;
-        self.restore_subscriptions().await
+        self.restore_subscriptions().await?;
+        let listeners = self
+            .inner
+            .lock()
+            .expect("account")
+            .reconnected_listeners
+            .clone();
+        emit_reconnected(&listeners);
+        Ok(())
     }
 
     /// Wait for the server welcome frame after `connect`.
@@ -881,6 +957,14 @@ impl Account {
     pub fn refresh(&self) -> AccountFuture<Value> {
         let account = self.clone();
         Box::pin(async move {
+            let (revision, epoch, wallet) = {
+                let inner = account.inner.lock().expect("account");
+                (
+                    inner.cache.revision(),
+                    inner.socket_epoch,
+                    inner.wallet.revision,
+                )
+            };
             let result = account.query("spacemolt", "get_status", None).await?;
             let snapshot = result
                 .structured_content
@@ -889,6 +973,18 @@ impl Account {
             if snapshot.is_object() {
                 let (listeners, changed) = {
                     let mut inner = account.inner.lock().expect("account");
+                    if inner.socket_epoch != epoch
+                        || inner.last_closed == epoch
+                        || inner.wallet.revision != wallet
+                        || inner.cache.revision() != revision
+                    {
+                        return Ok(inner
+                            .cache
+                            .raw_snapshot()
+                            .iter()
+                            .map(|(k, v)| (k.as_str().to_string(), v.clone()))
+                            .collect());
+                    }
                     let changed = inner.seed_snapshot(&snapshot);
                     apply_silent_subscription_drops(&mut inner);
                     (inner.state_listeners.clone(), changed)
@@ -940,7 +1036,14 @@ impl Account {
                         ("get_active_missions", &[StateSection::Missions][..])
                     }
                 };
-                let wallet_revision = account.inner.lock().expect("account").wallet.revision;
+                let (wallet_revision, revision, epoch) = {
+                    let inner = account.inner.lock().expect("account");
+                    (
+                        inner.wallet.revision,
+                        inner.cache.revision(),
+                        inner.socket_epoch,
+                    )
+                };
                 let result = account.query("spacemolt", action, None).await?;
                 let snapshot = result
                     .structured_content
@@ -948,6 +1051,9 @@ impl Account {
                     .unwrap_or(Value::Null);
                 let (listeners, changed) = {
                     let mut inner = account.inner.lock().expect("account");
+                    if inner.socket_epoch != epoch || inner.last_closed == epoch {
+                        continue;
+                    }
                     let mut changed = Vec::new();
                     if inner.wallet.revision == wallet_revision
                         && matches!(action, "get_ship" | "get_cargo" | "get_location")
@@ -955,6 +1061,9 @@ impl Account {
                         changed.extend(inner.apply_balance(&snapshot));
                     }
                     for candidate in returned.iter().copied() {
+                        if inner.cache.section_revision(candidate) > revision {
+                            continue;
+                        }
                         if candidate == StateSection::Player {
                             if inner.wallet.revision != wallet_revision {
                                 continue;
@@ -995,6 +1104,13 @@ impl Account {
         let account = self.clone();
         let station_id = station_id.into();
         Box::pin(async move {
+            let key = (account.storage_owner_key(target), station_id.clone());
+            let (sequence, epoch, identity) = {
+                let mut inner = account.inner.lock().expect("account");
+                let next = inner.storage_epochs.entry(key.clone()).or_default();
+                *next += 1;
+                (*next, inner.socket_epoch, inner.cache.identity_version)
+            };
             let target_name = match target {
                 StorageTarget::Personal => "self",
                 StorageTarget::Faction => "faction",
@@ -1019,13 +1135,15 @@ impl Account {
                         err.to_string(),
                     ))
                 })?;
-            let owner = account.storage_owner_key(target);
-            account
-                .inner
-                .lock()
-                .expect("account")
-                .storage_cache
-                .insert((owner, station_id), view.clone());
+            let mut inner = account.inner.lock().expect("account");
+            if inner.socket_epoch != epoch
+                || inner.last_closed == epoch
+                || inner.cache.identity_version != identity
+                || inner.storage_epochs.get(&key) != Some(&sequence)
+            {
+                return Err(identity_changed());
+            }
+            inner.storage_cache.insert(key, view.clone());
             Ok(view)
         })
     }
@@ -1232,6 +1350,7 @@ impl Account {
         if !self.opts.seed_state {
             return Ok(());
         }
+        let before = self.state().revision();
         let result = self.query("spacemolt", "get_status", None).await?;
         let snapshot = result
             .structured_content
@@ -1241,6 +1360,9 @@ impl Account {
         };
         let changed = {
             let mut inner = self.inner.lock().expect("account");
+            if inner.cache.revision() != before {
+                return Ok(());
+            }
             inner.seed_snapshot(&snapshot)
         };
         if !changed.is_empty() {
@@ -1459,18 +1581,17 @@ impl Account {
                 payload,
                 request_id: Some(request_id.clone()),
             };
-            let result = match self.query_identity {
-                Some(version) => socket.send_scoped(
-                    frame,
-                    ScopedQuery {
-                        grant: self.query_grant.clone(),
-                        inner: Arc::downgrade(&self.inner),
-                        version,
-                        request_id: request_id.clone(),
-                    },
-                ),
-                None => socket.send(frame),
-            };
+            let result = socket.send_scoped(
+                frame,
+                ScopedQuery {
+                    grant: self.query_grant.clone(),
+                    inner: Arc::downgrade(&self.inner),
+                    version: self.query_identity,
+                    epoch: inner.socket_epoch,
+                    market: self.market_read.clone(),
+                    request_id: request_id.clone(),
+                },
+            );
             if let Err(err) = result {
                 inner.correlator.cancel(&request_id);
                 return ready_err(ClientError::ConnectionClosed(err));
@@ -1711,7 +1832,11 @@ impl Account {
         on_ack_handler: Arc<Mutex<Option<Box<dyn FnMut(MutationAck) + Send>>>>,
         mutation_timeout_ms: u64,
     ) -> AccountFuture<MutationResult> {
-        let request_id = self.next_request_id();
+        let request_id = self
+            .receipt
+            .as_ref()
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| self.next_request_id());
         let (ack_tx, ack_rx) = oneshot::channel();
         let mut ack_tx = Some(ack_tx);
         let on_ack = Box::new(move |ack: MutationAck| {
@@ -1732,6 +1857,9 @@ impl Account {
                     None,
                 )));
             };
+            if let Some((id, sink)) = &self.receipt {
+                inner.receipts.insert(id.clone(), sink.clone());
+            }
             let rx = inner.correlator.await_mutation_for(
                 request_id.clone(),
                 Some(on_ack),
@@ -1799,9 +1927,14 @@ impl Account {
         Uuid::new_v4().to_string()
     }
 
-    fn handle_close(&self, err: ConnectionClosedError) {
+    fn handle_close(&self, epoch: u64, err: ConnectionClosedError) {
         let (should_reconnect, disconnected_listeners) = {
             let mut inner = self.inner.lock().expect("account");
+            if inner.socket_epoch != epoch || inner.last_closed == epoch {
+                return;
+            }
+            inner.last_closed = epoch;
+            inner.receipts.clear();
             inner.authenticated = false;
             if let Some(pending) = inner.pending_auth.take() {
                 pending.reject(ClientError::ConnectionClosed(err.clone()));
@@ -2373,6 +2506,9 @@ impl Default for AccountInner {
         Self {
             wallet: WalletSync::default(),
             cache: StateCache::default(),
+            receipts: HashMap::new(),
+            socket_epoch: 0,
+            last_closed: u64::MAX,
             generation: 0,
             correlator: Correlator::default(),
             emitter: TypedEmitter::default(),
@@ -2397,16 +2533,40 @@ impl Default for AccountInner {
             mutation_active: false,
             mutation_waiters: VecDeque::new(),
             reconnecting: false,
+            storage_epochs: HashMap::new(),
             storage_cache: HashMap::new(),
         }
     }
 }
 
-fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
+fn route_frame(inner: &Weak<Mutex<AccountInner>>, epoch: u64, frame: RawFrame) {
     let Some(inner) = inner.upgrade() else {
         return;
     };
     let mut inner = inner.lock().expect("account");
+    if inner.socket_epoch != epoch || inner.last_closed == epoch {
+        return;
+    }
+    if matches!(
+        frame.kind.as_str(),
+        "action_result" | "action_error" | "error"
+    ) || (frame.kind == "result"
+        && frame.payload.as_ref().is_some_and(|p| {
+            crate::transport::correlator::extract_pending_ack(
+                p.get("structuredContent")
+                    .or_else(|| p.get("structured_content")),
+            )
+            .is_none()
+        }))
+    {
+        if let Some(sink) = frame
+            .request_id
+            .as_ref()
+            .and_then(|id| inner.receipts.remove(id))
+        {
+            sink(&frame);
+        }
+    }
     match frame.kind.as_str() {
         "welcome" => {
             if let Some(payload) = frame.payload.as_ref() {
@@ -2489,7 +2649,10 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, frame: RawFrame) {
                     .and_then(|value| value.as_i64()),
                 "client action result state delta received"
             );
-            if let Some(delta) = delta {
+            let tick = payload.and_then(|p| p.get("tick")).and_then(Value::as_u64);
+            if let Some(raw) = delta {
+                let filtered = inner.cache.ordered_delta(raw, tick);
+                let delta = &filtered;
                 let mut changed = inner.cache.apply_delta(delta);
                 let balance = inner.apply_balance(delta);
                 merge_changed(&mut changed, balance);

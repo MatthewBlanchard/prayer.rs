@@ -74,7 +74,7 @@ type IdempotencyKey = (String, String, &'static str);
 
 #[derive(Clone)]
 struct IdempotencyStore {
-    records: Arc<Mutex<HashMap<IdempotencyKey, IdempotencyRecord>>>,
+    legacy: Arc<HashMap<IdempotencyKey, IdempotencyRecord>>,
     flights: Arc<Mutex<HashMap<IdempotencyKey, Weak<Mutex<()>>>>>,
     load_failed: bool,
     path: Arc<std::path::PathBuf>,
@@ -85,7 +85,7 @@ impl IdempotencyStore {
         let records = load_idempotency(&path);
         Self {
             load_failed: records.is_err(),
-            records: Arc::new(Mutex::new(records.unwrap_or_default())),
+            legacy: Arc::new(records.unwrap_or_default()),
             flights: Arc::new(Mutex::new(HashMap::new())),
             path: Arc::new(path),
         }
@@ -107,7 +107,24 @@ impl IdempotencyStore {
         if self.load_failed {
             return Err(V1Error::Internal("Idempotency index unavailable".into()));
         }
-        Ok(self.records.lock().await.get(key).cloned())
+        let path = self.entry(key);
+        let mut records = load_idempotency(&path).map_err(|e| V1Error::Internal(e.to_string()))?;
+        let current = records.remove(key);
+        let old = self.legacy.get(key);
+        if !records.is_empty()
+            || (current.is_none() && path.exists())
+            || matches!((&current,old),(Some(a),Some(b)) if a.run_id!=b.run_id || a.fingerprint!=b.fingerprint)
+        {
+            return Err(V1Error::Internal("conflicting admission evidence".into()));
+        }
+        Ok(current.or_else(|| old.cloned()))
+    }
+    fn entry(&self, key: &IdempotencyKey) -> std::path::PathBuf {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(serde_json::to_vec(key).expect("string tuple"));
+        self.path
+            .with_extension("keys")
+            .join(format!("{digest:x}.json"))
     }
 
     async fn insert_and_persist(
@@ -115,7 +132,6 @@ impl IdempotencyStore {
         key: IdempotencyKey,
         record: IdempotencyRecord,
     ) -> Result<(), V1Error> {
-        // Already-started runs must remain discoverable in memory on write failure.
         self.write_mapping(key, record, false).await
     }
 
@@ -123,26 +139,20 @@ impl IdempotencyStore {
         &self,
         key: IdempotencyKey,
         record: IdempotencyRecord,
-        reservation: bool,
+        _reservation: bool,
     ) -> Result<(), V1Error> {
-        if self.load_failed {
-            return Err(V1Error::Internal("Idempotency index unavailable".into()));
-        }
-        // Keep serialization ownership through rename even on client disconnect.
-        let mut records = self.records.clone().lock_owned().await;
-        let path = Arc::clone(&self.path);
-        tokio::task::spawn_blocking(move || {
-            records.insert(key.clone(), record);
-            if let Err(error) = persist_idempotency(&path, &records) {
-                if reservation {
-                    records.remove(&key);
-                }
-                return Err(error);
+        if let Some(old) = self.get(&key).await? {
+            if old.run_id != record.run_id || old.fingerprint != record.fingerprint {
+                return Err(V1Error::IdempotencyConflict);
             }
-            Ok(())
+            return Ok(());
+        }
+        let path = self.entry(&key);
+        tokio::task::spawn_blocking(move || {
+            persist_idempotency(&path, &HashMap::from([(key, record)]))
         })
         .await
-        .map_err(|error| V1Error::Internal(error.to_string()))?
+        .map_err(|e| V1Error::Internal(e.to_string()))?
     }
 }
 
@@ -262,12 +272,13 @@ fn station_market_delta(
 /// an empty fleet indistinguishable from a newly connected version-zero bot and
 /// can also miss removals when the highest-version bot remains.
 fn fleet_version(fleet: &prayer_state::FleetSnapshot) -> u64 {
-    fleet_version_for(
-        fleet
-            .bots
-            .iter()
-            .map(|(id, bot)| (id.as_str(), bot.version)),
-    )
+    fleet_version_for(fleet.bots.iter().map(|(id, bot)| {
+        (
+            id.as_str(),
+            bot.version.wrapping_mul(2)
+                + u64::from(bot.connection == prayer_state::BotConnectionState::Connected),
+        )
+    }))
 }
 
 fn fleet_version_for<'a>(bots: impl IntoIterator<Item = (&'a str, u64)>) -> u64 {
@@ -359,6 +370,12 @@ impl IntoResponse for V1Error {
         };
         let body = V1ErrorEnvelope {
             error: V1ErrorDetail {
+                disposition: match code {
+                    "unresolved_effect" => prayer_sdk::Disposition::Reconcile,
+                    "lane_busy" => prayer_sdk::Disposition::WaitForOwner,
+                    _ if retryable => prayer_sdk::Disposition::RetrySameKey,
+                    _ => prayer_sdk::Disposition::Stop,
+                },
                 code: code.into(),
                 message,
                 retryable,
@@ -378,6 +395,20 @@ impl IntoResponse for V1Error {
 fn map_sdk_error(error: SdkError) -> (StatusCode, &'static str, String, bool, Option<Value>) {
     let message = error.to_string();
     match error {
+        SdkError::UnresolvedEffect => (
+            StatusCode::CONFLICT,
+            "unresolved_effect",
+            message,
+            false,
+            None,
+        ),
+        SdkError::KeyConflict => (
+            StatusCode::CONFLICT,
+            "idempotency_conflict",
+            message,
+            false,
+            None,
+        ),
         SdkError::BotNotFound { .. } => {
             (StatusCode::NOT_FOUND, "bot_not_found", message, false, None)
         }
@@ -592,23 +623,28 @@ fn load_idempotency(
         Err(error) => return Err(error),
     };
     let records = serde_json::from_slice::<Vec<PersistedIdempotencyRecord>>(&bytes)?;
-    Ok(records
-        .into_iter()
-        .filter_map(|record| {
-            let kind = match record.kind.as_str() {
-                "action" => "action",
-                "script" => "script",
-                _ => return None,
-            };
-            Some((
-                (record.bot_id, record.key, kind),
-                IdempotencyRecord {
-                    fingerprint: record.fingerprint,
-                    run_id: record.run_id,
-                },
-            ))
-        })
-        .collect())
+    let mut index = HashMap::new();
+    for record in records {
+        let kind = match record.kind.as_str() {
+            "action" => "action",
+            "script" => "script",
+            _ => return Err(std::io::Error::other("unknown admission kind")),
+        };
+        let key = (record.bot_id, record.key, kind);
+        let entry = IdempotencyRecord {
+            fingerprint: record.fingerprint,
+            run_id: record.run_id,
+        };
+        if entry.run_id.0.trim().is_empty()
+            || key.1.trim().is_empty()
+            || index.insert(key, entry).is_some()
+        {
+            return Err(std::io::Error::other(
+                "invalid or duplicate admission evidence",
+            ));
+        }
+    }
+    Ok(index)
 }
 
 fn persist_idempotency(
@@ -627,7 +663,21 @@ fn persist_idempotency(
         .collect::<Vec<_>>();
     records.sort_by(|a, b| (&a.bot_id, &a.key, &a.kind).cmp(&(&b.bot_id, &b.key, &b.kind)));
     if let Some(parent) = path.parent() {
+        let created = !parent
+            .try_exists()
+            .map_err(|error| V1Error::Internal(error.to_string()))?;
         std::fs::create_dir_all(parent).map_err(|error| V1Error::Internal(error.to_string()))?;
+        #[cfg(unix)]
+        if created {
+            std::fs::File::open(
+                parent
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(std::path::Path::new(".")),
+            )
+            .and_then(|f| f.sync_all())
+            .map_err(|error| V1Error::Internal(error.to_string()))?;
+        }
     }
     let temp = path.with_extension("tmp");
     let write = || -> std::io::Result<()> {
@@ -654,6 +704,8 @@ async fn meta() -> Json<V1MetaResponse> {
         action_schema_version: ACTION_SCHEMA_VERSION,
         capabilities: vec![
             "action_runs",
+            "durable_run_progress",
+            "section_freshness",
             "prayerlang_runs",
             "conditional_state",
             "conditional_world_sections",
@@ -1098,6 +1150,9 @@ async fn halt_bot(
 }
 
 fn idempotency_key(headers: &HeaderMap, body: Option<&str>) -> Result<Option<String>, V1Error> {
+    if headers.get_all("idempotency-key").iter().nth(1).is_some() {
+        return Err(V1Error::Validation("Expected one Idempotency-Key".into()));
+    }
     let header = headers
         .get("idempotency-key")
         .map(|value| value.to_str().map(|value| value.trim().to_owned()))
@@ -1161,6 +1216,8 @@ async fn start_action_run(
     }
     let fingerprint = serde_json::to_string(&request.actions)
         .map_err(|error| V1Error::Internal(error.to_string()))?;
+    let bot = state.sdk.bot(bot_id).await?;
+    let bot_id = bot.id().to_string();
     let idempotency_key = key.map(|key| (bot_id.clone(), key, "action"));
     let _flight = match idempotency_key.as_ref() {
         Some(key) => Some(state.idempotency.key_guard(key).await),
@@ -1171,7 +1228,6 @@ async fn start_action_run(
             if existing.fingerprint != fingerprint {
                 return Err(V1Error::IdempotencyConflict);
             }
-            let bot = state.sdk.bot(bot_id).await?;
             let run = bot.action_run(existing.run_id).await?;
             return Ok((
                 StatusCode::OK,
@@ -1184,15 +1240,12 @@ async fn start_action_run(
         .into_iter()
         .map(Action::try_from)
         .collect::<Result<Vec<_>, _>>()?;
-    let bot = state.sdk.bot(bot_id.clone()).await?;
-    if matches!(actions.as_slice(), [Action::FacilityJobAdd(_)]) {
-        let key =
-            idempotency_key.ok_or_else(|| V1Error::Validation("Missing action key".into()))?;
+    if let Some(key) = idempotency_key {
         let store = state.idempotency.clone();
         // A dropped HTTP connection must not strand the lane mid-reservation.
         let run = tokio::spawn(async move {
             let _guard = _flight;
-            bot.start_actions_with_reservation(actions, |run_id| async move {
+            bot.start_keyed_actions_with_reservation(actions, key.1.clone(), |run_id| async move {
                 store
                     .write_mapping(
                         key,
@@ -1204,9 +1257,7 @@ async fn start_action_run(
                     )
                     .await
                     .map_err(|_| {
-                        SdkError::InvalidRuntimeState(
-                            "Could not persist facility action key".into(),
-                        )
+                        SdkError::InvalidRuntimeState("Could not persist action key".into())
                     })
             })
             .await
@@ -1219,18 +1270,6 @@ async fn start_action_run(
         ));
     }
     let run = bot.start_actions(actions).await?;
-    if let Some(key) = idempotency_key {
-        state
-            .idempotency
-            .insert_and_persist(
-                key,
-                IdempotencyRecord {
-                    fingerprint,
-                    run_id: run.id().clone(),
-                },
-            )
-            .await?;
-    }
     Ok((
         StatusCode::ACCEPTED,
         Json(action_run_response(bot.id().to_string(), &run).await?),
@@ -1325,13 +1364,16 @@ async fn action_run_response(
     bot_id: String,
     run: &ActionRunHandle,
 ) -> Result<V1ActionRunResponse, V1Error> {
+    let status = run.status().await?;
+    let progress = run.progress(&status).await?;
     let identity = |run_version| V1RunIdentity {
+        progress: Some(progress.clone()),
         run_id: run.id().0.clone(),
         bot_id: bot_id.clone(),
         run_version,
         prayerlang: run.prayerlang().into(),
     };
-    Ok(match run.status().await? {
+    Ok(match status {
         RunStatus::Running => V1ActionRunResponse::Running { run: identity(1) },
         RunStatus::Terminal(outcome) => match outcome {
             prayer_sdk::ActionRunOutcome::Queued { .. }
@@ -1367,6 +1409,8 @@ async fn start_script_run(
     }
     let key = idempotency_key(&headers, request.idempotency_key.as_deref())?;
     let fingerprint = request.script.clone();
+    let bot = state.sdk.bot(bot_id).await?;
+    let bot_id = bot.id().to_string();
     let idempotency_key = key.map(|key| (bot_id.clone(), key, "script"));
     let _flight = match idempotency_key.as_ref() {
         Some(key) => Some(state.idempotency.key_guard(key).await),
@@ -1377,7 +1421,6 @@ async fn start_script_run(
             if existing.fingerprint != fingerprint {
                 return Err(V1Error::IdempotencyConflict);
             }
-            let bot = state.sdk.bot(bot_id).await?;
             let run = bot.script_run(existing.run_id).await?;
             return Ok((
                 StatusCode::OK,
@@ -1385,23 +1428,37 @@ async fn start_script_run(
             ));
         }
     }
-    let bot = state.sdk.bot(bot_id.clone()).await?;
-    let run = bot.start_script(request.script).await?;
-    if let Some(key) = idempotency_key {
-        state
-            .idempotency
-            .insert_and_persist(
-                key,
-                IdempotencyRecord {
-                    fingerprint,
-                    run_id: run.id().clone(),
-                },
-            )
-            .await?;
-    }
+    let run = if let Some(key) = idempotency_key {
+        let store = state.idempotency.clone();
+        let submitter = bot;
+        tokio::spawn(async move {
+            let _flight = _flight;
+            let run = submitter
+                .start_keyed_script(request.script, key.1.clone())
+                .await
+                .map_err(|e| match e {
+                    SdkError::KeyConflict => V1Error::IdempotencyConflict,
+                    e => V1Error::from(e),
+                })?;
+            store
+                .insert_and_persist(
+                    key,
+                    IdempotencyRecord {
+                        fingerprint,
+                        run_id: run.id().clone(),
+                    },
+                )
+                .await?;
+            Ok::<_, V1Error>(run)
+        })
+        .await
+        .map_err(|e| V1Error::Internal(e.to_string()))??
+    } else {
+        bot.start_script(request.script).await?
+    };
     Ok((
         StatusCode::ACCEPTED,
-        Json(script_run_response(bot.id().to_string(), &run).await?),
+        Json(script_run_response(bot_id, &run).await?),
     ))
 }
 
@@ -1434,13 +1491,16 @@ async fn script_run_response(
     bot_id: String,
     run: &ScriptRunHandle,
 ) -> Result<V1ScriptRunResponse, V1Error> {
+    let status = run.status().await?;
+    let progress = run.progress(&status).await?;
     let identity = |run_version| V1RunIdentity {
+        progress: Some(progress.clone()),
         run_id: run.id().0.clone(),
         bot_id: bot_id.clone(),
         run_version,
         prayerlang: run.prayerlang().into(),
     };
-    Ok(match run.status().await? {
+    Ok(match status {
         RunStatus::Running => V1ScriptRunResponse::Running { run: identity(1) },
         RunStatus::Terminal(outcome) => match &outcome {
             prayer_sdk::ScriptRunOutcome::Success { .. } => V1ScriptRunResponse::Succeeded {
@@ -1843,7 +1903,7 @@ mod tests {
             );
         }
         // Simulate a failed atomic write, then retry the same key on the same host.
-        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        std::fs::write(path.with_extension("keys"), b"blocked").unwrap();
         let failed = submit(&app, request.clone(), key).await.unwrap();
         assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(sdk
@@ -1855,7 +1915,7 @@ mod tests {
             .unwrap()
             .owner
             .is_none());
-        std::fs::remove_dir(path.with_extension("tmp")).unwrap();
+        std::fs::remove_file(path.with_extension("keys")).unwrap();
         let first = submit(&app, request.clone(), key).await.unwrap();
         assert_eq!(first.status(), StatusCode::ACCEPTED);
         let reloaded = router_with_store(
@@ -1927,7 +1987,8 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let bytes = std::fs::read(&path).unwrap();
+        let entry = store.entry(&("bot".into(), "a/b".into(), "action"));
+        let bytes = std::fs::read(&entry).unwrap();
         let store = IdempotencyStore::new(path.clone());
         let sdk = test_sdk().await;
         let app = router_with_store(
@@ -1997,9 +2058,7 @@ mod tests {
             assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         }
         assert!(store.flights.lock().await.is_empty());
-        assert_eq!(store.records.lock().await.len(), 2);
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        std::fs::remove_file(path).unwrap();
+        assert_eq!(std::fs::read(entry).unwrap(), bytes);
     }
 
     #[tokio::test]
@@ -2076,7 +2135,19 @@ mod tests {
                 .expect("persist idempotency record");
         }
 
-        assert_eq!(load_idempotency(&path).unwrap().len(), 8);
+        let restored = IdempotencyStore::new(path);
+        for index in 0..8 {
+            assert_eq!(
+                restored
+                    .get(&(format!("bot-{index}"), format!("key-{index}"), "script"))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .run_id
+                    .0,
+                format!("run-{index}")
+            );
+        }
     }
 
     #[test]
@@ -2087,4 +2158,223 @@ mod tests {
         assert!(!production.contains("spacemolt_client"));
         assert!(!production.contains(".service()"));
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn revision_swap_during_keyed_admission() {
+        use crate::owner::{ApiOwner, HANDLER_SCHEMA};
+        use std::time::Duration;
+        let sdk = test_sdk().await;
+        let path = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
+        let core = router_with_store(
+            sdk.clone(),
+            IdempotencyStore::new(path.clone()),
+            AuthState { token: None },
+        )
+        .route(
+            "/health",
+            get(|| async { Json(json!({"service":"Prayer","status":"ok"})) }),
+        );
+        let owner = ApiOwner::with_core(sdk, core, "initial".into());
+        let app = owner.router();
+        let request = || {
+            Request::post("/api/v1/bots/bot-1/action-runs")
+                .header("content-type", "application/json")
+                .header("idempotency-key", "fixed")
+                .body(Body::from(
+                    json!({"actions":[{"type":"wait","request":{"ticks":1}}]}).to_string(),
+                ))
+                .unwrap()
+        };
+        assert_eq!(app.clone().oneshot(request()).await.unwrap().status(), 503);
+        owner.initialize(async { Ok(()) }).await.unwrap();
+        let old = owner.revision();
+        let budget = Duration::from_secs(2);
+        assert!(owner
+            .replace(&old, "bad".into(), HANDLER_SCHEMA, budget, |_| async {
+                Err("failed")
+            })
+            .await
+            .is_err());
+        assert!(owner
+            .replace(&old, "future".into(), 99, budget, |_| async {
+                Ok(Router::new())
+            })
+            .await
+            .is_err());
+        assert!(owner
+            .replace(&old, "stuck".into(), 1, Duration::from_millis(5), |_| {
+                std::future::pending()
+            })
+            .await
+            .is_err());
+        assert_eq!(owner.revision(), old);
+        let started = Instant::now();
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..32 {
+            tasks.spawn(app.clone().oneshot(request()));
+        }
+        let (a, b) = tokio::join!(
+            owner.replace(&old, "a".into(), 1, budget, |base| async { Ok(base) }),
+            owner.replace(&old, "b".into(), 1, budget, |base| async { Ok(base) })
+        );
+        assert_ne!(a.is_ok(), b.is_ok());
+        for _ in 0..32 {
+            tasks.spawn(app.clone().oneshot(request()));
+        }
+        let rollback = owner
+            .replace(
+                &owner.revision(),
+                old.name.clone(),
+                1,
+                budget,
+                |base| async { Ok(base) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rollback.generation, 3);
+        assert_eq!(rollback.owner, old.owner);
+        let mut accepted = 0;
+        let mut ids = std::collections::HashSet::new();
+        while let Some(r) = tasks.join_next().await {
+            let response = r.unwrap().unwrap();
+            let status = response.status();
+            let body = json(response).await;
+            assert!(status.is_success(), "{status} {body}");
+            accepted += usize::from(status == StatusCode::ACCEPTED);
+            ids.insert(body["runId"].as_str().unwrap().to_owned());
+        }
+        assert_eq!((accepted, ids.len()), (1, 1));
+        let cold = IdempotencyStore::new(path);
+        let record = cold
+            .get(&("bot-1".into(), "fixed".into(), "action"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ids.contains(&record.run_id.0));
+        eprintln!(
+            "64 requests, 1 admission, 2 cutovers, 0 interruptions, elapsed {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "../../spacemolt-lib-rs/tests/mock_socket.rs"]
+mod mock_socket;
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires built TypeScript SDK and reference server"]
+async fn compiled_recovery_drill() {
+    use crate::owner::ApiOwner;
+    use spacemolt_lib_rs::{
+        account::{Account, AccountOptions},
+        protocol::RawFrame,
+    };
+    use std::time::Duration;
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&root).unwrap();
+    let sdk = Arc::new(prayer_sdk::sdk_from_options(
+        prayer_sdk::options_from_client(
+            Arc::new(spacemolt_lib_rs::SpacemoltClient::default()),
+            "http://example.invalid",
+        )
+        .with_state_directory(&root),
+    ));
+    sdk.inject_test_bot("bot-1", "sample").await.unwrap();
+    let factory = Arc::new(mock_socket::MockSocketFactory::new());
+    let account = Account::with_socket_factory(
+        AccountOptions {
+            url: "ws://mock".into(),
+            query_timeout_ms: 150,
+            mutation_timeout_ms: 150,
+            fast_mutation_timeout_ms: 150,
+            ..Default::default()
+        },
+        factory.clone(),
+    );
+    account.connect().await.unwrap();
+    let socket = factory.latest();
+    socket.server_send(RawFrame{kind:"logged_in".into(),request_id:None,payload:Some(json!({"player":{"id":"bot-1","username":"sample"},"ship":{"id":"ship","fuel":100,"max_fuel":100},"location":{"system_id":"alpha","poi_id":"poi","docked_at":"base"}}))});
+    sdk.attach_test_account("bot-1", account.clone())
+        .await
+        .unwrap();
+    let core =
+        crate::build_v1_resource_router(Arc::new(sdk.administration())).merge(router_with_store(
+            sdk.clone(),
+            IdempotencyStore::new(root.join("index.json")),
+            AuthState { token: None },
+        ));
+    let owner = ApiOwner::with_core(sdk, core, "initial".into());
+    owner.initialize(async { Ok(()) }).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let router = owner.router();
+    let host = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("node")
+            .arg("../reference-client-ts/scripts/recovery-drill.mjs")
+            .arg(url)
+            .arg(root.join("jobs.json"))
+            .output()
+            .unwrap()
+    });
+    let mut cursor = 0;
+    let mut writes = 0;
+    let start = Instant::now();
+    while !client.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        for frame in socket.sent().into_iter().skip(cursor) {
+            cursor += 1;
+            if frame.action == "deposit" {
+                writes += 1;
+                for name in ["next", "initial"] {
+                    owner
+                        .replace(
+                            &owner.revision(),
+                            name.into(),
+                            1,
+                            Duration::from_secs(1),
+                            |base| async { Ok(base) },
+                        )
+                        .await
+                        .unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                socket.server_send(RawFrame{kind:"action_result".into(),request_id:frame.request_id,payload:Some(json!({"command":"deposit","tick":42,"result":{"details":{"action":"faction_deposit_credits","amount":7,"player_credits":93,"faction_credits":107}}}))});
+            } else {
+                let response = match frame.action.as_str() {
+                    "list_ships" => {
+                        json!({"active_ship_class":"test","active_ship_id":"ship","count":1,"ships":[{"ship_id":"ship","class_id":"test","is_active":true}]})
+                    }
+                    _ => json!({}),
+                };
+                socket.server_send(RawFrame {
+                    kind: "result".into(),
+                    request_id: frame.request_id,
+                    payload: Some(json!({"result":"ok","structuredContent":response})),
+                });
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let output = client.await.unwrap();
+    host.abort();
+    assert!(
+        output.status.success(),
+        "{} {:?}",
+        String::from_utf8_lossy(&output.stderr),
+        socket.sent()
+    );
+    assert!(account.ready());
+    assert_eq!(
+        (factory.len(), writes, owner.revision().generation),
+        (1, 1, 3)
+    );
+    eprintln!(
+        "{}{} upstream frames, 1 mutation, 1 socket, 2 cutovers, elapsed {:?}",
+        String::from_utf8_lossy(&output.stdout),
+        cursor,
+        start.elapsed()
+    );
 }

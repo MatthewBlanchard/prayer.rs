@@ -26,6 +26,14 @@ impl Default for PrayerAdministration {
 }
 
 impl PrayerAdministration {
+    /// Storage namespace shared by compatible host revisions.
+    pub fn mutation_directory(&self) -> std::path::PathBuf {
+        self.service
+            .options
+            .session_state_path
+            .with_extension("admin-receipts")
+    }
+
     pub fn inventory_movements(&self) -> RuntimeInventoryMovementsResponse {
         self.service.inventory_movements()
     }

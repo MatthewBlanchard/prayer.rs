@@ -3,6 +3,11 @@ use super::persistence::*;
 use super::*;
 
 pub struct SessionHandle {
+    admission: Arc<Mutex<()>>,
+    pub(super) script_key: Option<(String, String, prayer_actions::RunId)>,
+    pub(super) dispatch: Option<Dispatch>,
+    pub(super) hold: Option<Dispatch>,
+
     pub(super) intel: super::intel::PilotIntel,
     pub bot_id: Option<BotId>,
     pub label: String,
@@ -154,6 +159,7 @@ pub struct LiveActorSnapshot {
 
 #[derive(Debug, Clone, Default)]
 pub struct ActorObservationMeta {
+    pub projection: prayer_state::Projection,
     pub observed_at_utc: Option<DateTime<Utc>>,
 }
 impl SessionHandle {
@@ -191,6 +197,11 @@ impl SessionHandle {
         let now = Utc::now();
         Self {
             intel: Default::default(),
+            admission: Default::default(),
+            script_key: None,
+            dispatch: Default::default(),
+            hold: None,
+
             bot_id: None,
             label,
             created_utc: now,
@@ -294,12 +305,17 @@ impl RuntimeService {
             runtime_snapshot.current_script_line,
         );
         Ok(prayer_state::FleetEntry {
+            projection: session.actor.observation.projection.clone(),
             id: bot_id,
             username: Self::fleet_username(&session),
             state: Arc::clone(&session.actor.observed),
             version: session.state_version,
             observed_at: session.actor.observation.observed_at_utc,
-            connection: if session.spacemolt_account.is_some() {
+            connection: if session
+                .spacemolt_account
+                .as_ref()
+                .is_some_and(Account::ready)
+            {
                 prayer_state::BotConnectionState::Connected
             } else {
                 prayer_state::BotConnectionState::Disconnected
@@ -335,13 +351,20 @@ impl RuntimeService {
             }
         }
         let mut bots = HashMap::new();
-        let mut version = 0u64;
+        let mut revisions = Vec::new();
         for session in sessions {
             let session = session.lock().await;
             let Some(bot_id) = session.bot_id.clone().filter(|_| session.has_state) else {
                 continue;
             };
-            version = version.max(session.state_version);
+            revisions.push((
+                bot_id.to_string(),
+                session.state_version,
+                session
+                    .spacemolt_account
+                    .as_ref()
+                    .is_some_and(Account::ready),
+            ));
             let runtime_snapshot = session.engine.snapshot();
             let navigation = ActorNavigationRead::new(
                 session.actor.observed.as_ref(),
@@ -357,12 +380,17 @@ impl RuntimeService {
             bots.insert(
                 bot_id.clone(),
                 prayer_state::FleetEntry {
+                    projection: session.actor.observation.projection.clone(),
                     id: bot_id,
                     username: Self::fleet_username(&session),
                     state: Arc::clone(&session.actor.observed),
                     version: session.state_version,
                     observed_at: session.actor.observation.observed_at_utc,
-                    connection: if session.spacemolt_account.is_some() {
+                    connection: if session
+                        .spacemolt_account
+                        .as_ref()
+                        .is_some_and(Account::ready)
+                    {
                         prayer_state::BotConnectionState::Connected
                     } else {
                         prayer_state::BotConnectionState::Disconnected
@@ -380,7 +408,11 @@ impl RuntimeService {
                 },
             );
         }
-        version = version.max(world.knowledge_version);
+        revisions.sort_unstable();
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (revisions, world.knowledge_version).hash(&mut hash);
+        let version = hash.finish() & ((1_u64 << 53) - 1);
         prayer_state::StateSnapshot {
             fleet: prayer_state::FleetSnapshot { bots },
             world: prayer_state::WorldSnapshot {
@@ -436,6 +468,10 @@ impl RuntimeService {
     ) -> Result<Option<Uuid>, SdkError> {
         let mut session = SessionHandle::new(record.label);
         session.created_utc = record.created_utc;
+        session.script_key = record.script_key;
+        session.dispatch = record.dispatch;
+        session.hold = record.hold;
+
         session.last_updated_utc = record.last_updated_utc;
         session.current_control_input = record.current_control_input;
         session.script_execution = record.script_execution;
@@ -466,7 +502,23 @@ impl RuntimeService {
             )
         })?;
         session.engine.restore_execution_checkpoint(execution)?;
+        if let Some(effect) = session.dispatch.clone() {
+            self.session_store.quarantine(record.id, &mut session)?;
+            self.session_store.reconcile(record.id, &mut session)?;
+            if let Some(claim) = effect
+                .claim
+                .filter(|claim| session.engine.normal_lane_claim().as_ref() == Some(claim))
+            {
+                let message = "Unconfirmed mutation after restart. Reconcile before resubmitting";
+                if let Some(token) = session.script_execution.as_ref().filter(|e| matches!(&claim.owner, QueueOwner::PrayerLang{run_id} if e.run_id.as_ref()==Some(run_id))).map(|e| e.id) {
+                    session.finish_execution(token,ScriptOutcomeDto::Error {kind: ScriptErrorKindDto::RunnerExited,message:message.into()},true)?;
+                } else {
+                    session.engine.fail_action_run(message.into())?;
+                }
+            }
+        }
 
+        self.session_store.reconcile(record.id, &mut session)?;
         if !session.engine.snapshot().script.trim().is_empty() {
             session.engine.reanalyze_current_script(None)?;
         }
@@ -899,7 +951,6 @@ impl RuntimeService {
                     "script runner failed"
                 ),
             }
-            service.archive_current_action_run(id).await;
         });
     }
 
@@ -1057,7 +1108,7 @@ impl RuntimeService {
 
     /// Set active script for a session.
     pub async fn set_script(&self, id: Uuid, script: String) -> Result<String, SdkError> {
-        let (_, normalized, _) = self.load_script(id, script, None).await?;
+        let (_, normalized, _) = self.load_script(id, script, None, None).await?;
         Ok(normalized)
     }
 
@@ -1066,9 +1117,20 @@ impl RuntimeService {
         id: Uuid,
         script: String,
     ) -> Result<(prayer_actions::RunId, String), SdkError> {
+        self.start_keyed_script(id, script, None).await
+    }
+
+    pub(crate) async fn start_keyed_script(
+        self: &Arc<Self>,
+        id: Uuid,
+        script: String,
+        key: Option<String>,
+    ) -> Result<(prayer_actions::RunId, String), SdkError> {
         let origin = "sdk script";
-        let (run_id, normalized, guard) = self.load_script(id, script, Some(origin)).await?;
-        self.spawn_registered_runner(id, origin, guard.expect("runner requested"));
+        let (run_id, normalized, guard) = self.load_script(id, script, Some(origin), key).await?;
+        if let Some(guard) = guard {
+            self.spawn_registered_runner(id, origin, guard);
+        }
         Ok((run_id, normalized))
     }
 
@@ -1077,11 +1139,33 @@ impl RuntimeService {
         id: Uuid,
         script: String,
         origin: Option<&'static str>,
+        key: Option<String>,
     ) -> Result<(prayer_actions::RunId, String, Option<ScriptRunGuard>), SdkError> {
         let mut refreshed_after_stale_identity = false;
         let loaded = loop {
             let handle = self.get_session(id).await?;
             let mut session = handle.lock().await;
+            if let Some(k) = &key {
+                let saved = session
+                    .script_key
+                    .clone()
+                    .filter(|(old, _, _)| old == k)
+                    .or(self.session_store.read(id, "script-key", k)?);
+                if let Some((old, source, run_id)) = saved {
+                    if old != *k || source != script {
+                        return Err(SdkError::KeyConflict);
+                    }
+                    let receipt = session
+                        .script_execution
+                        .clone()
+                        .filter(|r| r.run_id.as_ref() == Some(&run_id))
+                        .or(self.session_store.read(id, "script", &run_id.0)?)
+                        .ok_or_else(|| {
+                            SdkError::InvalidRuntimeState("script admission without receipt".into())
+                        })?;
+                    return Ok((run_id, receipt.script.unwrap_or(script), None));
+                }
+            }
             if let Some(existing) = self.active_script_runs.lock().get(&id) {
                 return Err(SdkError::BadRequest(format!(
                     "script already running for session {id} via {} since {}; halt it before loading a new script",
@@ -1114,7 +1198,19 @@ impl RuntimeService {
                         world: &world,
                         runtime: &runtime,
                     });
-            let previous = session.engine.terminal_action_run().cloned();
+            self.session_store.reconcile(id, &mut session)?;
+            if session.hold.is_some() || session.dispatch.is_some() {
+                return Err(SdkError::UnresolvedEffect);
+            }
+            self.archive_terminal(id, &session)?;
+            if let Some(previous) = session.script_execution.as_ref() {
+                if let Some(run) = &previous.run_id {
+                    self.session_store.archive(id, "script", &run.0, previous)?;
+                }
+            }
+            if let Some(key) = &session.script_key {
+                self.session_store.archive(id, "script-key", &key.0, key)?;
+            }
             let normalized = match session.engine.set_script(&script, state_snapshot) {
                 Ok(normalized) => normalized,
                 Err(err)
@@ -1128,14 +1224,9 @@ impl RuntimeService {
                 }
                 Err(err) => return Err(err.into()),
             };
-            session.current_control_input = Some(script);
+            session.current_control_input = Some(normalized.clone());
             session.push_status("Script loaded and activated");
             session.last_updated_utc = Utc::now();
-            if let Some(run) = previous {
-                self.action_run_history
-                    .lock()
-                    .insert((id, run.run_id.0.clone()), run);
-            }
             let Some(QueueOwner::PrayerLang { run_id }) =
                 session.engine.normal_lane_claim().map(|claim| claim.owner)
             else {
@@ -1146,9 +1237,10 @@ impl RuntimeService {
             let guard = origin
                 .map(|origin| self.begin_script_run_locked(id, origin, &handle, &mut session))
                 .transpose()?;
+            session.script_key = key.map(|k| (k, script, run_id.clone()));
+            self.session_store.commit(id, &session)?;
             break (run_id, normalized, guard);
         };
-        self.persist_sessions("after script update").await;
         Ok(loaded)
     }
 
@@ -1437,6 +1529,7 @@ impl RuntimeService {
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
         let reason = reason.unwrap_or_else(|| "halt requested".to_string());
+        self.session_store.quarantine(id, &mut session)?;
         session.engine.clear(&reason);
         let last_line = session.engine.snapshot().current_script_line;
         let active = self.active_script_runs.lock().get(&id).cloned();
@@ -1461,7 +1554,7 @@ impl RuntimeService {
         if let Some(run) = active {
             run.halt_tx.send_replace(true);
         }
-        self.persist_sessions("after halt").await;
+        self.persist_required(id).await?;
         Ok(())
     }
 
@@ -1527,12 +1620,47 @@ impl RuntimeService {
             .map_err(SdkError::from)
     }
 
+    pub(crate) async fn admission_guard(
+        &self,
+        id: Uuid,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, SdkError> {
+        let admission = self.get_session(id).await?.lock().await.admission.clone();
+        Ok(admission.lock_owned().await)
+    }
+
+    pub(crate) fn action_binding(
+        &self,
+        id: Uuid,
+        key: &str,
+        actions: &[prayer_actions::Action],
+    ) -> Result<Option<prayer_actions::RunId>, SdkError> {
+        let saved: Option<(String, Vec<prayer_actions::Action>, prayer_actions::RunId)> =
+            self.session_store.read(id, "action-key", key)?;
+        match saved {
+            Some((original, payload, run)) if original == key && payload == actions => {
+                Ok(Some(run))
+            }
+            Some(_) => Err(SdkError::KeyConflict),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn bind_actions(
+        &self,
+        id: Uuid,
+        key: &str,
+        actions: &[prayer_actions::Action],
+        run: &prayer_actions::RunId,
+    ) -> Result<(), SdkError> {
+        self.session_store
+            .archive(id, "action-key", key, &(key, actions, run))
+    }
+
     pub async fn try_acquire_action_lane(
         &self,
         id: Uuid,
         run_id: prayer_actions::RunId,
     ) -> Result<prayer_scheduler::QueueClaim, SdkError> {
-        self.archive_current_action_run(id).await;
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
         if let Some(claim) = session.engine.normal_lane_claim() {
@@ -1542,9 +1670,22 @@ impl RuntimeService {
                 generation: claim.generation,
             });
         }
+        self.session_store.reconcile(id, &mut session)?;
+        if session.hold.is_some() || session.dispatch.is_some() {
+            return Err(SdkError::UnresolvedEffect);
+        }
+        self.archive_terminal(id, &session)?;
         let claim = session.engine.try_acquire_action_run(run_id)?;
         drop(session);
-        self.persist_sessions("after action lane acquisition").await;
+        if let Err(err) = self.persist_required(id).await {
+            self.get_session(id)
+                .await?
+                .lock()
+                .await
+                .engine
+                .fail_action_run(err.to_string())?;
+            return Err(err);
+        }
         Ok(claim)
     }
 
@@ -1560,7 +1701,7 @@ impl RuntimeService {
             .await
             .engine
             .submit_action_batch(claim, actions)?;
-        self.persist_sessions("after action batch submission").await;
+        self.persist_required(id).await?;
         Ok(())
     }
 
@@ -1604,6 +1745,10 @@ impl RuntimeService {
             .collect();
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
+        self.session_store.reconcile(id, &mut session)?;
+        if session.hold.is_some() {
+            return Err(SdkError::UnresolvedEffect);
+        }
         if session.engine.override_lane_busy() {
             let snapshot = session.engine.scheduler_snapshot();
             let active = snapshot
@@ -1620,8 +1765,7 @@ impl RuntimeService {
         }
         session.engine.submit_action_override(envelopes)?;
         drop(session);
-        self.persist_sessions("after action override submission")
-            .await;
+        self.persist_required(id).await?;
         let service = Arc::clone(self);
         self.spawn_background(async move {
             let _ = service.start_script_runner(id, "sdk override lane").await;
@@ -1659,13 +1803,12 @@ impl RuntimeService {
         run_id: &prayer_actions::RunId,
     ) -> Result<Option<prayer_runtime::execution::PersistedActionRun>, SdkError> {
         let session = self.get_session(id).await?;
-        let result = session.lock().await.engine.action_run(run_id);
-        Ok(result.or_else(|| {
-            self.action_run_history
-                .lock()
-                .get(&(id, run_id.0.clone()))
-                .cloned()
-        }))
+        let mut session = session.lock().await;
+        self.session_store.reconcile(id, &mut session)?;
+        if let Some(run) = session.engine.action_run(run_id) {
+            return Ok(Some(run));
+        }
+        self.session_store.read(id, "action", &run_id.0)
     }
 
     pub async fn cancel_action_run(
@@ -1675,28 +1818,44 @@ impl RuntimeService {
         reason: String,
     ) -> Result<prayer_runtime::execution::PersistedActionRun, SdkError> {
         let session = self.get_session(id).await?;
-        let result = session
-            .lock()
-            .await
-            .engine
-            .cancel_action_run(run_id, reason)?;
-        self.persist_sessions("after action run cancellation").await;
-        self.action_run_history
-            .lock()
-            .insert((id, run_id.0.clone()), result.clone());
+        let mut session = session.lock().await;
+        let result = session.engine.cancel_action_run(run_id, reason)?;
+        if session
+            .dispatch
+            .as_ref()
+            .and_then(|e| e.claim.as_ref())
+            .is_some_and(|c| queue_owner_run_id(&c.owner) == *run_id)
+        {
+            self.session_store.quarantine(id, &mut session)?;
+        }
+        self.session_store.commit(id, &session)?;
+
         Ok(result)
     }
 
-    async fn archive_current_action_run(&self, id: Uuid) {
-        let Ok(session) = self.get_session(id).await else {
-            return;
-        };
-        let run = session.lock().await.engine.terminal_action_run().cloned();
-        if let Some(run) = run {
-            self.action_run_history
-                .lock()
-                .insert((id, run.run_id.0.clone()), run);
+    fn archive_terminal(&self, id: Uuid, session: &SessionHandle) -> Result<(), SdkError> {
+        if let Some(run) = session.engine.terminal_action_run() {
+            self.session_store
+                .archive(id, "action", &run.run_id.0, run)?;
         }
+        Ok(())
+    }
+
+    pub(crate) async fn script_receipt(
+        &self,
+        id: Uuid,
+        run: &prayer_actions::RunId,
+    ) -> Result<Option<ScriptExecutionDto>, SdkError> {
+        let session = self.get_session(id).await?;
+        let session = session.lock().await;
+        if let Some(receipt) = session
+            .script_execution
+            .clone()
+            .filter(|e| e.run_id.as_ref() == Some(run))
+        {
+            return Ok(Some(receipt));
+        }
+        self.session_store.read(id, "script", &run.0)
     }
 
     pub async fn script_execution(&self, id: Uuid) -> Result<Option<ScriptExecutionDto>, SdkError> {
@@ -1711,10 +1870,32 @@ impl RuntimeService {
         Ok(execution)
     }
 
-    pub async fn cancel_script_run(&self, id: Uuid, reason: String) -> Result<(), SdkError> {
+    pub async fn cancel_script_run(
+        &self,
+        id: Uuid,
+        run: &prayer_actions::RunId,
+        reason: String,
+    ) -> Result<(), SdkError> {
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
+        if session
+            .script_execution
+            .as_ref()
+            .and_then(|e| e.run_id.as_ref())
+            != Some(run)
+        {
+            return Err(SdkError::RunNotFound {
+                run_id: run.clone(),
+            });
+        }
+        if matches!(
+            session.script_execution.as_ref().map(|e| &e.state),
+            Some(ScriptExecutionStateDto::Stopped { .. })
+        ) {
+            return Ok(());
+        }
         let last_line = session.engine.snapshot().current_script_line;
+        self.session_store.quarantine(id, &mut session)?;
         session.engine.halt(&reason);
         let execution = session
             .script_execution
@@ -1730,7 +1911,7 @@ impl RuntimeService {
         };
         drop(session);
         self.notify_script_halt(id).await;
-        self.persist_sessions("after script run cancellation").await;
+        self.persist_required(id).await?;
         Ok(())
     }
 
@@ -1764,7 +1945,7 @@ impl RuntimeService {
         session.push_status("Resumed from checkpoint");
         session.last_updated_utc = Utc::now();
         drop(session);
-        self.persist_sessions("after checkpoint restore").await;
+        self.persist_required(id).await?;
         Ok(())
     }
 

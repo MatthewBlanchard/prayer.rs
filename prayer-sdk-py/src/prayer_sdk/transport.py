@@ -70,6 +70,8 @@ class Transport:
                 body = response.json()
             except ValueError as error:
                 raise PrayerConnectionError(f"Prayer API {method} {path} returned malformed JSON", error) from error
+        if path == "ready" and response.status_code == 503 and isinstance(body, dict) and "ready" in body:
+            return body
         if response.is_error:
             if isinstance(body, dict) and isinstance(body.get("error"), dict):
                 raise PrayerApiError.from_envelope(response.status_code, body)

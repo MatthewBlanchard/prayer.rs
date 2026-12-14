@@ -3,6 +3,8 @@
 This directory records Prayer's current SDK compatibility and shared-state
 architecture decisions.
 
+- [Recovery and upgrades](recovery.md) describes durable state, receipt handling,
+  handler changes, rollback and synthetic verification.
 - [SDK compatibility and release policy](sdk-compatibility.md) defines the
   alpha compatibility posture, the surfaces that semantic versioning will
   cover once stable, and the policy for exposing canonical Rust state types.

@@ -394,3 +394,22 @@ test("aborting a local wait never sends server cancellation", async () => {
   await assert.rejects(() => run.wait({ signal: controller.signal, pollMs: 0 }), /local stop/);
   assert.equal(paths.filter((path) => path.endsWith("/cancel")).length, 0);
 });
+
+test("deduplicates status and rechecks an uncertain receipt without another submission", async () => {
+  const events = [];
+  let reads = 0;
+  const fetch = async (url, init) => {
+    assert.equal(init.method ?? "GET","GET");
+    if (String(url).endsWith("/meta")) return response({apiVersion:"1.0"});
+    if (String(url).endsWith("/bots/a")) return response({botId:"a"});
+    assert.ok(String(url).endsWith("/action-runs/first"));
+    const status = ["running", "running", "running", "failed", "succeeded"][reads++];
+    return response({botId:"a",runId:"first",status,runVersion:1,progress:{disposition:status==="failed"?"reconcile":status==="running"?"await_receipt":"complete"}});
+  };
+  const prayer = await Prayer.connect({baseUrl:"http://example.invalid/",fetch});
+  const run = await (await prayer.bot("a")).actionRun("first");
+  const result = await run.wait({pollMs:0,onStatus:state=>events.push(state.status)});
+  assert.equal(result.status,"succeeded");
+  assert.deepEqual(events,["running","failed","succeeded"]);
+  assert.equal(reads,5);
+});

@@ -543,6 +543,7 @@ mod tests {
     #[test]
     fn typed_run_serialization_matches_discriminated_openapi_contracts() {
         let identity = crate::contracts::V1RunIdentity {
+            progress: None,
             run_id: "run-1".into(),
             bot_id: "bot-1".into(),
             run_version: 2,

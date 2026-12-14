@@ -710,3 +710,75 @@ async fn registration_returns_recovery_credentials_when_hydration_has_no_locatio
     assert!(client.account("Nova").is_none());
     assert!(client.credential_store().get("Nova").is_some());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn maintenance_storm_recovers_one_socket_per_account_and_rejects_retired_frames() {
+    const N: usize = 100;
+    let factory = Arc::new(MockSocketFactory::new());
+    let mut options = reconnecting_options(factory.clone());
+    options.connect_batch_size = 10;
+    options.connect_batch_wait_ms = 10;
+    let client = Arc::new(SpacemoltClient::new(
+        options,
+        MemoryCredentialStore::default(),
+    ));
+    let mut callers = tokio::task::JoinSet::new();
+    for index in 0..N {
+        let name = format!("sample-{index}");
+        client.add_login(&name, "sample");
+        for _ in 0..2 {
+            let client = client.clone();
+            let name = name.clone();
+            callers.spawn(async move { client.connect(&name).await.unwrap() });
+        }
+    }
+    let serve = |offset: usize| {
+        let factory = factory.clone();
+        async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            for index in offset..offset + N {
+                wait_for_socket_count(&factory, index + 1).await;
+                let socket = factory.get(index);
+                tasks.spawn(async move{
+                    socket.server_send(RawFrame{kind:"welcome".into(),request_id:None,payload:Some(serde_json::to_value(welcome_payload()).unwrap())});
+                    wait_for_sent_len(&socket,1).await;
+                    let frame=socket.sent().remove(0);
+                    assert_eq!(frame.action,"login");
+                    let name=frame.payload.unwrap()["username"].as_str().unwrap().to_owned();
+                    socket.server_send(RawFrame{kind:"logged_in".into(),request_id:frame.request_id,payload:Some(json!({"player":{"id":name,"username":name,"credits":80},"location":{"system_id":"current"},"cargo":[] }))});
+                });
+            }
+            while let Some(task) = tasks.join_next().await {
+                task.unwrap();
+            }
+        }
+    };
+    serve(0).await;
+    while let Some(caller) = callers.join_next().await {
+        assert!(caller.unwrap().ready());
+    }
+    assert_eq!(factory.len(), N);
+    let original = client.accounts();
+    let start = std::time::Instant::now();
+    for index in 0..N {
+        factory.get(index).close(1006, "maintenance");
+    }
+    assert!(original.iter().all(|a| !a.ready()));
+    serve(N).await;
+    wait_until("all restored", || original.iter().all(|a| a.ready())).await;
+    for index in 0..N {
+        factory.get(index).server_send(RawFrame{kind:"action_result".into(),request_id:None,payload:Some(json!({"command":"deposit","tick":400,"result":{"credits":4,"location":{"system_id":"retired"},"cargo":[{}]}}))});
+    }
+    for account in original {
+        let state = account.state_snapshot();
+        assert_eq!(state["player"]["credits"], 80);
+        assert_eq!(state["location"]["system_id"], "current");
+        assert_eq!(state["cargo"], json!([]));
+    }
+    assert_eq!(factory.len(), 2 * N);
+    let frames = (0..factory.len())
+        .map(|i| factory.get(i).sent().len())
+        .sum::<usize>();
+    assert_eq!(frames, 2 * N);
+    eprintln!("{N} accounts, 200 concurrent callers, {frames} total login frames, 0 extra sockets, recovery {:?}",start.elapsed());
+}

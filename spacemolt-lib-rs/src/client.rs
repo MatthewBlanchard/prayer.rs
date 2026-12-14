@@ -150,6 +150,7 @@ pub struct SpacemoltClient<S = MemoryCredentialStore> {
     account_connected_listeners: Arc<Mutex<Vec<AccountHandler>>>,
     account_reconnected_listeners: Arc<Mutex<Vec<AccountHandler>>>,
     account_disconnected_listeners: Arc<Mutex<Vec<AccountDisconnectedHandler>>>,
+    connects: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     reconnecting: Arc<Mutex<HashSet<String>>>,
     reconnect_limiter: Arc<tokio::sync::Mutex<ReconnectLimiter>>,
     catalog_cache: tokio::sync::Mutex<Option<Arc<CatalogCache>>>,
@@ -178,6 +179,7 @@ where
             account_connected_listeners: Arc::new(Mutex::new(Vec::new())),
             account_reconnected_listeners: Arc::new(Mutex::new(Vec::new())),
             account_disconnected_listeners: Arc::new(Mutex::new(Vec::new())),
+            connects: Mutex::new(HashMap::new()),
             reconnecting: Arc::new(Mutex::new(HashSet::new())),
             reconnect_limiter: Arc::new(tokio::sync::Mutex::new(ReconnectLimiter::default())),
             catalog_cache: tokio::sync::Mutex::new(None),
@@ -318,6 +320,14 @@ where
 
     /// Connect and authenticate one stored account. Idempotent per id.
     pub async fn connect(&self, id: &str) -> Result<Account, ClientError> {
+        let gate = self
+            .connects
+            .lock()
+            .expect("connects")
+            .entry(id.into())
+            .or_default()
+            .clone();
+        let _guard = gate.lock().await;
         if let Some(existing) = self.connected.lock().expect("connected").get(id) {
             return Ok(existing.clone());
         }
@@ -704,7 +714,15 @@ where
             }
 
             if is_terminal_close(&err) {
-                connected.lock().expect("connected").remove(&id);
+                let mut owners = connected.lock().expect("connected");
+                if !owners
+                    .get(&id)
+                    .is_some_and(|live| live.same_handle(&account))
+                {
+                    return;
+                }
+                owners.remove(&id);
+                drop(owners);
                 notify_account_disconnected(&disconnected_listeners, id.clone(), err);
                 return;
             }
@@ -725,16 +743,36 @@ where
             let reconnected_listeners = Arc::clone(&reconnected_listeners);
             let disconnected_listeners = Arc::clone(&disconnected_listeners);
             tokio::spawn(async move {
-                wait_reconnect_slot(limiter, &opts).await;
-                let result =
-                    reconnect_account_with_retry(account.clone(), opts.connect_retry).await;
+                let result = reconnect_account_with_retry(account.clone(), &opts, limiter, || {
+                    connected
+                        .lock()
+                        .expect("connected")
+                        .get(&id)
+                        .is_some_and(|a| a.same_handle(&account))
+                })
+                .await;
                 reconnecting.lock().expect("reconnecting").remove(&id);
                 match result {
                     Ok(()) => {
-                        notify_account_reconnected(&reconnected_listeners, account);
+                        if connected
+                            .lock()
+                            .expect("connected")
+                            .get(&id)
+                            .is_some_and(|live| live.same_handle(&account))
+                            && account.ready()
+                        {
+                            notify_account_reconnected(&reconnected_listeners, account);
+                        } else {
+                            account.close();
+                        }
                     }
                     Err(_) => {
-                        connected.lock().expect("connected").remove(&id);
+                        let mut current = connected.lock().expect("connected");
+                        if !current.get(&id).is_some_and(|a| a.same_handle(&account)) {
+                            return;
+                        }
+                        current.remove(&id);
+                        drop(current);
                         notify_account_disconnected(&disconnected_listeners, id, err);
                     }
                 }
@@ -771,17 +809,30 @@ fn account_state_ready(account: &Account) -> Result<(), String> {
 
 async fn reconnect_account_with_retry(
     account: Account,
-    retry: Option<ReconnectOptions>,
+    opts: &SpacemoltClientOptions,
+    limiter: Arc<tokio::sync::Mutex<ReconnectLimiter>>,
+    current: impl Fn() -> bool,
 ) -> Result<(), ClientError> {
+    let retry = opts.connect_retry;
     let max_retries = retry
         .map(|retry| retry.max_retries.unwrap_or(u64::MAX))
         .unwrap_or(0);
     let mut failures = 0_u64;
     loop {
+        wait_reconnect_slot(limiter.clone(), opts).await;
+        if !current() {
+            return Err(ClientError::ConnectionClosed(ConnectionClosedError::new(
+                "owner changed",
+                None,
+                None,
+            )));
+        }
         match account.reconnect_once().await {
             Ok(()) => return Ok(()),
             Err(err) => {
-                if failures >= max_retries {
+                if matches!(&err,ClientError::ConnectionClosed(close) if is_terminal_close(close))
+                    || failures >= max_retries
+                {
                     return Err(err);
                 }
                 if let Some(retry) = retry {

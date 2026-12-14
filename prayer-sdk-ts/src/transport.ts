@@ -1,7 +1,7 @@
 import { PrayerAbortError, PrayerApiError, PrayerConnectionError, PrayerTimeoutError } from "./errors.js";
 import type { ErrorEnvelope } from "./generated/types.js";
 
-export interface RequestOptions { signal?: AbortSignal; timeoutMs?: number }
+export interface RequestOptions { followRecovery?: boolean; signal?: AbortSignal; timeoutMs?: number }
 export interface TransportOptions { baseUrl: string; token?: string; fetch?: typeof globalThis.fetch; timeoutMs?: number; signal?: AbortSignal; headers?: Record<string, string> }
 
 export class Transport {
@@ -31,6 +31,8 @@ export class Transport {
     }
     if (response.status === 204) return undefined as T;
     const body = await response.json().catch(() => undefined) as T | ErrorEnvelope | undefined;
+    if (path === "ready" && response.status === 503 && body && typeof body === "object" && "ready" in body) return body as T;
+    if (response.ok && body === undefined) throw new PrayerConnectionError("Missing or truncated response");
     if (!response.ok) {
       if (body && typeof body === "object" && "error" in body) throw PrayerApiError.from(response.status, body as ErrorEnvelope);
       throw new PrayerApiError(response.status, "http_error", `Prayer API returned ${response.status}`, response.status >= 500);

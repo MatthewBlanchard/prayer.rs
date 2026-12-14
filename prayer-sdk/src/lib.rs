@@ -91,6 +91,70 @@ pub struct OverrideOptions {
     pub return_to_origin: bool,
 }
 
+/// Recovery decisions are part of the wire contract. Never infer them from messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    AwaitReceipt,
+    Reconcile,
+    Complete,
+    Stop,
+    RetrySameKey,
+    WaitForOwner,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptReason {
+    InProgress,
+    Confirmed,
+    Rejected,
+    Refused,
+    UnknownEffect,
+    Interrupted,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunProgress {
+    pub reason: ReceiptReason,
+    pub disposition: Disposition,
+    pub action_id: Option<String>,
+    pub operation: Option<String>,
+    pub request_id: Option<Uuid>,
+    pub interrupt: bool,
+    pub tick: Option<u64>,
+    pub upstream_code: Option<String>,
+    pub action_index: Option<usize>,
+    /// Original authorized intent, separate from the native result.
+    pub transfer: Option<prayer_actions::TransferRequest>,
+    pub native_success: Option<bool>,
+}
+impl RunProgress {
+    fn new(reason: ReceiptReason) -> Self {
+        let disposition = match reason {
+            ReceiptReason::InProgress => Disposition::AwaitReceipt,
+            ReceiptReason::Confirmed => Disposition::Complete,
+            ReceiptReason::UnknownEffect => Disposition::Reconcile,
+            _ => Disposition::Stop,
+        };
+        Self {
+            reason,
+            disposition,
+            action_id: None,
+            operation: None,
+            request_id: None,
+            interrupt: false,
+            tick: None,
+            upstream_code: None,
+            action_index: None,
+            transfer: None,
+            native_success: None,
+        }
+    }
+}
+
 /// Terminal result of a submitted typed-action batch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -493,6 +557,10 @@ impl From<BotId> for BotSelector {
 /// Transport-neutral SDK failure.
 #[derive(Debug, Error)]
 pub enum SdkError {
+    #[error("an unresolved mutation holds this account")]
+    UnresolvedEffect,
+    #[error("key belongs to a different intent")]
+    KeyConflict,
     #[error("no stable idle eligible market owner")]
     MarketOwnerUnavailable,
     #[error("invalid upstream item book")]
@@ -605,6 +673,7 @@ struct SdkSessionHandle {
 }
 
 /// Bot-facing handle over the internal execution session.
+#[derive(Clone)]
 pub struct BotHandle {
     bot_id: BotId,
     inner: SdkSessionHandle,
@@ -950,8 +1019,7 @@ impl PrayerSdk {
     async fn restore(&self) -> Result<(), SdkError> {
         Arc::clone(&self.service)
             .restore_persisted_sessions_on_startup()
-            .await;
-        Ok(())
+            .await
     }
 
     #[cfg(test)]
@@ -1090,6 +1158,21 @@ impl PrayerSdk {
         Arc::clone(&self.service).start_idle_session_refresher();
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn attach_test_account(
+        &self,
+        bot: &str,
+        account: spacemolt_lib_rs::Account,
+    ) -> Result<(), SdkError> {
+        let id = self.bot(bot).await?.inner.id.into_uuid();
+        let handle = self.service.get_session(id).await?;
+        let mut session = handle.lock().await;
+        session.spacemolt_account = Some(account);
+        session.has_state = false;
+        Ok(())
+    }
+
     /// Creates an observed bot without transport I/O for downstream contract tests.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -1154,6 +1237,54 @@ impl BotHandle {
             .service
             .script_execution(self.inner.id.into_uuid())
             .await
+    }
+
+    /// Persist an intent key with the original batch. Dropping the caller
+    /// cannot cancel admission once the task owns it.
+    pub async fn start_keyed_actions(
+        &self,
+        actions: impl IntoIterator<Item = Action>,
+        key: String,
+    ) -> Result<ActionRunHandle, SdkError> {
+        let bot = self.clone();
+        let actions: Vec<_> = actions.into_iter().collect();
+        tokio::spawn(async move {
+            bot.start_keyed_actions_with_reservation(actions, key, |_| async { Ok(()) })
+                .await
+        })
+        .await
+        .map_err(|err| SdkError::InvalidRuntimeState(err.to_string()))?
+    }
+
+    /// The host must drive the reservation future to completion.
+    #[doc(hidden)]
+    pub async fn start_keyed_actions_with_reservation<F, Fut>(
+        &self,
+        actions: Vec<Action>,
+        key: String,
+        reserve: F,
+    ) -> Result<ActionRunHandle, SdkError>
+    where
+        F: FnOnce(RunId) -> Fut,
+        Fut: std::future::Future<Output = Result<(), SdkError>>,
+    {
+        let key = key.trim();
+        if key.is_empty() || key.len() > 255 {
+            return Err(SdkError::BadRequest("invalid action key".into()));
+        }
+        let id = self.inner.id.into_uuid();
+        let service = &self.inner.service;
+        let _guard = service.admission_guard(id).await?;
+        if let Some(run) = service.action_binding(id, key, &actions)? {
+            let existing = self.action_run(run.clone()).await?;
+            reserve(run).await?;
+            return Ok(existing);
+        }
+        self.start_actions_with_reservation(actions.clone(), |run| async move {
+            reserve(run.clone()).await?;
+            service.bind_actions(id, key, &actions, &run)
+        })
+        .await
     }
 
     pub async fn start_actions(
@@ -1312,22 +1443,41 @@ impl BotHandle {
         })
     }
 
+    /// Submit a script with a durable per-bot intent key.
+    pub async fn start_keyed_script(
+        &self,
+        source: String,
+        key: String,
+    ) -> Result<ScriptRunHandle, SdkError> {
+        self.inner.ensure_running()?;
+        let key = key.trim().to_owned();
+        if key.is_empty() || key.len() > 255 {
+            return Err(SdkError::BadRequest("invalid script key".into()));
+        }
+        let (run_id, prayerlang) = self
+            .inner
+            .service
+            .start_keyed_script(self.inner.id.into_uuid(), source, Some(key))
+            .await?;
+        Ok(ScriptRunHandle {
+            session_id: self.inner.id,
+            run_id,
+            service: Arc::clone(&self.inner.service),
+            prayerlang,
+        })
+    }
+
     pub async fn script_run(&self, run_id: RunId) -> Result<ScriptRunHandle, SdkError> {
         let execution = self
             .inner
             .service
-            .script_execution(self.inner.id.into_uuid())
+            .script_receipt(self.inner.id.into_uuid(), &run_id)
             .await?
             .filter(|execution| execution.run_id.as_ref() == Some(&run_id))
             .ok_or_else(|| SdkError::RunNotFound {
                 run_id: run_id.clone(),
             })?;
-        let prayerlang = self
-            .inner
-            .service
-            .execution_snapshot(self.inner.id.into_uuid())
-            .await?
-            .source_prayer;
+        let prayerlang = execution.script.clone().unwrap_or_default();
         debug_assert_eq!(execution.run_id.as_ref(), Some(&run_id));
         Ok(ScriptRunHandle {
             session_id: self.inner.id,
@@ -1404,6 +1554,22 @@ impl BotHandle {
 }
 
 impl ActionRunHandle {
+    pub async fn progress(
+        &self,
+        status: &RunStatus<ActionRunOutcome>,
+    ) -> Result<RunProgress, SdkError> {
+        let reason = match status {
+            RunStatus::Running => ReceiptReason::InProgress,
+            RunStatus::Terminal(ActionRunOutcome::Succeeded | ActionRunOutcome::Queued { .. }) => {
+                ReceiptReason::Confirmed
+            }
+            RunStatus::Terminal(ActionRunOutcome::Failed { .. }) => ReceiptReason::Rejected,
+            _ => ReceiptReason::Cancelled,
+        };
+        self.service
+            .progress(self.session_id.into_uuid(), &self.run_id, reason)
+            .await
+    }
     pub fn id(&self) -> &RunId {
         &self.run_id
     }
@@ -1462,6 +1628,24 @@ impl ActionRunHandle {
 }
 
 impl ScriptRunHandle {
+    pub async fn progress(
+        &self,
+        status: &RunStatus<ScriptRunOutcome>,
+    ) -> Result<RunProgress, SdkError> {
+        let reason = match status {
+            RunStatus::Running => ReceiptReason::InProgress,
+            RunStatus::Terminal(ScriptRunOutcome::Success { .. }) => ReceiptReason::Confirmed,
+            RunStatus::Terminal(ScriptRunOutcome::Error {
+                kind:
+                    ScriptErrorKind::Runtime | ScriptErrorKind::Internal | ScriptErrorKind::RunnerExited,
+                ..
+            }) => ReceiptReason::Interrupted,
+            _ => ReceiptReason::Cancelled,
+        };
+        self.service
+            .progress(self.session_id.into_uuid(), &self.run_id, reason)
+            .await
+    }
     pub fn id(&self) -> &RunId {
         &self.run_id
     }
@@ -1472,7 +1656,7 @@ impl ScriptRunHandle {
     pub async fn status(&self) -> Result<RunStatus<ScriptRunOutcome>, SdkError> {
         let execution = self
             .service
-            .script_execution(self.session_id.into_uuid())
+            .script_receipt(self.session_id.into_uuid(), &self.run_id)
             .await?
             .ok_or_else(|| SdkError::RunNotFound {
                 run_id: self.run_id.clone(),
@@ -1515,7 +1699,7 @@ impl ScriptRunHandle {
 
     pub async fn cancel(&self, reason: impl Into<String>) -> Result<ScriptRunOutcome, SdkError> {
         self.service
-            .cancel_script_run(self.session_id.into_uuid(), reason.into())
+            .cancel_script_run(self.session_id.into_uuid(), &self.run_id, reason.into())
             .await?;
         self.wait().await
     }
@@ -2340,7 +2524,19 @@ mod architecture_tests {
         assert_eq!(second.state.ship.id.as_deref(), Some("ship-b"));
         assert_eq!((first.version, second.version), (3, 7));
         assert_eq!(snapshot.world.version, 1);
-        assert_eq!(snapshot.version, 7);
+        sdk.service()
+            .get_session(first_id.into_uuid())
+            .await
+            .unwrap()
+            .lock()
+            .await
+            .touch_state();
+        let advanced = sdk.state().await;
+        assert_ne!(advanced.version, snapshot.version);
+        assert_eq!(
+            advanced.fleet.bots[&prayer_state::BotId::from("bot-b")].version,
+            7
+        );
     }
 
     #[tokio::test]

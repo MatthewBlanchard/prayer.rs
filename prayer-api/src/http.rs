@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -15,17 +15,50 @@ use uuid::Uuid;
 
 const MAX_ADMIN_ORDERS: usize = 1_000;
 
-#[derive(Clone, Default)]
-struct MutationIdempotency {
-    records: Arc<tokio::sync::Mutex<HashMap<String, CachedMutation>>>,
-}
+use sha2::{Digest, Sha256};
 
 #[derive(Clone)]
+struct MutationIdempotency {
+    directory: std::path::PathBuf,
+    flights: Arc<tokio::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MutationJournal {
+    fingerprint: [u8; 32],
+    response: Option<CachedMutation>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct CachedMutation {
-    fingerprint: u64,
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Bytes,
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+    body: Vec<u8>,
+}
+
+impl MutationJournal {
+    fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        let directory = path.parent().expect("journal parent");
+        std::fs::create_dir_all(directory)?;
+        let tmp = path.with_extension("tmp");
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&serde_json::to_vec(self)?)?;
+        file.sync_all()?;
+        std::fs::rename(tmp, path)?;
+        #[cfg(unix)]
+        {
+            std::fs::File::open(directory)?.sync_all()?;
+            std::fs::File::open(
+                directory
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(std::path::Path::new(".")),
+            )?
+            .sync_all()?;
+        }
+        Ok(())
+    }
 }
 
 use crate::contracts::ErrorBody;
@@ -41,7 +74,18 @@ use prayer_sdk::SdkError as ApiError;
 
 /// Build router.
 pub fn build_v1_resource_router(administration: Arc<PrayerAdministration>) -> Router {
-    let idempotency = MutationIdempotency::default();
+    let directory = administration.mutation_directory();
+    resource_router(administration, directory)
+}
+
+fn resource_router(
+    administration: Arc<PrayerAdministration>,
+    directory: std::path::PathBuf,
+) -> Router {
+    let idempotency = MutationIdempotency {
+        directory,
+        flights: Default::default(),
+    };
     Router::new()
         .route("/health", get(health))
         .route(
@@ -124,6 +168,19 @@ async fn enforce_mutation_idempotency(
     if !requires_idempotency(request.method(), request.uri().path()) {
         return next.run(request).await;
     }
+    if request
+        .headers()
+        .get_all("idempotency-key")
+        .iter()
+        .nth(1)
+        .is_some()
+    {
+        return mutation_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_key",
+            "Expected one Idempotency-Key",
+        );
+    }
     let Some(key) = request
         .headers()
         .get("idempotency-key")
@@ -151,20 +208,57 @@ async fn enforce_mutation_idempotency(
             )
         }
     };
-    let fingerprint = body.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-    });
-    let cache_key = format!("{method} {} {key}", uri.path());
-    let mut records = state.records.lock().await;
-    if let Some(cached) = records.get(&cache_key) {
-        if cached.fingerprint != fingerprint {
-            return mutation_error(
-                StatusCode::CONFLICT,
-                "idempotency_conflict",
-                "idempotency key was reused with a different request",
-            );
+    let fingerprint = Sha256::digest(&body).into();
+    let cache_key = format!("{:x}", Sha256::digest(format!("{method} {uri} {key}")));
+    let path = state.directory.join(format!("{cache_key}.json"));
+    let flight = {
+        let mut flights = state.flights.lock().await;
+        flights.retain(|_, weak| weak.strong_count() > 0);
+        let flight = flights
+            .get(&cache_key)
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_default();
+        flights.insert(cache_key, Arc::downgrade(&flight));
+        flight
+    };
+    let _guard = flight.lock().await;
+    let unknown = || {
+        mutation_error(
+            StatusCode::CONFLICT,
+            "unresolved_effect",
+            "No durable result for the reserved mutation",
+        )
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let Ok(record) = serde_json::from_slice::<MutationJournal>(&bytes) else {
+                return unknown();
+            };
+            if record.fingerprint != fingerprint {
+                return mutation_error(
+                    StatusCode::CONFLICT,
+                    "idempotency_conflict",
+                    "idempotency key was reused with a different request",
+                );
+            }
+            return record
+                .response
+                .and_then(cached_response)
+                .unwrap_or_else(unknown);
         }
-        return cached_response(cached);
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return unknown(),
+    }
+    let mut record = MutationJournal {
+        fingerprint,
+        response: None,
+    };
+    if record.save(&path).is_err() {
+        return mutation_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "checkpoint_failed",
+            "Mutation was not dispatched",
+        );
     }
     let request = Request::from_parts(parts, Body::from(body));
     let response = next.run(request).await;
@@ -179,15 +273,19 @@ async fn enforce_mutation_idempotency(
             )
         }
     };
-    let cached = CachedMutation {
-        fingerprint,
-        status: parts.status,
-        headers: parts.headers,
-        body,
-    };
-    let response = cached_response(&cached);
-    records.insert(cache_key, cached);
-    response
+    record.response = Some(CachedMutation {
+        status: parts.status.as_u16(),
+        headers: parts
+            .headers
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.as_bytes().to_vec()))
+            .collect(),
+        body: body.to_vec(),
+    });
+    if record.save(&path).is_err() {
+        return unknown();
+    }
+    Response::from_parts(parts, Body::from(body))
 }
 
 fn requires_idempotency(method: &Method, path: &str) -> bool {
@@ -197,18 +295,23 @@ fn requires_idempotency(method: &Method, path: &str) -> bool {
     path.starts_with("/api/v1/admin/") || path.ends_with("/config")
 }
 
-fn cached_response(cached: &CachedMutation) -> Response {
-    let mut response = Response::new(Body::from(cached.body.clone()));
-    *response.status_mut() = cached.status;
-    *response.headers_mut() = cached.headers.clone();
-    response
+fn cached_response(cached: CachedMutation) -> Option<Response> {
+    let mut response = Response::new(Body::from(cached.body));
+    *response.status_mut() = StatusCode::from_u16(cached.status).ok()?;
+    for (key, value) in cached.headers {
+        response.headers_mut().append(
+            axum::http::HeaderName::from_bytes(key.as_bytes()).ok()?,
+            axum::http::HeaderValue::from_bytes(&value).ok()?,
+        );
+    }
+    Some(response)
 }
 
 fn mutation_error(status: StatusCode, code: &str, message: &str) -> Response {
     (
         status,
         Json(serde_json::json!({
-            "error": {"code": code, "message": message, "retryable": false},
+            "error": {"code": code, "message": message, "retryable": code=="checkpoint_failed", "disposition":match code {"unresolved_effect"=>"reconcile","checkpoint_failed"=>"retry_same_key",_=>"stop"}},
             "requestId": Uuid::new_v4().to_string(),
         })),
     )
@@ -527,6 +630,7 @@ async fn release_virtual_craft_order(
 
 fn map_api_error(error: ApiError) -> (StatusCode, Json<ErrorBody>) {
     let status = match &error {
+        ApiError::UnresolvedEffect | ApiError::KeyConflict => StatusCode::CONFLICT,
         ApiError::MarketOwnerUnavailable => StatusCode::CONFLICT,
         ApiError::InvalidMarketBook => StatusCode::BAD_GATEWAY,
         ApiError::SessionNotFound | ApiError::BotNotFound { .. } | ApiError::RunNotFound { .. } => {
@@ -604,7 +708,8 @@ mod tests {
 
     #[tokio::test]
     async fn retained_mutations_replay_and_reject_conflicting_key_reuse() {
-        let router = build_v1_resource_router(Arc::new(PrayerAdministration::default()));
+        let directory = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let router = resource_router(Arc::new(PrayerAdministration::default()), directory.clone());
         let request = |body: &'static str| {
             axum::http::Request::builder()
                 .method(Method::POST)
@@ -619,8 +724,7 @@ mod tests {
             .oneshot(request(r#"{"orders":[]}"#))
             .await
             .expect("first response");
-        let replay = router
-            .clone()
+        let replay = resource_router(Arc::new(PrayerAdministration::default()), directory)
             .oneshot(request(r#"{"orders":[]}"#))
             .await
             .expect("replay response");

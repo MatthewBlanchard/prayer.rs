@@ -14,6 +14,10 @@ use crate::schema::{
 /// Per-account cache seeded by `get_status` and updated by action deltas.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StateCache {
+    revision: u64,
+    tick: Option<u64>,
+    section_revision: HashMap<StateSection, u64>,
+    section_tick: HashMap<StateSection, u64>,
     pub(crate) identity_version: u64,
     state: HashMap<StateSection, Value>,
     freshness: HashMap<StateSection, SectionFreshness>,
@@ -31,6 +35,48 @@ pub struct SectionFreshness {
 const IDENTITY_FIELDS: [&str; 3] = ["id", "faction_id", "faction_rank"];
 
 impl StateCache {
+    /// Monotonic revision within one account handle.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn tick(&self) -> Option<u64> {
+        self.tick
+    }
+    pub fn section_revision(&self, section: StateSection) -> u64 {
+        self.section_revision
+            .get(&section)
+            .copied()
+            .unwrap_or_default()
+    }
+    pub fn section_tick(&self, section: StateSection) -> Option<u64> {
+        self.section_tick.get(&section).copied()
+    }
+    pub(crate) fn ordered_delta(&mut self, delta: &StateDelta, tick: Option<u64>) -> StateDelta {
+        let mut accepted = delta.clone();
+        if let (Some(tick), Some(fields)) = (tick, accepted.as_object_mut()) {
+            self.tick = Some(self.tick.unwrap_or_default().max(tick));
+            for section in StateSection::ALL {
+                let name = section.as_str();
+                let wallet = section == StateSection::Player && fields.contains_key("credits");
+                if !wallet && !fields.contains_key(name) {
+                    continue;
+                }
+                if self.section_tick(section).is_some_and(|old| old > tick) {
+                    fields.remove(name);
+                    if wallet {
+                        fields.remove("credits");
+                    }
+                } else {
+                    self.section_tick.insert(section, tick);
+                }
+            }
+        }
+        accepted
+    }
+    fn advance(&mut self, section: StateSection) {
+        self.revision = self.revision.wrapping_add(1);
+        self.section_revision.insert(section, self.revision);
+    }
     fn track_player(&mut self, next: Option<&Value>) {
         let old = self.raw_section(StateSection::Player);
         if IDENTITY_FIELDS
@@ -61,7 +107,13 @@ impl StateCache {
         }
 
         self.track_player(next.get(&StateSection::Player));
+        for section in StateSection::ALL {
+            if !next.contains_key(&section) {
+                self.advance(section);
+            }
+        }
         self.state = next;
+        self.freshness.clear();
         let now = SystemTime::now();
         for section in changed.iter().copied() {
             self.mark_fresh(section, "spacemolt/get_status", now);
@@ -82,6 +134,7 @@ impl StateCache {
     }
 
     pub fn mark_dirty(&mut self, section: StateSection) {
+        self.advance(section);
         let entry = self.freshness.entry(section).or_default();
         entry.dirty_since.get_or_insert_with(SystemTime::now);
     }
@@ -91,6 +144,7 @@ impl StateCache {
     }
 
     fn mark_fresh(&mut self, section: StateSection, source: &str, at: SystemTime) {
+        self.advance(section);
         self.freshness.insert(
             section,
             SectionFreshness {
@@ -108,6 +162,7 @@ impl StateCache {
         for section in StateSection::ALL {
             if let Some(value) = delta.get(section.as_str()) {
                 self.insert_section(section, value.clone());
+                self.mark_fresh(section, "action_result", SystemTime::now());
                 changed.push(section);
             }
         }
@@ -139,6 +194,7 @@ impl StateCache {
         for (key, value) in patch {
             current_obj.insert(key, value);
         }
+        self.mark_fresh(section, "push", SystemTime::now());
         vec![section]
     }
 
@@ -326,5 +382,31 @@ mod tests {
         assert_eq!(player.credits, Some(42));
         assert_eq!(ship.fuel, Some(7));
         assert_eq!(cargo[0].item_id.as_deref(), Some("ore"));
+    }
+}
+
+#[cfg(test)]
+mod ordering_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn reordered_partial_frames_are_filtered_per_scope() {
+        let mut cache = StateCache::default();
+        let first = cache.ordered_delta(
+            &json!({"location":{"poi_id":"next"},"player":{"credits":70}}),
+            Some(12),
+        );
+        cache.apply_delta(&first);
+        let location = cache.section_revision(StateSection::Location);
+        let late = cache.ordered_delta(
+            &json!({"location":{"poi_id":"old"},"credits":8,"cargo":[{"quantity":5}]}),
+            Some(11),
+        );
+        assert_eq!(late, json!({"cargo":[{"quantity":5}]}));
+        cache.apply_delta(&late);
+        assert_eq!(cache.section_revision(StateSection::Location), location);
+        let stale = cache.ordered_delta(&json!({"cargo":[],"player":{"credits":1}}), Some(9));
+        assert_eq!(stale, json!({}));
+        assert_eq!(cache.tick(), Some(12));
     }
 }

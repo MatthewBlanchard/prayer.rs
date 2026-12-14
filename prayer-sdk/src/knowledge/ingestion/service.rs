@@ -600,8 +600,48 @@ impl RuntimeService {
 
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
+        if !session
+            .spacemolt_account
+            .as_ref()
+            .is_some_and(|active| active.same_handle(&account))
+        {
+            drop(session);
+            return self.bot_snapshot(id).await;
+        }
+        // Ancillary queries can span multiple pushes. Reproject the complete
+        // core from one cache clone, never splice a wallet into an older ship.
+        let latest = account.state();
+        if latest.revision() != account_state.revision() {
+            let current = crate::spacemolt_projection::project_account_state(&latest);
+            observation = current.into_observation();
+        }
+        let mut projection = prayer_state::Projection {
+            revision: latest.revision(),
+            tick: latest.tick(),
+            ..Default::default()
+        };
+        for section in spacemolt_lib_rs::protocol::StateSection::ALL {
+            if let Some(info) = latest.freshness(section) {
+                projection.sections.insert(
+                    section.as_str().into(),
+                    prayer_state::SectionObservation {
+                        revision: latest.section_revision(section),
+                        tick: latest.section_tick(section),
+                        observed_at: info.fresh_at.map(Into::into),
+                        dirty_since: info.dirty_since.map(Into::into),
+                        source: info.source_query.clone(),
+                    },
+                );
+            }
+        }
         let is_halted = session.engine.snapshot().is_halted;
         self.apply_refreshed_state(id, &mut session, observation, is_halted);
+        session.actor.observation.observed_at_utc = projection
+            .sections
+            .values()
+            .filter_map(|s| s.observed_at)
+            .max();
+        session.actor.observation.projection = projection;
         let summary = Self::summary_from_session(id, &session);
         self.cache_session_summary(id, &summary);
         drop(session);

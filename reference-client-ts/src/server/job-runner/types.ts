@@ -12,7 +12,17 @@ export type JobDefinition = {
   capabilities: string[];
 };
 export type JobRunEvent = { at: string; level: "info" | "warning" | "error"; message: string };
+export type ChildIntent = {
+  key: string;
+  botId: string;
+  kind: "actions" | "script";
+  payload: import("@prayer/sdk").ActionInput | string;
+  runId?: string;
+  status: "reserved" | "running" | "confirmed" | "reconcile" | "rejected";
+  progress?: import("@prayer/sdk").ActionRun["progress"];
+};
 export type JobBotRunState = {
+  child?: ChildIntent;
   botId: string;
   name?: string;
   status: string;
@@ -27,6 +37,8 @@ export type JobBotRunState = {
 export type JobRun = {
   id: string;
   pluginId?: string;
+  helpers?: string[];
+  servingRevision?: string;
   squadId: string;
   squadName: string;
   kind: JobKind;

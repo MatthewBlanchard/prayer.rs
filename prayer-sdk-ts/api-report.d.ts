@@ -263,6 +263,16 @@ export interface RouteOptions {
 }
 export type RouteRequest = RouteQuery;
 export type AuthoritativeRoute = CachedRouteSelection;
+export interface Readiness {
+    ready: boolean;
+    revision: {
+        name: string;
+        generation: number;
+        owner: string;
+        schema: number;
+    };
+    failed: boolean;
+}
 export declare class Prayer {
     private readonly transport;
     readonly advanced: PrayerAdvanced;
@@ -270,10 +280,14 @@ export declare class Prayer {
     private stateCache;
     private constructor();
     static connect(options: TransportOptions): Promise<Prayer>;
+    readiness(options?: RequestOptions): Promise<Readiness>;
+    waitForBot(id: string, options?: RequestOptions): Promise<Bot>;
     bots(options?: RequestOptions): Promise<BotSummary[]>;
     route(from: string, to: string, options?: RouteOptions, requestOptions?: RequestOptions): Promise<AuthoritativeRoute | null>;
     routes(routes: readonly RouteRequest[], options?: RouteOptions, requestOptions?: RequestOptions): Promise<Array<AuthoritativeRoute | null>>;
+    private stateTail;
     state(options?: RequestOptions): Promise<StateSnapshot>;
+    private loadState;
     bot(selector: string, options?: RequestOptions): Promise<Bot>;
 }
 export declare class Bot {
@@ -288,6 +302,8 @@ export declare class Bot {
     overrideQueue(options?: RequestOptions): Promise<QueueLane>;
     halt(reason?: string, options?: RequestOptions): Promise<void>;
     startActions(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
+    reattachActions(key: string, actions: ActionInput, options?: RequestOptions): Promise<ActionRun>;
+    reattachScript(key: string, script: string, options?: RequestOptions): Promise<ScriptRun>;
     /** @deprecated Prefer the explicit `startActions` name. */
     start(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
     actionRun(runId: string, options?: RequestOptions): Promise<ActionRun>;
@@ -311,6 +327,7 @@ declare abstract class Run<T extends ActionRunResponse | ScriptRunResponse> {
     get cancellationKind(): "cancelled" | "halted" | undefined;
     abstract get errorMessage(): string | undefined;
     abstract status(options?: RequestOptions): Promise<T>;
+    get progress(): import("./generated/types.js").RunProgress | null | undefined;
     wait(options?: WaitOptions<T>): Promise<T>;
     abstract cancel(reason?: string, options?: RequestOptions): Promise<T>;
 }
@@ -364,9 +381,11 @@ export declare class PrayerApiError extends Error {
     readonly retryable: boolean;
     readonly details?: unknown | undefined;
     readonly requestId?: string | undefined;
+    disposition?: ErrorEnvelope["error"]["disposition"];
     readonly retryAfterMs?: number;
     constructor(status: number, code: string, message: string, retryable: boolean, details?: unknown | undefined, requestId?: string | undefined, options?: ErrorOptions);
     static from(status: number, body: ErrorEnvelope): PrayerApiError;
+    private static classify;
 }
 export declare class LaneBusyError extends PrayerApiError {
     constructor(status: number, body: ErrorEnvelope);
@@ -403,6 +422,7 @@ export declare const isRetryableError: (error: unknown) => error is PrayerApiErr
 
 // transport.d.ts
 export interface RequestOptions {
+    followRecovery?: boolean;
     signal?: AbortSignal;
     timeoutMs?: number;
 }
@@ -901,6 +921,7 @@ export interface ActionRunRequest {
 export type ActionRunResponse = {
     "botId": string;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "running";
@@ -908,6 +929,7 @@ export type ActionRunResponse = {
     "botId": string;
     "outcome": ActionRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "succeeded";
@@ -915,6 +937,7 @@ export type ActionRunResponse = {
     "botId": string;
     "outcome": ActionRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "failed";
@@ -922,6 +945,7 @@ export type ActionRunResponse = {
     "botId": string;
     "outcome": ActionRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "cancelled";
@@ -929,6 +953,7 @@ export type ActionRunResponse = {
     "botId": string;
     "outcome": ActionRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "halted";
@@ -1289,6 +1314,7 @@ export interface CraftingQueueProjection {
     "station_id"?: string | null;
     "status"?: CraftJobStatus | null;
 }
+export type Disposition = "await_receipt" | "reconcile" | "complete" | "stop" | "retry_same_key" | "wait_for_owner";
 export type EmptyRequest = Record<string, never>;
 export interface ErrorEnvelope {
     "error": V1ErrorDetail;
@@ -1955,6 +1981,7 @@ export interface FleetEntry {
     "id": string;
     "in_transit"?: boolean;
     "observed_at"?: string | null;
+    "projection"?: Projection;
     "script_execution"?: ScriptExecution | null;
     "state": BotState;
     "transit_dest_poi"?: string | null;
@@ -2531,6 +2558,11 @@ export interface PrizeInfo {
 }
 export type PrizeInfoStatus = "available" | "claimed" | "in_transit" | "delivered" | "destroyed" | "expired" | "recaptured";
 export type PrizeInfoWaitReason = "no_route" | "no_fuel" | "destination_missing" | "incapacitated" | "manual_stop";
+export interface Projection {
+    "revision": number;
+    "sections": Record<string, SectionObservation>;
+    "tick"?: number | null;
+}
 export interface QueueLane {
     "active": boolean;
     "pendingActions": number;
@@ -2593,6 +2625,7 @@ export interface RanchYieldInfo {
     "item": string;
     "per_cycle": number;
 }
+export type ReceiptReason = "in_progress" | "confirmed" | "rejected" | "refused" | "unknown_effect" | "interrupted" | "cancelled";
 export interface RecipeInput {
     "item_id": string;
     "quantity": number;
@@ -2667,6 +2700,19 @@ export interface RouteSelection {
     "to": string;
     "toSystem": string;
     "totalJumps": number;
+}
+export interface RunProgress {
+    "actionId"?: string | null;
+    "actionIndex"?: number | null;
+    "disposition": Disposition;
+    "interrupt": boolean;
+    "nativeSuccess"?: boolean | null;
+    "operation"?: string | null;
+    "reason": ReceiptReason;
+    "requestId"?: string | null;
+    "tick"?: number | null;
+    "transfer"?: TransferRequest | null;
+    "upstreamCode"?: string | null;
 }
 export interface RuntimeGalaxyKnownPoiInfoDto {
     "baseId"?: string | null;
@@ -2836,6 +2882,7 @@ export interface ScriptRunRequest {
 export type ScriptRunResponse = {
     "botId": string;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "running";
@@ -2843,6 +2890,7 @@ export type ScriptRunResponse = {
     "botId": string;
     "outcome": ScriptRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "succeeded";
@@ -2850,6 +2898,7 @@ export type ScriptRunResponse = {
     "botId": string;
     "outcome": ScriptRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "failed";
@@ -2857,6 +2906,7 @@ export type ScriptRunResponse = {
     "botId": string;
     "outcome": ScriptRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "cancelled";
@@ -2864,10 +2914,18 @@ export type ScriptRunResponse = {
     "botId": string;
     "outcome": ScriptRunOutcome;
     "prayerlang": string;
+    "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
     "status": "halted";
 };
+export interface SectionObservation {
+    "dirty_since"?: string | null;
+    "observed_at"?: string | null;
+    "revision"?: number;
+    "source"?: string | null;
+    "tick"?: number | null;
+}
 export interface SellRequest {
     "item"?: string | null;
     "min_price"?: number | null;
@@ -3136,6 +3194,7 @@ export interface V1BotSummary {
 export interface V1ErrorDetail {
     "code": string;
     "details"?: unknown;
+    "disposition": Disposition;
     "message": string;
     "retryable": boolean;
 }

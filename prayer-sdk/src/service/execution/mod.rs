@@ -59,6 +59,7 @@ async fn enqueue_job(
     account: &Account,
     request: prayer_actions::FacilityJobAddRequest,
     catalog: &prayer_state::CatalogData,
+    uncertain: &mut bool,
 ) -> Result<spacemolt_lib_rs::schema::CraftJobResponse, OperationFailure> {
     use spacemolt_lib_rs::commands::{
         CraftJobResponse, CraftJobResponseAction, CraftJobResponseMode,
@@ -66,6 +67,7 @@ async fn enqueue_job(
     };
     use spacemolt_lib_rs::errors::ClientError;
 
+    *uncertain = true;
     let ambiguous = || {
         OperationFailure::Policy(
             "Unconfirmed facility enqueue: check the queue before resubmitting".into(),
@@ -96,6 +98,7 @@ async fn enqueue_job(
                     && e.pending_command.is_none()
                     && e.code != "action_pending" =>
             {
+                *uncertain = false;
                 OperationFailure::Policy(format!("{}: {}", e.code, e.message))
             }
             _ => ambiguous(),
@@ -139,6 +142,7 @@ async fn enqueue_job(
     {
         return Err(ambiguous());
     }
+    *uncertain = false;
     Ok(receipt)
 }
 
@@ -211,7 +215,7 @@ impl RuntimeService {
                     error: None,
                 };
                 drop(session);
-                self.persist_sessions("after script idle step").await;
+                self.persist_required(id).await?;
                 return Ok(response);
             };
 
@@ -233,9 +237,7 @@ impl RuntimeService {
 
             let active_command = session.engine.active_command_state();
             let mining_blacklist = std::collections::HashSet::new();
-            let job_claim = (command.action == "facility_job_add")
-                .then(|| session.engine.normal_lane_claim())
-                .flatten();
+            let job_claim = session.engine.normal_lane_claim();
             (
                 command,
                 current_state,
@@ -269,6 +271,8 @@ impl RuntimeService {
         let mut resume_after_ms: Option<u64> = None;
         let mut mission_refresh_forced = false;
         let mut queued_job = None;
+        let mut sent_mutation = false;
+        let mut uncertain = false;
         let mut craft_enqueue_message: Option<String> = None;
         let tick_result: Result<EngineExecutionResult, OperationFailure> = 'tick: {
             let mut last: Option<ApiOutcome> = None;
@@ -290,18 +294,29 @@ impl RuntimeService {
                                 "Missing facility action claim".into(),
                             ));
                         };
-                        match self
+                        let account = match self
                             .session_store
-                            .checkpoint_facility_dispatch(id, claim)
+                            .fence(
+                                id,
+                                &Some(claim.clone()),
+                                "spacemolt_facility/job_add",
+                                serde_json::to_value(&request).ok(),
+                                true,
+                            )
                             .await
                         {
-                            Ok(true) => {}
-                            Ok(false) => return Ok(halted_step_response()),
+                            Ok(Some(request)) => self.session_store.track(id, &account, request),
+                            Ok(None) => return Ok(halted_step_response()),
                             Err(error) => {
                                 break 'tick Err(OperationFailure::Policy(error.to_string()))
                             }
-                        }
-                        let enqueue = enqueue_job(&account, request, &current_state.world.catalog);
+                        };
+                        let enqueue = enqueue_job(
+                            &account,
+                            request,
+                            &current_state.world.catalog,
+                            &mut uncertain,
+                        );
                         let receipt = match await_with_halt(&mut halt_rx, enqueue).await {
                             Ok(Ok(receipt)) => receipt,
                             Ok(Err(error)) => break 'tick Err(error),
@@ -358,9 +373,33 @@ impl RuntimeService {
                             payload = %payload_preview,
                             "command lowered to upstream api call"
                         );
+                        let mutation =
+                            definition.kind == spacemolt_lib_rs::actions::ActionKind::Mutation;
+                        let request = if mutation {
+                            let request = match self
+                                .session_store
+                                .fence(id, &job_claim, &action, payload.clone(), false)
+                                .await
+                            {
+                                Ok(Some(request)) => request,
+                                Ok(None) => return Ok(halted_step_response()),
+                                Err(error) => {
+                                    break 'tick Err(OperationFailure::Policy(error.to_string()))
+                                }
+                            };
+                            sent_mutation = true;
+                            Some(request)
+                        } else {
+                            None
+                        };
                         let started = Instant::now();
                         let api_result = match await_with_halt(&mut halt_rx, async {
                             let account = self.spacemolt_account(id).await?;
+                            let account = if let Some(request) = request {
+                                self.session_store.track(id, &account, request)
+                            } else {
+                                account
+                            };
                             account
                                 .send_action(&action, payload)
                                 .await
@@ -378,6 +417,36 @@ impl RuntimeService {
                             Ok(result) => result,
                             Err(()) => return Ok(halted_step_response()),
                         };
+                        let ambiguous = match &api_result {
+                            Err(SdkError::Client(error)) => {
+                                error.is_network() || error.server_code() == Some("action_pending")
+                            }
+                            _ => false,
+                        };
+                        let invalid_transfer = if mutation
+                            && matches!(
+                                action.as_str(),
+                                "spacemolt_storage/deposit" | "spacemolt_storage/withdraw"
+                            ) {
+                            let handle = self.get_session(id).await?;
+                            let session = handle.lock().await;
+                            session.dispatch.as_ref().is_none_or(|effect| {
+                                self.session_store
+                                    .proof(id, effect)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|frame| effect.transfer_proof(&frame))
+                                    != Some(api_result.is_ok())
+                            })
+                        } else {
+                            false
+                        };
+                        if mutation && (ambiguous || invalid_transfer) {
+                            uncertain = true;
+                            break 'tick Err(OperationFailure::Policy(
+                                "Unconfirmed mutation: receipt unavailable".into(),
+                            ));
+                        }
                         if let Ok(executed) = &api_result {
                             match crate::spacemolt_projection::project_executed_command(executed) {
                                 Ok(observations) => {
@@ -590,6 +659,9 @@ impl RuntimeService {
                     match await_with_halt(&mut halt_rx, self.refresh_state_for_host_loop(id, true))
                         .await
                     {
+                        Ok(Err(error)) if sent_mutation => {
+                            warn!(%id,%error,"deferring refresh after confirmed mutation");
+                        }
                         Ok(result) => {
                             result?;
                         }
@@ -623,7 +695,7 @@ impl RuntimeService {
         let mut session = session.lock().await;
         // A cancellation can release the lane during I/O. Never attribute a
         // late receipt or rejection to a replacement run.
-        if job_claim.is_some() && session.engine.normal_lane_claim() != job_claim {
+        if session.engine.normal_lane_claim() != job_claim {
             return Ok(halted_step_response());
         }
         if mission_refresh_forced {}
@@ -695,14 +767,33 @@ impl RuntimeService {
 
         {
             let knowledge = self.knowledge_state.snapshot();
-            session.replace_observed(Arc::clone(&state_after.bot));
-            session.actor.observation.observed_at_utc = Some(Utc::now());
+            // Refresh and push handlers own the live snapshot. A command can
+            // finish after a newer projection has already been installed.
+            let live = session.bot_state_mut();
+            live.last_mined = Arc::clone(&state_after.bot.last_mined);
+            live.last_stored = Arc::clone(&state_after.bot.last_stored);
+            if craft_enqueue_message.is_some() {
+                live.crafting_queue = Arc::clone(&state_after.bot.crafting_queue);
+            }
             session.knowledge_version = knowledge.knowledge_version;
             session.has_state = true;
             if refreshed {
                 session.last_state_refresh_completed_at = Some(Instant::now());
             }
         }
+        // Keep the pre-publication cursor until both the receipt and the
+        // new lane head are durable. A failed disk write must not expose a
+        // reusable terminal lane to the next caller.
+        let fence = session
+            .dispatch
+            .clone()
+            .map(|effect| {
+                session
+                    .engine
+                    .execution_checkpoint()
+                    .map(|cursor| (effect, cursor))
+            })
+            .transpose()?;
         session
             .engine
             .set_active_command_state(planner.continuation());
@@ -714,6 +805,28 @@ impl RuntimeService {
         );
         // Publish the rejection with the lane release. A replacement run can
         // take the lane as soon as this lock drops.
+        let receipt_write = if uncertain {
+            self.session_store.quarantine(id, &mut session)
+        } else if let Some(effect) = session.dispatch.take() {
+            if let Some(claim) = &effect.claim {
+                if (result.completed && session.engine.terminal_action_run().is_some())
+                    || step_error.is_some()
+                {
+                    self.session_store.archive(
+                        id,
+                        "last",
+                        &queue_owner_run_id(&claim.owner).0,
+                        &effect,
+                    )
+                } else {
+                    Ok(())
+                }
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
         if job_claim.is_some() {
             if let Some(error) = &step_error {
                 session.engine.fail_action_run(error.clone())?;
@@ -757,8 +870,17 @@ impl RuntimeService {
             resume_after_ms,
             error: step_error,
         };
+        if let Err(error) = receipt_write.and_then(|_| self.session_store.commit(id, &session)) {
+            if let Some((effect, cursor)) = fence {
+                session.hold = Some(effect);
+                session.engine.restore_execution_checkpoint(cursor)?;
+                session
+                    .engine
+                    .fail_action_run("Mutation receipt checkpoint failed".into())?;
+            }
+            return Err(error);
+        }
         drop(session);
-        self.persist_sessions("after script step").await;
         Ok(response)
     }
 
@@ -813,7 +935,7 @@ impl RuntimeService {
                     let msg = err.to_string();
                     let session = self.get_session(id).await?;
                     session.lock().await.engine.fail_action_run(msg.clone())?;
-                    self.persist_sessions("after action batch failure").await;
+                    self.persist_required(id).await?;
                     debug!(step = steps_executed, error = %msg, "script loop engine error");
                     error = Some(msg);
                     break;
@@ -842,7 +964,7 @@ impl RuntimeService {
                 {
                     let session = self.get_session(id).await?;
                     session.lock().await.engine.fail_action_run(message)?;
-                    self.persist_sessions("after action batch failure").await;
+                    self.persist_required(id).await?;
                 }
                 debug!(
                     step = steps_executed,

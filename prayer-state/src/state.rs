@@ -1041,7 +1041,25 @@ impl BotState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SectionObservation {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub tick: Option<u64>,
+    pub observed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub dirty_since: Option<chrono::DateTime<chrono::Utc>>,
+    pub source: Option<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Projection {
+    pub revision: u64,
+    pub tick: Option<u64>,
+    pub sections: std::collections::BTreeMap<String, SectionObservation>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FleetEntry {
+    #[serde(default)]
+    pub projection: Projection,
     pub id: BotId,
     /// Stable display username, falling back to Prayer's durable bot label
     /// when the latest observed player payload is incomplete.
