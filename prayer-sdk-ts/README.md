@@ -148,3 +148,18 @@ The alpha package may make breaking convenience/API changes between releases.
 The generated HTTP contracts target Prayer API major version 1. Root exports,
 the `/api` and `/types` subpaths, serialized actions, and run contracts become
 semver-governed when the package leaves alpha.
+
+### Job helpers
+
+Use `queueFacts(await bot.queue())` to distinguish an explicitly idle scheduler
+from incomplete telemetry. A snapshot does not reserve a bot. Use
+`recoverAction(prayer, bot.id, savedKey, originalActions, {signal})` to wait for
+a known action without starting a new one. A missing receipt returns null and
+does not authorize another write. If a supervisor owns the dispatch, supply a
+join callback that only reattaches and validate the saved slot after lookup.
+
+`readHistory` takes a one-based page reader and a completion predicate.
+`historyBetween` uses inclusive Unix millisecond bounds on newest-first ISO
+timestamps. Incomplete evidence returns undefined. For inventory claims,
+`reserveMovement` persists an accepted ID before returning. On checkpoint
+failure retain the original key for reconciliation.
