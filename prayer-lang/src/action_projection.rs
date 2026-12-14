@@ -10,6 +10,28 @@ pub fn render_action(action: &Action) -> String {
         Action::Halt => "halt;".into(),
         Action::Wait { ticks } => format!("wait {ticks};"),
         Action::Go { destination } => format!("go {};", arg(&go_target(destination))),
+        Action::DirectGo {
+            poi,
+            systems,
+            reserve,
+            round_trip,
+            dock,
+        } => statement(
+            "direct_go",
+            vec![
+                poi.clone(),
+                systems.join(","),
+                reserve.to_string(),
+                round_trip.to_string(),
+                dock.to_string(),
+            ],
+        ),
+        Action::MineAt { poi, resource } => {
+            statement("mine_at", vec![poi.clone(), resource.0.clone()])
+        }
+        Action::TransferAt { poi, transfer } => {
+            statement("transfer_at", vec![poi.clone(), render_transfer(transfer)])
+        }
         Action::Dock => "dock;".into(),
         Action::Undock => "undock;".into(),
         Action::Mine { resource: None } => "mine;".into(),
@@ -19,6 +41,7 @@ pub fn render_action(action: &Action) -> String {
         Action::Transfer(request) => render_transfer(request),
         Action::SetHome => statement("set_home", vec![]),
         Action::Find(request) => statement("find", request.targets.clone()),
+        Action::InteractPoi => statement("interact_poi", vec![]),
         Action::Survey => statement("survey", vec![]),
         Action::Attack { target_id } => statement("attack", vec![target_id.clone()]),
         Action::Scan { target } => statement("scan", target.clone().into_iter().collect()),
@@ -246,7 +269,11 @@ pub fn render_action(action: &Action) -> String {
         Action::ScrapWreck => statement("scrap_wreck", vec![]),
         Action::SellWreck => statement("sell_wreck", vec![]),
         Action::ReleaseWreck => statement("release_wreck", vec![]),
-        Action::InsureShip { ticks } => statement("insure_ship", vec![ticks.to_string()]),
+        Action::PayBounty { empire_id } => statement("pay_bounty", vec![empire_id.clone()]),
+        Action::InsureShip { ticks } => statement(
+            "insure_ship",
+            ticks.iter().map(ToString::to_string).collect(),
+        ),
         Action::CitizenshipApply { empire_id } => {
             statement("citizenship_apply", vec![empire_id.clone()])
         }

@@ -1,3 +1,5 @@
+#[path = "jump_arrival.rs"]
+mod jump_arrival;
 use super::knowledge::WorldState;
 use super::sessions::SessionHandle;
 use super::*;
@@ -245,7 +247,7 @@ impl Dispatch {
         lowered.transfer_proof(frame)
     }
 
-    fn valid_delta(&self, result: &serde_json::Value) -> bool {
+    pub(super) fn valid_delta(&self, result: &serde_json::Value) -> bool {
         use spacemolt_lib_rs::schema::{V2GameStateCargoItem, V2GameStatePlayer, V2GameStateShip};
         fn typed<T: serde::de::DeserializeOwned + serde::Serialize>(v: &serde_json::Value) -> bool {
             serde_json::from_value::<T>(v.clone())
@@ -440,7 +442,7 @@ impl Dispatch {
         self.typed_transfer(command, result.get("details")?)
     }
 
-    fn typed_transfer(&self, command: &str, d: &serde_json::Value) -> Option<bool> {
+    pub(super) fn typed_transfer(&self, command: &str, d: &serde_json::Value) -> Option<bool> {
         use prayer_actions::{Action, TransferEndpoint as E, TransferSubject as S};
         use spacemolt_lib_rs::schema::*;
         let Action::Transfer(intent) = &self.action.action else {
@@ -635,6 +637,10 @@ pub struct PersistedRuntimeSession {
     pub(super) dispatch: Option<Dispatch>,
     #[serde(default)]
     pub(super) hold: Option<Dispatch>,
+    // An imported, unacknowledged write may predate typed dispatch records.
+    // Preserve it opaquely until the exact effect has been reconciled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pending_write: Option<serde_json::Value>,
 
     pub id: Uuid,
     pub label: String,
@@ -1358,6 +1364,7 @@ impl SessionStore {
             script_key: session.script_key.clone(),
             dispatch: session.dispatch.clone(),
             hold: session.hold.clone(),
+            pending_write: session.pending_write.clone(),
 
             id,
             label: session.label.clone(),
@@ -1443,7 +1450,7 @@ impl SessionStore {
             return Ok(None);
         }
         self.reconcile(id, &mut session)?;
-        if session.hold.is_some() {
+        if session.hold.is_some() || session.pending_write.is_some() {
             return Err(checkpoint_error("unresolved effect on this account"));
         }
         let snapshot = session.engine.scheduler_snapshot();
@@ -1549,6 +1556,12 @@ impl SessionStore {
         let Some(effect) = session.hold.clone() else {
             return Ok(());
         };
+        if session.pending_write.as_ref().is_some_and(|marker| {
+            marker["action"] != effect.operation
+                || marker.get("payload") != effect.arguments.as_ref()
+        }) {
+            return Ok(());
+        }
         let Some(claim) = effect.claim.as_ref() else {
             return Ok(());
         };
@@ -1559,7 +1572,14 @@ impl SessionStore {
         if effect.interrupt {
             return Ok(());
         }
-        let Some(success) = effect.transfer_proof(&frame) else {
+        let Some(success) = effect.transfer_proof(&frame).or_else(|| {
+            let index = effect.index?;
+            let current = session.engine.action_run(&run)?;
+            if current.actions.get(index) != Some(&effect.action) || session.dispatch.is_some() {
+                return None;
+            }
+            self.inventory_receipt(&effect, session.bot_id.as_ref(), &frame)
+        }) else {
             return Ok(());
         };
         let before = session.engine.execution_checkpoint()?;
@@ -1590,7 +1610,9 @@ impl SessionStore {
             return Err(error);
         }
         session.hold = None;
+        let marker = session.pending_write.take();
         if let Err(err) = self.commit(id, session) {
+            session.pending_write = marker;
             session.hold = Some(effect);
             session.engine.restore_execution_checkpoint(before)?;
             return Err(err);
@@ -1642,7 +1664,10 @@ impl RuntimeService {
         let refused: Option<Dispatch> = self.session_store.read(id, "refused", &run.0)?;
         let unknown: Option<Dispatch> = self.session_store.read(id, "uncertain", &run.0)?;
         let mut progress = crate::RunProgress::new(
-            if hold.is_some() || (unknown.is_some() && confirmed.is_none() && refused.is_none()) {
+            if hold.is_some()
+                || (session.pending_write.is_some() && session.engine.action_run(run).is_some())
+                || (unknown.is_some() && confirmed.is_none() && refused.is_none())
+            {
                 crate::ReceiptReason::UnknownEffect
             } else {
                 reason
@@ -1665,7 +1690,10 @@ impl RuntimeService {
                 progress.transfer = Some(intent.clone());
             }
             if let Some(frame) = self.session_store.proof(id, effect)? {
-                progress.native_success = effect.transfer_proof(&frame);
+                progress.native_success = effect.transfer_proof(&frame).or_else(|| {
+                    self.session_store
+                        .inventory_receipt(effect, session.bot_id.as_ref(), &frame)
+                });
                 if progress.native_success == Some(false)
                     && progress.reason == crate::ReceiptReason::Rejected
                 {
@@ -1838,33 +1866,69 @@ impl RuntimeService {
     ) -> Result<bool, SdkError> {
         let handle = self.get_session(id).await?;
         let _guard = self.admission_guard(id).await?;
-        let origin = {
-            let mut session = handle.lock().await;
-            if session.restored_runner.is_none()
-                || (!self.options.local_auth_bypass
-                    && !session
-                        .spacemolt_account
-                        .as_ref()
-                        .is_some_and(Account::ready))
-            {
+        let (expected, account, arrival) = {
+            let s = handle.lock().await;
+            let Some(expected) = s.restored_runner.clone() else {
                 return Ok(false);
-            }
-            let current = serde_json::to_value(session.engine.execution_checkpoint()?)
-                .map_err(checkpoint_error)?;
-            if session.restored_runner.take() != Some(current)
-                || session.hold.is_some()
+            };
+            let arrival = self.session_store.arrived_jump(id, &s);
+            if self.is_shutting_down()
+                || s.dispatch.is_some()
+                || s.pending_write.is_some()
+                || (s.hold.is_some() && arrival.is_none())
                 || self.active_script_runs.lock().contains_key(&id)
+                || ((!self.options.local_auth_bypass || arrival.is_some())
+                    && !s.spacemolt_account.as_ref().is_some_and(Account::ready))
+                || serde_json::to_value(s.engine.execution_checkpoint()?).map_err(checkpoint_error)?
+                    != expected
             {
                 return Ok(false);
             }
-            if session.engine.has_unfinished_action_run() {
-                "sdk action restore"
-            } else {
-                "startup restore"
-            }
+            (expected, s.spacemolt_account.clone(), arrival)
         };
-        self.clone().prepare_restored_session_for_resume(id).await;
-        self.spawn_script_runner(id, origin).await?;
+        if let Some(step) = &arrival {
+            let Some(account) = &account else { return Ok(false) };
+            let Ok(Ok(reply)) = tokio::time::timeout(
+                Duration::from_secs(15),
+                account.commands().spacemolt().get_status(),
+            ).await else { return Ok(false) };
+            if !reply.into_typed().is_ok_and(|status| step.observed(&status)) {
+                return Ok(false);
+            }
+        }
+        if !self.clone().prepare_restored_session_for_resume(id).await {
+            return Ok(false);
+        }
+        let mut s = handle.lock().await;
+        if self.is_shutting_down()
+            || s.restored_runner.as_ref() != Some(&expected)
+            || s.dispatch.is_some()
+            || s.pending_write.is_some()
+            || s.hold.is_some() != arrival.is_some()
+            || self.session_store.arrived_jump(id, &s) != arrival
+            || self.active_script_runs.lock().contains_key(&id)
+            || account.as_ref().is_some_and(|a| !a.ready()
+                || !s.spacemolt_account.as_ref().is_some_and(|b| a.same_handle(b)))
+            || serde_json::to_value(s.engine.execution_checkpoint()?).map_err(checkpoint_error)?
+                != expected
+        {
+            return Ok(false);
+        }
+        if let Some(step) = arrival {
+            if !step.projected(&s) {
+                return Ok(false);
+            }
+            self.session_store.finish_jump(id, &mut s, &step)?;
+        }
+        let origin = if s.engine.has_unfinished_action_run() {
+            "sdk action restore"
+        } else {
+            "startup restore"
+        };
+        let guard = self.begin_script_run_locked(id, origin, &handle, &mut s)?;
+        s.restored_runner = None;
+        drop(s);
+        self.spawn_registered_runner(id, origin, guard);
         Ok(true)
     }
 
@@ -1986,10 +2050,11 @@ impl RuntimeService {
         Ok(())
     }
 
-    pub async fn prepare_restored_session_for_resume(self: Arc<Self>, id: Uuid) {
+    pub async fn prepare_restored_session_for_resume(self: Arc<Self>, id: Uuid) -> bool {
         info!(%id, "startup session hydration: refreshing restored session state");
         if let Err(err) = self.refresh_state(id).await {
             warn!(%id, error = %err, "startup restored session refresh failed");
+            return false;
         } else {
             info!(
                 id = %id,
@@ -1998,7 +2063,9 @@ impl RuntimeService {
         }
         if let Err(err) = self.reanalyze_restored_script_with_actor_world(id).await {
             warn!(%id, error = %err, "startup restored script reanalysis failed");
+            return false;
         }
+        true
     }
 }
 
@@ -2067,6 +2134,9 @@ impl RuntimeService {
                             prayer_actions::RunId,
                         )>(&bytes)?
                         .0
+                    }
+                    Some("jump-step") => {
+                        serde_json::from_slice::<Dispatch>(&bytes)?.request_id.to_string()
                     }
                     Some("wire") => {
                         serde_json::from_slice::<spacemolt_lib_rs::protocol::RawFrame>(&bytes)?
