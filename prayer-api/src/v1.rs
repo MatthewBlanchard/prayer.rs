@@ -675,14 +675,14 @@ fn router_with_store(
     };
     // The other v1 routes allow tokenless loopback access. Receipts require a token.
     let script_receipt = if auth.token.is_some() {
-        get(script_run_receipt)
+        get(script_run_receipt).fallback(check_script_receipt)
     } else {
-        get(|| async { V1Error::Unauthorized.into_response() })
+        axum::routing::any(|| async { V1Error::Unauthorized.into_response() })
     };
     let receipt = if auth.token.is_some() {
-        get(action_run_receipt)
+        get(action_run_receipt).fallback(check_action_receipt)
     } else {
-        get(|| async { V1Error::Unauthorized.into_response() })
+        axum::routing::any(|| async { V1Error::Unauthorized.into_response() })
     };
     Router::new()
         .route("/api/v1/bots/:bot_id/script-run-receipt",script_receipt)
@@ -1335,26 +1335,62 @@ fn idempotency_key(headers: &HeaderMap, body: Option<&str>) -> Result<Option<Str
     Ok(header.or(body))
 }
 
+fn action_fingerprint(request: &V1ActionRunRequest) -> Result<String, V1Error> {
+    serde_json::to_string(&request.actions).map_err(|e| V1Error::Internal(e.to_string()))
+}
+
+// QUERY carries the same typed body as admission without placing scripts
+// in URLs or invoking a scheduler. GET remains a key-only diagnostic.
+async fn check_action_receipt(
+    State(state): State<V1State>,
+    Path(bot): Path<String>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    body: Result<Json<V1ActionRunRequest>, JsonRejection>,
+) -> Result<Response, V1Error> {
+    if method.as_str() != "QUERY" {
+        return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+    let Json(request) = body.map_err(|_| V1Error::Validation("invalid action intent".into()))?;
+    idempotency_key(&headers, request.idempotency_key.as_deref())?;
+    let fingerprint = action_fingerprint(&request)?;
+    lookup_receipt(state, bot, headers, "action", Some(fingerprint)).await
+}
+async fn check_script_receipt(
+    State(state): State<V1State>,
+    Path(bot): Path<String>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    body: Result<Json<V1ScriptRunRequest>, JsonRejection>,
+) -> Result<Response, V1Error> {
+    if method.as_str() != "QUERY" {
+        return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
+    }
+    let Json(request) = body.map_err(|_| V1Error::Validation("invalid script intent".into()))?;
+    idempotency_key(&headers, request.idempotency_key.as_deref())?;
+    lookup_receipt(state, bot, headers, "script", Some(request.script)).await
+}
 async fn action_run_receipt(
     State(state): State<V1State>,
     Path(bot_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, V1Error> {
-    lookup_receipt(state, bot_id, headers, "action").await
+    lookup_receipt(state, bot_id, headers, "action", None).await
 }
 async fn script_run_receipt(
     State(state): State<V1State>,
     Path(bot_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, V1Error> {
-    lookup_receipt(state, bot_id, headers, "script").await
+    lookup_receipt(state, bot_id, headers, "script", None).await
 }
 async fn lookup_receipt(
     state: V1State,
     bot_id: String,
     headers: HeaderMap,
     kind: &'static str,
-) -> Result<impl IntoResponse, V1Error> {
+    expected: Option<String>,
+) -> Result<Response, V1Error> {
     if headers.get_all("idempotency-key").iter().nth(1).is_some() {
         return Err(V1Error::Validation("Expected one Idempotency-Key".into()));
     }
@@ -1378,15 +1414,23 @@ async fn lookup_receipt(
         Some(l) => Some(l.lock_owned().await),
         None => None,
     };
-    let run_id = state
+    let receipt = state
         .idempotency
         .resolve(&state.sdk, &selector, &key, false)
-        .await?
-        .map(|record| record.run_id.0);
-    Ok((
-        [("cache-control", "no-store")],
-        Json(ActionRunReceipt { bot_id, run_id }),
-    ))
+        .await?;
+    if let (Some(expected), Some(record)) = (&expected, &receipt) {
+        if &record.fingerprint != expected {
+            return Err(V1Error::IdempotencyConflict);
+        }
+    }
+    let run_id = receipt.map(|record| record.run_id.0);
+    let body = if expected.is_some() {
+        Json(json!({"botId":bot_id,"runId":run_id,"intentVerified":run_id.is_some()}))
+            .into_response()
+    } else {
+        Json(ActionRunReceipt { bot_id, run_id }).into_response()
+    };
+    Ok(([("cache-control", "no-store")], body).into_response())
 }
 
 async fn start_action_run(
@@ -1412,8 +1456,7 @@ async fn start_action_run(
             "facility_job_add requires an idempotency key".into(),
         ));
     }
-    let fingerprint = serde_json::to_string(&request.actions)
-        .map_err(|error| V1Error::Internal(error.to_string()))?;
+    let fingerprint = action_fingerprint(&request)?;
     let selector = bot_id;
     let bot = state.sdk.bot(selector.clone()).await?;
     let bot_id = bot.id().to_string();
@@ -1844,7 +1887,14 @@ mod tests {
                 .oneshot(request("Miner", true, "key"))
                 .await
                 .unwrap();
-            assert_eq!(json(restored).await["runId"], record.run_id.0);
+            let receipt = json(restored).await;
+            assert_eq!(receipt["runId"], record.run_id.0);
+            let mut probe = request("Miner", false, "key");
+            *probe.method_mut() = axum::http::Method::from_bytes(b"QUERY").unwrap();
+            *probe.uri_mut() = request("Miner", true, "key").uri().clone();
+            let verified = json(router().oneshot(probe).await.unwrap()).await;
+            assert_eq!(verified["intentVerified"], true);
+            assert_eq!(verified["runId"], record.run_id.0);
             std::fs::remove_dir_all(path.with_extension("aliases")).unwrap();
             persist_idempotency(
                 &path,
@@ -2313,7 +2363,7 @@ mod tests {
                 .insert_and_persist(
                     ("bot".into(), key.into(), kind),
                     IdempotencyRecord {
-                        fingerprint: "opaque".into(),
+                        fingerprint: r#"[{"type":"dock"}]"#.into(),
                         run_id: RunId("original".into()),
                     },
                 )
@@ -2369,7 +2419,10 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.headers()["cache-control"], "no-store");
-            assert_eq!(json(response).await, json!({"botId":bot,"runId":expected}));
+            let body = json(response).await;
+            assert_eq!(body["botId"], bot);
+            assert_eq!(body["runId"], json!(expected));
+            assert!(body.get("intentVerified").is_none());
         }
         for req in [
             request(),
@@ -2664,11 +2717,35 @@ async fn compiled_recovery_drill() {
     sdk.attach_test_account("bot-1", account.clone())
         .await
         .unwrap();
+    let store = IdempotencyStore::new(root.join("index.json"));
+    let defaults: V1ActionRunRequest = serde_json::from_value(json!({"actions":[
+        {"type":"buy","request":{"item":"ore","quantity":2,"place_order":false,"max_price":null}},
+        {"type":"commission_ship","request":{"ship_class":"sample","provide_materials":false}},
+        {"type":"craft","request":{"quantity":2,"recipe_id":"sample"}}
+    ]}))
+    .unwrap();
+    for (kind, key, fingerprint) in [
+        ("action", "defaults", action_fingerprint(&defaults).unwrap()),
+        ("script", "script", "wait 1;".to_string()),
+    ] {
+        store
+            .insert_and_persist(
+                ("bot-1".into(), key.into(), kind),
+                IdempotencyRecord {
+                    fingerprint,
+                    run_id: RunId(key.into()),
+                },
+            )
+            .await
+            .unwrap();
+    }
     let core =
         crate::build_v1_resource_router(Arc::new(sdk.administration())).merge(router_with_store(
             sdk.clone(),
-            IdempotencyStore::new(root.join("index.json")),
-            AuthState { token: None },
+            store,
+            AuthState {
+                token: Some("sample".into()),
+            },
         ));
     let owner = ApiOwner::with_core(sdk, core, "initial".into());
     owner.initialize(async { Ok(()) }).await.unwrap();
@@ -2707,6 +2784,7 @@ async fn compiled_recovery_drill() {
                     assert!(owner.profile(&stale, true).await.is_err());
                     let request = axum::http::Request::get("/api/v1/meta")
                         .header("prefer", "return=minimal")
+                        .header("authorization", "Bearer sample")
                         .body(Body::empty())
                         .unwrap();
                     let response = tower::ServiceExt::oneshot(owner.router(), request)

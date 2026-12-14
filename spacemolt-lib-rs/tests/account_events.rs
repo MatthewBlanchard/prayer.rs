@@ -706,3 +706,78 @@ async fn dock_only_read_preserves_newer_presence_and_retires_answered_market() {
     assert!(market.await.is_err());
     assert!(account.market("earth_station").is_none());
 }
+
+#[tokio::test]
+async fn wallet_invalidation_survives_stale_and_wrong_player_reads() {
+    for (tick, id) in [(9, "a"), (12, "b")] {
+        let (account, socket) = connected().await;
+        socket.server_send(RawFrame {
+            kind: "logged_in".into(),
+            request_id: None,
+            payload: Some(json!({"tick":10,"player":{"id":"a","credits":30}})),
+        });
+        account.observe_exchange_fill(1);
+        let client = account.clone();
+        let stale = tokio::spawn(async move {
+            client
+                .refresh_sections(&[StateSection::Player])
+                .await
+                .unwrap()
+        });
+        wait_for_sent_len(&socket, 1).await;
+        answer(&socket, json!({"tick":tick,"player":{"id":id,"credits":1}}));
+        assert!(stale.await.unwrap().is_empty());
+        assert_eq!(account.credits(), Some(30));
+        assert_eq!(account.state().section_tick(StateSection::Player), Some(10));
+        let client = account.clone();
+        let reconcile = tokio::spawn(async move { client.reconcile_wallet().await.unwrap() });
+        wait_for_sent_len(&socket, 2).await;
+        answer(&socket, json!({"tick":11,"player":{"id":"a","credits":45}}));
+        reconcile.await.unwrap();
+        assert_eq!(account.credits(), Some(45));
+    }
+}
+
+#[tokio::test]
+async fn personal_storage_is_bound_to_authenticated_player_even_on_same_socket() {
+    use spacemolt_lib_rs::account::StorageTarget::Personal;
+    let (account, socket) = connected().await;
+    let login = |id: &str| {
+        socket.server_send(RawFrame {
+            kind: "logged_in".into(),
+            request_id: None,
+            payload: Some(json!({"player":{"id":id}})),
+        })
+    };
+    let view = json!({"action":"view_storage","base_id":"a","items":[],"ships":[],"locations":[],"hint":""});
+    login("first");
+    let read = tokio::spawn(account.refresh_storage(Personal, "a"));
+    wait_for_sent_len(&socket, 1).await;
+    answer(&socket, view.clone());
+    read.await.unwrap().unwrap();
+    assert!(account.storage(Personal, "a").is_some());
+    let pending = tokio::spawn(account.refresh_storage(Personal, "a"));
+    wait_for_sent_len(&socket, 2).await;
+    let request_id = Some(socket.last_request_id());
+    let logout = tokio::spawn(account.logout());
+    wait_for_sent_len(&socket, 3).await;
+    answer(&socket, json!({}));
+    logout.await.unwrap().unwrap();
+    assert!(account.storage(Personal, "a").is_none());
+    assert!(account.refresh_storage(Personal, "a").await.is_err());
+    login("second");
+    socket.server_send(RawFrame {
+        kind: "result".into(),
+        request_id,
+        payload: Some(json!({"result":"ok","structuredContent":view})),
+    });
+    assert!(pending.await.unwrap().is_err());
+    assert!(account.storage(Personal, "a").is_none());
+    let read = tokio::spawn(account.refresh_storage(Personal, "a"));
+    wait_for_sent_len(&socket, 4).await;
+    answer(&socket, view);
+    read.await.unwrap().unwrap();
+    assert!(account.storage(Personal, "a").is_some());
+    login("first");
+    assert!(account.storage(Personal, "a").is_none());
+}

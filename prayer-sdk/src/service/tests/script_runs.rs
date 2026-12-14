@@ -1545,3 +1545,185 @@ async fn exact_player_and_bulk_receipts_only() {
         assert_eq!(effect.transfer_proof(&evidence(wrong)), None)
     }
 }
+
+#[tokio::test]
+async fn crossing_buy_validates_withdrawal_without_completing_parent() {
+    use serde_json::json;
+    for mode in ["partial", "full", "refused", "wrong", "pending", "one-line"] {
+        let sdk = isolated_sdk();
+        let service = sdk.service();
+        let id = service.create_session();
+        let state = json!({"player":{"id":"test","username":"test","credits":500},
+            "ship":{"id":"ship","fuel":100,"max_fuel":100,"cargo_capacity":50,"cargo_used":0},
+            "location":{"system_id":"alpha","poi_id":"home","docked_at":"base"},"cargo":[]});
+        let (account, socket) = seeded_test_account_with_socket(None, state.clone()).await;
+        let session = service.get_session(id).await.unwrap();
+        {
+            let mut s = session.lock().await;
+            s.bot_id = Some(crate::BotId::from("test"));
+            s.spacemolt_account = Some(account);
+        }
+        service.knowledge_state.write().storage_by_player = HashMap::from([(
+            "test".into(),
+            HashMap::from([("home".into(), HashMap::from([("ore".into(), 2)]))]),
+        )]);
+        let bot = sdk.bot("test").await.unwrap();
+        let action = if mode == "one-line" {
+            Action::Transfer(prayer_actions::TransferRequest {
+                subject: prayer_actions::TransferSubject::Items {
+                    items: vec![prayer_actions::TransferItem {
+                        id: "ore".into(),
+                        quantity: 2,
+                    }],
+                },
+                from: prayer_actions::TransferEndpoint::Storage,
+                to: prayer_actions::TransferEndpoint::Cargo,
+            })
+        } else {
+            Action::Buy(prayer_actions::BuyRequest {
+                item: "ore".into(),
+                quantity: if mode == "full" { 2 } else { 5 },
+                max_price: Some(10),
+                place_order: true,
+                deliver_to: None,
+            })
+        };
+        let run = bot.start_actions([action.clone()]).await.unwrap();
+        let mut cursor = 0;
+        let mut writes = vec![];
+        for _ in 0..400 {
+            for request in socket.sent().into_iter().skip(cursor) {
+                cursor += 1;
+                let name = request.action.as_str();
+                let mut kind = "result";
+                let body = match name {
+                    "create_buy_order" if writes.is_empty() => {
+                        writes.push(name.to_owned());
+                        kind = "error";
+                        let conflicts = if mode == "full" {
+                            json!({"order_ids":["one"]})
+                        } else {
+                            json!({"order_id":"one"})
+                        };
+                        json!({"code":"crossing_order","message":"crossing","details":conflicts})
+                    }
+                    "cancel_order" | "create_buy_order" => {
+                        writes.push(name.to_owned());
+                        if name == "create_buy_order" {
+                            assert_eq!(
+                                request.payload.unwrap()["quantity"],
+                                3,
+                                "{mode} {:?}",
+                                socket.sent()
+                            );
+                        }
+                        json!({"result":"ok","structuredContent":{"message":"ok"}})
+                    }
+                    "withdraw" => {
+                        writes.push(name.to_owned());
+                        assert_eq!(request.payload.unwrap()["quantity"], 2);
+                        let record = super::super::load_runtime_sessions(
+                            &service.options.session_state_path,
+                        )
+                        .unwrap()
+                        .pop()
+                        .unwrap();
+                        let dispatch = record.dispatch.unwrap();
+                        assert_eq!(dispatch.action.action, action);
+                        let mut result = json!({"command":"withdraw","tick":14,"result":{"player":{"id":"test","credits":500},"credits":500,"ship":{"id":"ship","fuel":100},"cargo":[{"item_id":"ore","quantity":2}],"details":{"action":"withdraw_items","item_id":"ore","quantity":2,"cargo_space":48,"cargo_total":2,"storage_remaining":0}}});
+                        let frame = |v: Value| RawFrame {
+                            kind: "action_result".into(),
+                            request_id: request.request_id.clone(),
+                            payload: Some(v),
+                        };
+                        assert_eq!(
+                            dispatch.synchronous_storage_proof(&frame(result.clone())),
+                            Some(true)
+                        );
+                        if mode != "one-line" {
+                            assert_eq!(dispatch.transfer_proof(&frame(result.clone())), None);
+                        }
+                        for (field, value) in [
+                            ("player", json!({"id":"other"})),
+                            ("credits", json!(499)),
+                            ("ship", json!({"id":"other"})),
+                            ("cargo", json!([{"pending":true}])),
+                        ] {
+                            let mut bad = result.clone();
+                            bad["result"][field] = value;
+                            assert_eq!(dispatch.synchronous_storage_proof(&frame(bad)), None);
+                        }
+                        kind = "action_result";
+                        match mode {
+                            "wrong" => result["result"]["details"]["quantity"] = 3.into(),
+                            "pending" => result["result"]["pending"] = true.into(),
+                            "refused" => {
+                                kind = "error";
+                                result = json!({"code":"insufficient_items","message":"empty"});
+                            }
+                            _ => {}
+                        }
+                        result
+                    }
+                    _ => {
+                        let data = match name {
+                            "get_status" => state.clone(),
+                            "view_storage" | "view" => {
+                                json!({"action":"view_storage","base_id":"base","items":[{"item_id":"ore","quantity":2}],"ships":[],"locations":[],"hint":""})
+                            }
+                            "list_ships" => {
+                                json!({"active_ship_class":"test","active_ship_id":"ship","count":1,"ships":[{"ship_id":"ship","class_id":"test","is_active":true}]})
+                            }
+                            _ => json!({}),
+                        };
+                        json!({"result":"ok","structuredContent":data})
+                    }
+                };
+                socket.server_send(RawFrame {
+                    kind: kind.into(),
+                    request_id: request.request_id,
+                    payload: Some(body),
+                });
+            }
+            if session.lock().await.hold.is_some()
+                || matches!(run.status().await.unwrap(), RunStatus::Terminal(_))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let status = run.status().await.unwrap();
+        assert_eq!(
+            writes.iter().filter(|v| *v == "withdraw").count(),
+            1,
+            "{mode} {status:?} {:?}",
+            socket.sent()
+        );
+        if mode != "one-line" {
+            assert_eq!(
+                &writes[..3],
+                ["create_buy_order", "cancel_order", "withdraw"]
+            );
+        }
+        assert_eq!(
+            session.lock().await.hold.is_some(),
+            matches!(mode, "wrong" | "pending"),
+            "{mode} {status:?}"
+        );
+        if !matches!(mode, "wrong" | "pending") {
+            assert_eq!(
+                matches!(status, RunStatus::Terminal(ActionRunOutcome::Succeeded)),
+                mode != "refused",
+                "{mode} {status:?}"
+            );
+        }
+        assert_eq!(
+            writes.iter().filter(|v| *v == "create_buy_order").count(),
+            match mode {
+                "partial" => 2,
+                "one-line" => 0,
+                _ => 1,
+            }
+        );
+    }
+}

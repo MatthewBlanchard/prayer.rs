@@ -43,6 +43,8 @@ export type JobRun = {
   id: string;
   pluginId?: string;
   helpers?: string[];
+  identities?: { botId: string; name?: string | null }[];
+  fuelWatch?: { station: string; cleared?: boolean };
   servingRevision?: string;
   squadId: string;
   squadName: string;

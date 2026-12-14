@@ -429,3 +429,34 @@ test("startup survives extended maintenance and cancels while backing off", asyn
   await assert.rejects(connecting,PrayerAbortError);
   assert.equal(count,1);
 });
+
+test("read-only receipt checks carry typed payloads and require explicit server verification", async () => {
+  const requests = [];
+  let responseBody;
+  const client = await Prayer.connect({
+    baseUrl: "http://example.invalid/",
+    token: "sample",
+    fetch: async (url, init) => {
+      if (url.pathname.endsWith("/meta")) return response({ apiVersion: "1.0" });
+      requests.push([url.pathname, init.method, JSON.parse(init.body)]);
+      assert.equal(url.search, "");
+      assert.equal(init.headers.get("authorization"), "Bearer sample");
+      assert.equal(init.headers.get("idempotency-key"), "same");
+      return response(responseBody);
+    },
+  });
+  for (const [kind, payload] of [["script", "wait 1;"], ["actions", dock()]]) {
+    const lookup = () => client.lookupRun("a", kind, "same", payload);
+    responseBody = { botId: "a", runId: "other" };
+    await assert.rejects(lookup(), /unverified/);
+    responseBody = { botId: "b", runId: "other", intentVerified: true };
+    await assert.rejects(lookup(), /identity/);
+    responseBody = { botId: "a", runId: null, intentVerified: false };
+    assert.equal(await lookup(), null);
+    responseBody = { botId: "a", runId: "original", intentVerified: true };
+    assert.equal(await lookup(), "original");
+    assert.deepEqual(requests.at(-1), ["/api/v1/bots/a/" + (kind === "script" ? "script" : "action") + "-run-receipt", "QUERY",
+      kind === "script" ? { script: payload } : { actions: [payload] }]);
+  }
+  assert.equal(requests.length, 8);
+});

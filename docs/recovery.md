@@ -89,6 +89,18 @@ GETs use the same resolution. Use the canonical ID when a name changes.
 A null receipt gives no authority to submit another command. Preserve old
 indexes even after successful retry.
 
+For recovery that may cancel or credit a child, use the authenticated HTTP
+`QUERY` method on the same action or script receipt path. Send the original
+`Idempotency-Key` and the same JSON body as admission. The server deserializes
+the typed request with the admission defaults and compares the persisted
+fingerprint without scheduling work. It returns a run ID with
+`intentVerified: true` only on a match. A mismatch returns 409. A missing
+run, unavailable method, missing authentication or unverified response
+retains the claim. Do not substitute a GET or a submission. Proxies must
+forward QUERY with its body and authorization header. The OpenAPI 3.1
+document describes the standard GET endpoint. The TypeScript SDK supplies
+the additional method through `lookupRun`.
+
 The owner checks the index, session lanes, receipts and administrative
 checkpoint before initialization and on readiness probes. Checks include
 directory write access and scale with retained history. Startup preserves a
@@ -115,6 +127,13 @@ faction credits, player gifts with exact station, source and recipient, and
 complete bulk results with a target and one successful line per requested
 item. Unsupported shapes, ambiguous all-cargo transfers and contradictory
 proof stay on hold. Refusal requires a recognized rejection code.
+
+A one-line item list uses scalar evidence. An action result can include
+typed player, ship, cargo and credit changes beside its details. Conflicting
+balances, identities or pending/error fields invalidate proof. Only the
+live buy planner can consume a confirmed withdrawal after conflicting
+orders are cancelled. It buys any remainder separately. A late withdrawal
+alone cannot complete an interrupted buy.
 
 Administrative writes and reads share a gate. A checksummed `admin.json`
 checkpoint contains the movement ledger, active claims, reservation order,
@@ -145,14 +164,32 @@ The default startup budget is 120 seconds. TypeScript accepts
 in seconds and propagates task cancellation. The reference host allows
 150 seconds for metadata within a 180-second connection and roster budget.
 For authenticated lookup, configure the reference process with
-`PRAYER_CLIENT_API_TOKEN` for its trusted API origin.
+`PRAYER_CLIENT_API_TOKEN` for its trusted API origin. This must match the
+host's `PRAYER_API_TOKEN`.
 
 The reference runner acquires a Linux abstract socket lease, restores job
 and helper claims before serving, and persists each child key, payload and
 run ID before advancing. Legacy children with run IDs are read directly.
 Open children settle before plugin recovery. Plugins retain intent generation,
 authorization, accounting and stop policy. A missing plugin cannot silently
-substitute another implementation.
+substitute another implementation. An owner change interrupts the job.
+Outstanding children can still settle by read-only lookup. A replacement
+plugin or built-in cannot resume the original job.
+
+The runner resolves names to stable IDs and persists the roster used by
+the job, including potential helpers. A canonical ID wins over a name.
+Legacy names require a stored owner binding or a matching original run
+under the resolved ID. Unknown, reassigned or ambiguous identities block
+restoration before admission. Restore the correct roster and checkpoint
+before restarting. Retain the original keys even if the old key contains
+a name.
+
+The fuel watcher starts after lease acquisition and restoration. It skips
+claimed accounts and submits a keyed navigation and refuel job on the
+normal lane. It never interrupts another job. The stored trip survives
+a lost response and restart. A settled trip suppresses another dispatch
+until a fuel observation reaches the threshold. Unresolved trips retain
+the bot claim.
 
 Use `context.execute(botId, actions, { idempotencyKey })` for plugin actions.
 Reuse the logical step key and exact payload on resume. Unkeyed calls get
@@ -170,7 +207,9 @@ and connection generation. Reconnect invalidates old watermarks. Delayed
 full replies can refresh unrelated sections while preserving newer pushes.
 A field patch preserves a prior dirty marker. Both storage query and
 projection check station and family. Faction storage must also match
-the authenticated faction.
+the authenticated faction. Logout and login invalidate storage views
+and outstanding reads from earlier authentication generations. A stale
+or mismatched player read leaves wallet reconciliation pending.
 
 Nearby presence is a separate observation stream. Its tick and roster can
 advance while an earlier movement or location read is in flight. The bridge
@@ -205,7 +244,10 @@ cargo test --workspace -- --include-ignored
 The drill injects loss before and after admission, restores an original job,
 changes handlers twice with a transfer in flight and delays the native result
 past the socket deadline. It asserts one transport, one mutation and the
-original confirmed child. The independent lane benchmark reports local
+original confirmed child. It also checks typed receipt defaults and
+conflicts, then measures polling on two one-tick children of the same
+running plugin. The rollback is selected while the first child is active.
+The independent lane benchmark reports local
 latencies and bytes for 100 sessions. These measurements depend on the
 filesystem and build profile.
 
@@ -219,11 +261,12 @@ Sample local debug run with synthetic data
 
 | Scenario | Observation |
 | --- | --- |
-| 64 keyed callers and two handler changes | 1 admission, 0 HTTP interruptions, 137 ms |
-| Compiled job recovery with two lost HTTP attempts | 9 upstream frames, 1 mutation, 1 socket, 1.91 s |
-| 100 accounts reconnecting after maintenance | 200 total login frames including startup, 0 extra sockets, 118 ms |
-| 100 independent sessions with 6.25 MiB of cold records | 200 commits, 140,600 bytes of lane heads, 69 ms p95 per pair |
-| Four delayed 300 ms syncs on two workers | 40 ms timer fired in 42 ms |
+| 64 keyed callers and two handler changes | 1 admission, 0 HTTP interruptions, 76 ms |
+| Compiled recovery and two further job turns | 65 upstream frames, 1 mutation, 1 socket, 23.49 s |
+| Polling before and after rollback | 6 polls at 2,009 ms median, then 21 at 502 ms median |
+| 100 accounts reconnecting after maintenance | 200 total login frames including startup, 0 extra sockets, 119 ms |
+| 100 independent sessions with 6.25 MiB of cold records | 200 commits, 140,600 bytes of lane heads, 35 ms p95 per pair |
+| Four delayed 300 ms syncs on two workers | 40 ms timer fired in 41 ms |
 
 These are single-run observations. The reconnect test uses a 10 ms batch
 interval and the job drill injects a 400 ms delayed receipt. Production

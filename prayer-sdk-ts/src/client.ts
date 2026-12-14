@@ -48,12 +48,16 @@ export class Prayer {
     if (meta.apiVersion.split(".")[0] !== "1") throw new PrayerCompatibilityError(`Unsupported Prayer API ${meta.apiVersion}`);
     return prayer;
   }
-  async lookupRun(botId: string, kind: "actions" | "script", key: string, options?: RequestOptions): Promise<string | null> {
-    const receipt = await recover(() => kind === "actions"
-      ? this.api.getActionRunReceipt(botId, key, options)
-      : this.api.getScriptRunReceipt(botId, key, options), options);
+  async lookupRun(botId: string, kind: "actions" | "script", key: string, payload: ActionInput | string, options?: RequestOptions): Promise<string | null> {
+    if ((kind === "script") !== (typeof payload === "string")) throw new Error("receipt kind changed");
+    const body = JSON.stringify(typeof payload === "string" ? { script: payload } : { actions: Array.isArray(payload) ? payload : [payload] });
+    const path = `api/v1/bots/${encodeURIComponent(botId)}/${kind === "actions" ? "action" : "script"}-run-receipt`;
+    const receipt = await recover(() => this.transport.request<{ botId: string; runId: string | null; intentVerified: boolean }>(
+      path, { method: "QUERY", redirect: "error", headers: { "Idempotency-Key": key }, body }, options), options);
     if (receipt.botId !== botId) throw new Error("receipt identity changed");
-    return receipt.runId ?? null;
+    if (receipt.runId === null) return null;
+    if (receipt.intentVerified !== true || !receipt.runId) throw new Error("unverified receipt intent");
+    return receipt.runId;
   }
   async readiness(options?: RequestOptions): Promise<Readiness> {
     return this.transport.request<Readiness>("ready", {}, options);

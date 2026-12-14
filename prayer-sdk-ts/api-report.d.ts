@@ -280,7 +280,7 @@ export declare class Prayer {
     private stateCache;
     private constructor();
     static connect(options: TransportOptions): Promise<Prayer>;
-    lookupRun(botId: string, kind: "actions" | "script", key: string, options?: RequestOptions): Promise<string | null>;
+    lookupRun(botId: string, kind: "actions" | "script", key: string, payload: ActionInput | string, options?: RequestOptions): Promise<string | null>;
     readiness(options?: RequestOptions): Promise<Readiness>;
     waitForBot(id: string, options?: RequestOptions): Promise<Bot>;
     bots(options?: RequestOptions): Promise<BotSummary[]>;

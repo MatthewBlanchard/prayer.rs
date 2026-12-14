@@ -287,6 +287,29 @@ impl RuntimeService {
             })
     }
 
+    // Stable identities must be visible for claim restoration even while
+    // the first projection for an attached account is still warming up.
+    pub async fn roster_snapshots(&self) -> Vec<prayer_state::FleetEntry> {
+        let entries = self
+            .sessions
+            .read()
+            .iter()
+            .map(|(id, h)| (*id, h.clone()))
+            .collect::<Vec<_>>();
+        let mut bots = Vec::new();
+        for (id, handle) in entries {
+            let s = handle.lock().await;
+            if s.bot_id.is_none() || (!s.has_state && s.spacemolt_account.is_none()) {
+                continue;
+            }
+            drop(s);
+            if let Ok(bot) = self.bot_snapshot(id).await {
+                bots.push(bot)
+            }
+        }
+        bots
+    }
+
     pub async fn bot_snapshot(&self, id: Uuid) -> Result<prayer_state::FleetEntry, SdkError> {
         let session = self.get_session(id).await?;
         let session = session.lock().await;

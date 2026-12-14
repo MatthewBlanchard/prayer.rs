@@ -201,6 +201,10 @@ pub struct Dispatch {
     pub action: prayer_actions::ActionEnvelope,
     #[serde(default)]
     pub base_id: Option<String>,
+    #[serde(default)]
+    pub player_id: Option<String>,
+    #[serde(default)]
+    pub ship_id: Option<String>,
     pub operation: String,
     pub arguments: Option<serde_json::Value>,
     pub started: DateTime<Utc>,
@@ -208,6 +212,79 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
+    // Only the live planner can consume a crossing withdrawal and decide
+    // whether a remainder order is needed. Never replace the durable buy.
+    pub(super) fn synchronous_storage_proof(
+        &self,
+        frame: &spacemolt_lib_rs::protocol::RawFrame,
+    ) -> Option<bool> {
+        use prayer_actions::{
+            Action, TransferEndpoint as E, TransferRequest, TransferSubject as S,
+        };
+        let Action::Buy(buy) = &self.action.action else {
+            return self.transfer_proof(frame);
+        };
+        let args = self.arguments.as_ref()?;
+        let n = args["quantity"].as_u64()?;
+        if self.operation != "spacemolt_storage/withdraw"
+            || n == 0
+            || n > buy.quantity
+            || args != &serde_json::json!({"target":"self","item_id":buy.item,"quantity":n})
+        {
+            return None;
+        }
+        let mut lowered = self.clone();
+        lowered.action.action = Action::Transfer(TransferRequest {
+            from: E::Storage,
+            to: E::Cargo,
+            subject: S::Item {
+                id: buy.item.clone(),
+                quantity: Some(n),
+            },
+        });
+        lowered.transfer_proof(frame)
+    }
+
+    fn valid_delta(&self, result: &serde_json::Value) -> bool {
+        use spacemolt_lib_rs::schema::{V2GameStateCargoItem, V2GameStatePlayer, V2GameStateShip};
+        fn typed<T: serde::de::DeserializeOwned + serde::Serialize>(v: &serde_json::Value) -> bool {
+            serde_json::from_value::<T>(v.clone())
+                .ok()
+                .and_then(|t| serde_json::to_value(t).ok())
+                .as_ref()
+                == Some(v)
+        }
+        let mut balance = None;
+        for v in [
+            result.get("credits"),
+            result.pointer("/player/credits"),
+            result.pointer("/details/player_credits"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let Some(n) = v.as_i64() else { return false };
+            if balance.replace(n).is_some_and(|old| old != n) {
+                return false;
+            }
+        }
+        result.get("player").is_none_or(|p| {
+            typed::<V2GameStatePlayer>(p)
+                && p.get("id").is_none_or(|id| {
+                    id.as_str()
+                        .is_some_and(|id| Some(id) == self.player_id.as_deref())
+                })
+        }) && result.get("ship").is_none_or(|p| {
+            typed::<V2GameStateShip>(p)
+                && p.get("id").is_none_or(|id| {
+                    id.as_str()
+                        .is_some_and(|id| Some(id) == self.ship_id.as_deref())
+                })
+        }) && result
+            .get("cargo")
+            .is_none_or(typed::<Vec<V2GameStateCargoItem>>)
+    }
+
     /// Match correlation, command and positive evidence. Do not promote a
     /// pending acknowledgement, arbitrary delta or balance change to success.
     pub(super) fn transfer_proof(
@@ -313,21 +390,50 @@ impl Dispatch {
             }
             _ => return None,
         };
-        if result.as_object()?.keys().any(|k| {
-            !matches!(
-                k.as_str(),
-                "command"
-                    | "tick"
-                    | "message"
-                    | "success"
-                    | "details"
-                    | "state"
-                    | "state_delta"
-                    | "pending"
-            )
-        }) || result
-            .get("tick")
-            .is_some_and(|v| Some(v) != payload.get("tick"))
+        // Nested alternate result envelopes cannot attest to this operation.
+        for extra in [
+            payload.get("state"),
+            payload.get("state_delta"),
+            result.get("state"),
+            result.get("state_delta"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if extra.as_object()?.iter().any(|(k, v)| {
+                !matches!(k.as_str(), "player" | "credits" | "ship" | "cargo")
+                    || result.get(k).is_some_and(|old| old != v)
+            }) {
+                return None;
+            }
+            let mut combined = result.clone();
+            combined.as_object_mut()?.extend(extra.as_object()?.clone());
+            if !self.valid_delta(&combined) {
+                return None;
+            }
+        }
+        if !self.valid_delta(result)
+            || result.as_object()?.keys().any(|k| {
+                if frame.kind == "action_result"
+                    && matches!(k.as_str(), "credits" | "player" | "ship" | "cargo")
+                {
+                    return false;
+                }
+                !matches!(
+                    k.as_str(),
+                    "command"
+                        | "tick"
+                        | "message"
+                        | "success"
+                        | "details"
+                        | "state"
+                        | "state_delta"
+                        | "pending"
+                )
+            })
+            || result
+                .get("tick")
+                .is_some_and(|v| Some(v) != payload.get("tick"))
         {
             return None;
         }
@@ -407,6 +513,17 @@ impl Dispatch {
         }
         let action = d.get("action")?.as_str()?;
         if let S::Items { items } = &intent.subject {
+            if let [item] = items.as_slice() {
+                let mut scalar = self.clone();
+                let Action::Transfer(request) = &mut scalar.action.action else {
+                    return None;
+                };
+                request.subject = S::Item {
+                    id: item.id.clone(),
+                    quantity: Some(item.quantity),
+                };
+                return scalar.typed_transfer(command, d);
+            }
             let lines = args.get("items")?.as_array()?;
             let results = d.get("results")?.as_array()?;
             if !matches!(
@@ -1354,6 +1471,11 @@ impl SessionStore {
             claim: claim.clone(),
             action,
             base_id: session.actor.observed.location.docked_at.clone(),
+            player_id: session.bot_id.as_ref().map(ToString::to_string),
+            ship_id: session
+                .spacemolt_account
+                .as_ref()
+                .and_then(|a| a.ship()?.id),
             operation: operation.into(),
             arguments,
             started: Utc::now(),

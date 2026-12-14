@@ -1117,8 +1117,7 @@ impl PrayerSdk {
 
     #[doc(hidden)]
     pub async fn host_bot_snapshots(&self) -> Vec<prayer_state::FleetEntry> {
-        let state = self.host_state().await;
-        let mut bots = state.fleet.bots.values().cloned().collect::<Vec<_>>();
+        let mut bots = self.service.roster_snapshots().await;
         bots.sort_by(|a, b| a.id.cmp(&b.id));
         bots
     }

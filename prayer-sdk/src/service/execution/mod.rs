@@ -435,7 +435,7 @@ impl RuntimeService {
                                     .proof(id, effect)
                                     .ok()
                                     .flatten()
-                                    .and_then(|frame| effect.transfer_proof(&frame))
+                                    .and_then(|frame| effect.synchronous_storage_proof(&frame))
                                     != Some(api_result.is_ok())
                             })
                         } else {

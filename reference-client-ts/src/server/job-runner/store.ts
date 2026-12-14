@@ -22,6 +22,9 @@ export class JobRunStore {
     });
     this.owner = owner;
   }
+  get ownsLease() {
+    return this.owner?.listening === true;
+  }
   close() {
     this.owner?.close();
   }

@@ -1,3 +1,5 @@
+import { actions as commands, go } from "@prayer/sdk";
+import { identities, restoreIdentities } from "./identities.js";
 import type { ActionRun, Prayer, ScriptRun } from "@prayer/sdk";
 import { JOB_DEFINITIONS } from "./definitions.js";
 import { scriptFor } from "./scripts.js";
@@ -78,14 +80,41 @@ export class JobSupervisor {
   async start(input: unknown, squad: { id: string; name: string; botIds: string[] }): Promise<JobRun> {
     if (!this.restored) throw new Error("claims have not been restored");
     const fleet = await this.prayer.bots();
-    const identifiers = new Map(fleet.flatMap((bot) => [[bot.botId, bot.botId], ...(bot.name ? [[bot.name, bot.botId] as const] : [])]));
-    const config = parseJobConfig({ ...(input as Record<string, unknown>), botIds: squad.botIds.map((id) => identifiers.get(id) ?? id) }, this.plugins);
+    const resolve = identities(fleet);
+    const config = parseJobConfig({ ...(input as Record<string, unknown>), botIds: squad.botIds.map(resolve) }, this.plugins);
+    config.botIds = [...new Set(config.botIds.map(resolve))];
+    return this.admit(config, squad, fleet);
+  }
+  canWatch(id: string) {
+    return (
+      this.restored &&
+      this.store.ownsLease &&
+      !this.locks.has(id) &&
+      !this.store.list().some((run) => run.fuelWatch && !run.fuelWatch.cleared && run.config.botIds.includes(id))
+    );
+  }
+  async clearFuelWatch(id: string) {
+    if (!this.restored || !this.store.ownsLease || this.locks.has(id)) return;
+    for (const run of this.store.list())
+      if (run.fuelWatch && !run.fuelWatch.cleared && run.config.botIds.includes(id)) {
+        run.fuelWatch.cleared = true;
+        await this.update(run, {});
+      }
+  }
+  async watchFuel(id: string, station: string) {
+    if (!this.canWatch(id)) return;
+    const fleet = await this.prayer.bots();
+    if (!this.canWatch(id) || !fleet.some((b) => b.botId === id) || identities(fleet)(id) !== id) return;
+    return this.admit({ kind: "fuel_watch", botIds: [id] }, { id: "watcher", name: "Fuel watcher" }, fleet, station);
+  }
+  private async admit(config: JobRun["config"], squad: { id: string; name: string }, fleet: Awaited<ReturnType<Prayer["bots"]>>, station?: string) {
     for (const botId of config.botIds) if (this.locks.has(botId)) throw new Error(`bot ${botId} is locked by run ${this.locks.get(botId)}`);
     const now = new Date().toISOString();
     const known = new Map(fleet.map((bot) => [bot.botId, bot]));
     const run: JobRun = {
       id: `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-      pluginId: this.plugins?.owner(config.kind),
+      identities: fleet.map(({ botId, name }) => ({ botId, name })),
+      ...(station ? { fuelWatch: { station } } : { pluginId: this.plugins?.owner(config.kind) }),
       squadId: squad.id,
       squadName: squad.name,
       kind: config.kind,
@@ -150,18 +179,19 @@ export class JobSupervisor {
         let original = child?.runId ?? state.prayerRunId;
         for (let attempt = 0; child && !original && attempt < 5; attempt++) {
           if (attempt) await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
-          original = (await this.prayer.lookupRun(id, kind, child.key, options)) ?? undefined;
+          original = (await this.prayer.lookupRun(id, kind, child.key, child.payload, options)) ?? undefined;
         }
         if (!original) throw new Error("No original receipt available");
         const bot = await this.prayer.bot(id, options);
+        if (bot.id !== id) throw new Error("bot identity changed");
         const handle = kind === "actions" ? await bot.actionRun(original, options) : await bot.scriptRun(original, options);
-        if (handle.id !== original) throw new Error("child identity changed");
+        if (handle.id !== original || handle.snapshot.botId !== id) throw new Error("child identity changed");
         if (run.stopMode === "halt_now" && handle.snapshot.status === "running") {
           // A lost cancellation response is followed only by reads.
           await handle.cancel("job halted by user").catch(() => undefined);
         }
         const result = await handle.wait({ ...options, pollMs: child?.pollMs ?? 500 });
-        if (result.progress?.disposition === "reconcile") throw new Error("unresolved effect");
+        if (result.runId !== original || result.botId !== id || result.progress?.disposition === "reconcile") throw new Error("unresolved effect");
         if (child) {
           child.runId = original;
           child.status = result.status === "succeeded" ? "confirmed" : "rejected";
@@ -187,8 +217,18 @@ export class JobSupervisor {
   private release(run: JobRun) {
     for (const id of claims(run)) if (!held(run, id) && this.locks.get(id) === run.id) this.locks.delete(id);
   }
-  async recover(): Promise<void> {
-    // Restore every claim before the first asynchronous operation.
+  private recovery?: Promise<void>;
+  recover(fleet?: Awaited<ReturnType<Prayer["bots"]>>, signal?: AbortSignal): Promise<void> {
+    return (this.recovery ??= this.restore(fleet, signal));
+  }
+  private async restore(fleet?: Awaited<ReturnType<Prayer["bots"]>>, signal?: AbortSignal): Promise<void> {
+    const roster = fleet ?? (await this.prayer.bots({ signal, followRecovery: true }));
+    const live = this.store.list().filter((run) => ACTIVE_JOB_STATUSES.has(run.status) || claims(run).some((id) => held(run, id)));
+    for (const run of live) {
+      if (run.fuelWatch && (!this.store.ownsLease || run.kind !== "fuel_watch" || run.pluginId || run.config.botIds.length !== 1 || !run.fuelWatch.station))
+        throw new Error("invalid fuel watcher ownership");
+      await restoreIdentities(run, roster, this.prayer, signal);
+    }
     for (const run of this.store.list()) {
       for (const id of claims(run)) {
         if (!run.config.botIds.includes(id) && !run.helpers?.includes(id)) (run.helpers ??= []).push(id);
@@ -200,6 +240,8 @@ export class JobSupervisor {
           this.locks.set(id, run.id);
         }
     }
+    for (const run of live) await this.store.put(run);
+    signal?.throwIfAborted();
     this.restored = true;
     for (const run of this.store.list().filter((r) => !ACTIVE_JOB_STATUSES.has(r.status) && claims(r).some((id) => held(r, id)))) {
       void this.resolveStopped(run)
@@ -207,7 +249,7 @@ export class JobSupervisor {
         .catch((error) => console.error("Child reconciliation failed", error));
     }
     for (const run of this.store.list().filter((candidate) => ACTIVE_JOB_STATUSES.has(candidate.status))) {
-      if (run.pluginId && this.plugins?.owner(run.kind) !== run.pluginId && !claims(run).some((id) => held(run, id))) {
+      if (!run.fuelWatch && this.plugins?.owner(run.kind) !== run.pluginId) {
         await this.update(
           run,
           {
@@ -220,6 +262,10 @@ export class JobSupervisor {
           "error",
         );
         this.release(run);
+        if (claims(run).some((id) => held(run, id)))
+          void this.resolveStopped(run)
+            .then(() => this.release(run))
+            .catch((error) => console.error("Orphan child reconciliation failed", error));
         continue;
       }
       if (this.active.has(run.id)) continue;
@@ -265,8 +311,10 @@ export class JobSupervisor {
             } else if (state.prayerRunId) {
               const options = { signal: process.controller.signal, followRecovery: true };
               const bot = await this.prayer.bot(id, options);
+              if (bot.id !== id) throw new Error("legacy bot identity changed");
               const child =
                 state.prayerRunKind === "actions" ? await bot.actionRun(state.prayerRunId, options) : await bot.scriptRun(state.prayerRunId, options);
+              if (child.snapshot.botId !== id || child.id !== state.prayerRunId) throw new Error("legacy child identity changed");
               const result = await child.wait(options);
               if (result.progress?.disposition === "reconcile") throw new Error("legacy child incomplete");
               if (result.status !== "succeeded") {
@@ -294,7 +342,12 @@ export class JobSupervisor {
       )
         throw new Error("Recovered legacy or rejected child requires an explicit continuation");
       const plugin = this.plugins?.job(run.kind);
-      if (plugin)
+      if (run.fuelWatch) {
+        if (!this.store.ownsLease) throw new Error("watcher lease lost");
+        const id = run.config.botIds[0]!;
+        await this.executePluginActions(run, process, id, [go({ poi: run.fuelWatch.station }), commands.refuel()], { idempotencyKey: run.id + ":fuel" });
+      } else if (this.plugins?.owner(run.kind) !== run.pluginId || Boolean(plugin) !== Boolean(run.pluginId)) throw new Error("job owner changed");
+      else if (plugin)
         await plugin.execute({
           prayer: this.prayer,
           run,
@@ -302,9 +355,10 @@ export class JobSupervisor {
           signal: process.controller.signal,
           recovering,
           update: (patch, message, level) => this.update(run, patch, message, level),
-          setBot: (botId, patch) => this.setBot(run, botId, patch),
+          setBot: (botId, patch) => this.setBot(run, identities(run.identities!)(botId), patch),
           delay: (ms) => delay(ms, process.controller.signal),
-          execute: (botId, actions, options) => {
+          execute: async (selector, actions, options) => {
+            const botId = identities(run.identities!)(selector);
             if (recovering && !options?.idempotencyKey && run.botStates[botId]?.prayerRunId && !run.botStates[botId]?.child)
               return Promise.reject(new Error("legacy child needs a stable continuation key"));
             if (process.children.has(botId)) return Promise.reject(new Error("child still outstanding"));
@@ -369,6 +423,7 @@ export class JobSupervisor {
     const bot = state.prayerRunId
       ? await this.prayer.bot(botId, { signal, followRecovery: true })
       : await this.prayer.waitForBot(botId, { signal, followRecovery: true });
+    if (bot.id !== botId) throw new Error("bot identity changed");
     const turn = this.turn;
     const child: ChildIntent = state.child ?? {
       kind: "script",
@@ -411,7 +466,7 @@ export class JobSupervisor {
     if (automatic) run.automaticSequence = (run.automaticSequence ?? 0) + 1;
     const key = options?.idempotencyKey ?? `${run.id}:${botId}:legacy:${run.automaticSequence}`;
     if (!key?.trim()) throw new Error("a stable child intent key is required");
-    if (!claims(run).includes(botId)) {
+    if (this.locks.get(botId) !== run.id) {
       if (this.locks.has(botId)) throw new Error("helper already claimed");
       this.locks.set(botId, run.id);
       (run.helpers ??= []).push(botId);
@@ -441,6 +496,7 @@ export class JobSupervisor {
     const bot = child.runId
       ? await this.prayer.bot(botId, { signal, followRecovery: true })
       : await this.prayer.waitForBot(botId, { signal, followRecovery: true });
+    if (bot.id !== botId) throw new Error("bot identity changed");
     if (child.submitted === false) {
       signal.throwIfAborted();
       child.submitted = true;
@@ -454,7 +510,7 @@ export class JobSupervisor {
   }
   private async settle<H extends ActionRun | ScriptRun>(run: JobRun, process: ActiveProcess, child: ChildIntent, handle: H): Promise<H["snapshot"]> {
     const botId = child.botId;
-    if (child.runId && child.runId !== handle.id) throw new Error("child identity changed");
+    if (handle.snapshot.botId !== botId || (child.runId && child.runId !== handle.id)) throw new Error("child identity changed");
     process.handles.set(botId, handle);
     try {
       child.runId = handle.id;
@@ -472,6 +528,7 @@ export class JobSupervisor {
           }
         },
       });
+      if (outcome.runId !== child.runId || outcome.botId !== botId) throw new Error("child identity changed");
       child.progress = outcome.progress;
       if (child.kind === "actions" && outcome.status === "succeeded") child.outcome = structuredClone(outcome) as ActionRun["snapshot"];
       child.status = outcome.progress?.disposition === "reconcile" ? "reconcile" : outcome.status === "succeeded" ? "confirmed" : "rejected";

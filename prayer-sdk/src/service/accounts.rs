@@ -323,6 +323,12 @@ impl RuntimeService {
             Ok(account) => account,
             Err(_) => return false,
         };
+        let Some((player, identity)) = account.authenticated_player() else {
+            return false;
+        };
+        if player.id.is_none() || player.id != state.bot.player.id {
+            return false;
+        }
         let response = match account
             .refresh_storage(
                 spacemolt_lib_rs::StorageTarget::Personal,
@@ -342,7 +348,9 @@ impl RuntimeService {
         else {
             return false;
         };
-        if base_id != station_id {
+        if base_id != station_id
+            || account.authenticated_player().map(|(_, version)| version) != Some(identity)
+        {
             return false;
         }
         Arc::make_mut(&mut state.world.storage).insert(
@@ -365,13 +373,21 @@ impl RuntimeService {
         else {
             return false;
         };
-        let result = match self.spacemolt_account(id).await {
-            Ok(account) => account
-                .refresh_storage(spacemolt_lib_rs::StorageTarget::Faction, station_id.clone())
-                .await
-                .map_err(SdkError::from),
-            Err(err) => Err(err),
+        let Ok(account) = self.spacemolt_account(id).await else {
+            return false;
         };
+        let Some((player, identity)) = account.authenticated_player() else {
+            return false;
+        };
+        if player.id.is_none()
+            || player.id != state.bot.player.id
+            || player.faction_id.as_ref() != Some(&faction_id)
+        {
+            return false;
+        }
+        let result = account
+            .refresh_storage(spacemolt_lib_rs::StorageTarget::Faction, station_id.clone())
+            .await;
         let response = match result {
             Ok(value) => value,
             Err(err) => {
@@ -391,6 +407,7 @@ impl RuntimeService {
             return false;
         };
         if view.base_id != station_id
+            || account.authenticated_player().map(|(_, version)| version) != Some(identity)
             || view.faction_id != faction_id
             || state.bot.player.faction_id.as_deref() != Some(&faction_id)
         {

@@ -16,6 +16,7 @@ import { SquadStore } from "./squads.js";
 import { registerSquadRoutes } from "./routes/squads.js";
 import { registerRoutingRoutes } from "./routes/routing.js";
 import { discoverPlugins } from "./plugins/registry.js";
+import { identities } from "./job-runner/identities.js";
 import { FuelWatcher } from "./fuel-watcher.js";
 
 // ---------------------------------------------------------------------------
@@ -39,8 +40,6 @@ async function main(): Promise<void> {
     signal: startup.signal,
     startupTimeoutMs: 150_000,
   });
-  const fuelWatcher = new FuelWatcher(prayer);
-  fuelWatcher.start();
   const sse = new SseHub();
   const productionPlugins = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../plugin-runtime/plugins");
   const pluginRegistry = await discoverPlugins(import.meta.url.includes("/dist/server/") ? productionPlugins : path.resolve("plugins"));
@@ -50,13 +49,10 @@ async function main(): Promise<void> {
   await jobRunStore.load();
   const squadStore = new SquadStore(SQUADS_PATH, JOBS_PATH);
   await squadStore.load();
-  const fleetIdentities = new Map(
-    (await prayer.bots({ signal, followRecovery: true })).flatMap((bot) => [[bot.botId, bot.botId], ...(bot.name ? [[bot.name, bot.botId] as const] : [])]),
-  );
-  process.off("SIGINT", cancel);
-  process.off("SIGTERM", cancel);
+  const fleet = await prayer.bots({ signal, followRecovery: true });
+  const resolve = identities(fleet);
   for (const squad of squadStore.list()) {
-    const stableBotIds = squad.botIds.map((id) => fleetIdentities.get(id) ?? id);
+    const stableBotIds = squad.botIds.map(resolve);
     if (stableBotIds.some((id, index) => id !== squad.botIds[index])) await squadStore.update(squad.id, { botIds: stableBotIds });
   }
   const jobSupervisor = new JobSupervisor(prayer, jobRunStore, (run) => sse.broadcast({ type: "job_run_updated", run }), pluginRegistry);
@@ -116,7 +112,11 @@ async function main(): Promise<void> {
 
   registerConfigRoutes(app, { prayerApiUrl });
 
-  await jobSupervisor.recover();
+  await jobSupervisor.recover(fleet, signal);
+  process.off("SIGINT", cancel);
+  process.off("SIGTERM", cancel);
+  const fuelWatcher = new FuelWatcher(prayer, jobSupervisor);
+  fuelWatcher.start();
   app.listen(port, () => {
     console.log(`reference-client-ts running at http://localhost:${port}`);
   });

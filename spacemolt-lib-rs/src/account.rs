@@ -1075,6 +1075,9 @@ impl Account {
                             .map(|(k, v)| (k.as_str().to_string(), v.clone()))
                             .collect());
                     }
+                    if !inner.matches_player(&snapshot) {
+                        return Err(identity_changed());
+                    }
                     let wallet_current = inner.wallet.revision == wallet;
                     let mut changed = inner.cache.seed_since(&snapshot, revision, wallet_current);
                     if changed.contains(&StateSection::Player) {
@@ -1165,18 +1168,11 @@ impl Account {
                         if inner.cache.section_revision(candidate) > revision {
                             continue;
                         }
-                        if candidate == StateSection::Player {
-                            if inner.wallet.revision != wallet_revision {
-                                continue;
-                            }
-                            if snapshot
-                                .pointer("/player/credits")
-                                .and_then(Value::as_i64)
-                                .is_some()
-                            {
-                                inner.wallet.revision = inner.wallet.revision.wrapping_add(1);
-                                inner.wallet.pending = false;
-                            }
+                        if candidate == StateSection::Player
+                            && (inner.wallet.revision != wallet_revision
+                                || !inner.matches_player(&snapshot))
+                        {
+                            continue;
                         }
                         let value = lean_section_value(candidate, &snapshot);
                         if let Some(value) = value {
@@ -1185,6 +1181,12 @@ impl Account {
                                 snapshot.get("tick").and_then(Value::as_u64),
                             ) {
                                 continue;
+                            }
+                            if candidate == StateSection::Player
+                                && value.get("credits").and_then(Value::as_i64).is_some()
+                            {
+                                inner.wallet.revision = inner.wallet.revision.wrapping_add(1);
+                                inner.wallet.pending = false;
                             }
                             changed.extend(inner.cache.replace_section(
                                 candidate,
@@ -1215,12 +1217,23 @@ impl Account {
         let account = self.clone();
         let station_id = station_id.into();
         Box::pin(async move {
-            let key = (account.storage_owner_key(target), station_id.clone());
-            let (sequence, epoch, identity) = {
+            let (key, sequence, epoch, identity, login) = {
                 let mut inner = account.inner.lock().expect("account");
+                let key = (
+                    inner
+                        .storage_owner_key(target)
+                        .ok_or_else(identity_changed)?,
+                    station_id.clone(),
+                );
                 let next = inner.storage_epochs.entry(key.clone()).or_default();
                 *next += 1;
-                (*next, inner.socket_epoch, inner.cache.identity_version)
+                (
+                    key,
+                    *next,
+                    inner.socket_epoch,
+                    inner.cache.identity_version,
+                    inner.generation,
+                )
             };
             let target_name = match target {
                 StorageTarget::Personal => "self",
@@ -1249,6 +1262,8 @@ impl Account {
             let mut inner = account.inner.lock().expect("account");
             if inner.socket_epoch != epoch
                 || inner.last_closed == epoch
+                || inner.generation != login
+                || inner.storage_owner_key(target).as_ref() != Some(&key.0)
                 || inner.cache.identity_version != identity
                 || inner.storage_epochs.get(&key) != Some(&sequence)
             {
@@ -1285,36 +1300,29 @@ impl Account {
         target: StorageTarget,
         station_id: &str,
     ) -> Option<crate::schema::StorageResponse> {
-        let owner = self.storage_owner_key(target);
-        self.inner
-            .lock()
-            .expect("account")
+        let inner = self.inner.lock().expect("account");
+        let owner = inner.storage_owner_key(target)?;
+        inner
             .storage_cache
             .get(&(owner, station_id.to_string()))
             .cloned()
-    }
-
-    fn storage_owner_key(&self, target: StorageTarget) -> String {
-        match target {
-            StorageTarget::Personal => {
-                format!("account:{}", self.opts.id.as_deref().unwrap_or("unknown"))
-            }
-            StorageTarget::Faction => {
-                let faction = self
-                    .player()
-                    .and_then(|player| player.faction_id)
-                    .unwrap_or_else(|| "unknown".to_string());
-                format!("faction:{faction}")
-            }
-        }
     }
 
     /// Log out and clear the local authenticated marker.
     pub fn logout(&self) -> AccountFuture<()> {
         let account = self.clone();
         Box::pin(async move {
+            let login = account.inner.lock().expect("account").generation;
             account.query("spacemolt_auth", "logout", None).await?;
-            account.inner.lock().expect("account").authenticated = false;
+            let mut inner = account.inner.lock().expect("account");
+            if inner.generation != login {
+                return Err(identity_changed());
+            }
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.reset_identity();
+            inner.authenticated = false;
+            inner.login_payload = None;
+            inner.seed_snapshot(&serde_json::json!({}));
             Ok(())
         })
     }
@@ -2660,6 +2668,61 @@ impl WalletSync {
 }
 
 impl AccountInner {
+    fn player_id(&self) -> Option<&str> {
+        self.cache
+            .raw_section(StateSection::Player)?
+            .get("id")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+    }
+    fn matches_player(&self, snapshot: &Value) -> bool {
+        let player = snapshot.get("player").unwrap_or(snapshot);
+        player.get("id").is_none_or(|id| {
+            id.as_str()
+                .is_some_and(|id| self.player_id().is_none_or(|old| old == id))
+        })
+    }
+    fn storage_owner_key(&self, target: StorageTarget) -> Option<String> {
+        if !self.authenticated {
+            return None;
+        }
+        let id = self.player_id()?;
+        if self
+            .login_payload
+            .as_ref()
+            .and_then(|v| v.pointer("/player/id"))
+            .is_some_and(|v| v != id)
+        {
+            return None;
+        }
+        match target {
+            StorageTarget::Personal => Some(format!("account:{id}")),
+            StorageTarget::Faction => Some(format!(
+                "faction:{}",
+                self.cache
+                    .raw_section(StateSection::Player)?
+                    .get("faction_id")?
+                    .as_str()?
+            )),
+        }
+    }
+    fn reset_identity(&mut self) {
+        self.cache.begin_epoch();
+        self.wallet = WalletSync {
+            revision: self.wallet.revision.wrapping_add(1),
+            ..Default::default()
+        };
+        self.market_cache = MarketCache::default();
+        self.market_seed_generation = None;
+        self.market_subscribed = false;
+        self.subscribed_market_base_id = None;
+        self.observation_cache.clear();
+        self.observation_subscribed = false;
+        self.observation_active_scan = false;
+        self.subscribed_observation_poi_id = None;
+        self.storage_cache.clear();
+        self.storage_epochs.clear();
+    }
     fn seed_snapshot(&mut self, snapshot: &Value) -> Vec<StateSection> {
         // A complete snapshot supersedes any wallet read started before it.
         self.wallet.revision = self.wallet.revision.wrapping_add(1);
@@ -2796,6 +2859,18 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, epoch: u64, frame: RawFrame) {
         }
         "logged_in" => {
             if let Some(payload) = frame.payload.as_ref() {
+                if !inner.matches_player(payload)
+                    || (inner.authenticated && payload.pointer("/player/id").is_none())
+                {
+                    inner.reset_identity();
+                } else {
+                    inner.cache.begin_epoch();
+                    inner.market_seed_generation = None;
+                    inner.market_cache = MarketCache::default();
+                    inner.observation_cache.clear();
+                    inner.storage_cache.clear();
+                    inner.storage_epochs.clear();
+                }
                 inner.generation = inner.generation.wrapping_add(1);
                 inner.login_payload = Some(payload.clone());
                 if let Some(pending) = inner.pending_auth.take() {
