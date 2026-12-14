@@ -574,7 +574,7 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
+import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
@@ -604,6 +604,7 @@ export declare class PrayerApi {
     startActionRun(botId: string, body: ActionRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ActionRunResponse>;
     getActionRun(botId: string, runId: string, options?: RequestOptions): Promise<ActionRunResponse>;
     cancelActionRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ActionRunResponse>;
+    getFreshState(botId: string, options?: RequestOptions): Promise<FreshState>;
     haltBot(botId: string, body?: CancelRequest, options?: RequestOptions): Promise<void>;
     getBotQueue(botId: string, options?: RequestOptions): Promise<QueueResponse>;
     getBotNormalQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
@@ -2142,6 +2143,11 @@ export interface FleetFuelReading {
 export type FleetFuelReadings = Array<FleetFuelReading>;
 export interface FleetSnapshot {
     "bots": Record<string, FleetEntry>;
+}
+export interface FreshState {
+    "botId": string;
+    "observedAt": string;
+    "stateVersion": number;
 }
 export interface FuelLeg {
     "arrivalFuel": number;

@@ -8656,6 +8656,30 @@
         ],
         "type": "object"
       },
+      "FreshState": {
+        "description": "Receipt for one idle status publication. Compare the version with the bot snapshot.",
+        "properties": {
+          "botId": {
+            "type": "string"
+          },
+          "observedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stateVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "botId",
+          "observedAt",
+          "stateVersion"
+        ],
+        "title": "FreshState",
+        "type": "object"
+      },
       "FuelLeg": {
         "properties": {
           "arrivalFuel": {
@@ -19557,6 +19581,46 @@
         },
         "summary": "Cancel typed action run"
       }
+    },
+    "/api/v1/bots/{botId}/fresh-state": {
+      "get": {
+        "operationId": "getFreshState",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreshState"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "409": {
+            "description": "Bot busy or changed during read"
+          },
+          "429": {
+            "description": "Refresh limited"
+          },
+          "503": {
+            "description": "Refresh unavailable"
+          },
+          "504": {
+            "description": "Refresh timed out"
+          }
+        },
+        "summary": "Publish an idle account status by exact bot ID"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "botId",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/api/v1/bots/{botId}/halt": {
       "parameters": [

@@ -139,6 +139,11 @@ class PrayerApi:
         query = None
         return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
+    async def get_fresh_state(self, bot_id: Any, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/bots/{bot_id}/fresh-state'.format(bot_id=quote(str(bot_id), safe=''))
+        query = None
+        return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
+
     async def halt_bot(self, bot_id: Any, body: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/bots/{bot_id}/halt'.format(bot_id=quote(str(bot_id), safe=''))
         query = None
