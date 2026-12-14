@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { requireLeasePlatform, syncJobDirectory } from "./lease.js";
+import { lockSidecar, requireLeasePlatform, syncJobDirectory } from "./lease.js";
 import { JobRunStore } from "./store.js";
 import type { JobRun } from "./types.js";
 
@@ -43,16 +43,26 @@ function contender(t: TestContext, file: string) {
   const moduleUrl = new URL(source ? "./store.ts" : "./store.js", import.meta.url);
   const code = `
     import {JobRunStore} from ${JSON.stringify(moduleUrl.href)};
-    const store=new JobRunStore(process.argv[1]);
-    try {
-      await store.claim();
+    let store;
+    process.on("message", async command => {
+      if (command === "release") {
+        await store.close();
+        process.send("released");
+        return;
+      }
+      store = new JobRunStore(process.argv[1] + command);
+      try {
+        await store.claim();
+      } catch (error) {
+        // A Linux socket collision must never hide two SQLite winners.
+        if (error.code !== "EADDRINUSE" || error.cause?.code !== "ERR_SQLITE_ERROR") throw error;
+        process.send("busy");
+        return;
+      }
       await store.put(${JSON.stringify(record)});
       process.send("owner");
-      setInterval(()=>{},1000);
-    }catch(error){
-      if(error.code!=="EADDRINUSE")throw error;
-      process.send("busy");
-    }
+    });
+    process.send("ready");
   `;
   const child = spawn(process.execPath, [...(source ? ["--import", "tsx"] : []), "--input-type=module", "--eval", code, file], {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -62,22 +72,44 @@ function contender(t: TestContext, file: string) {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await exited;
   });
-  const ready = Promise.race([
-    once(child, "message").then(([result]) => result),
-    exited.then(() => {
-      throw new Error("writer exited before reporting");
-    }),
-  ]);
-  return { child, ready, exited };
+  function receive() {
+    return Promise.race([
+      once(child, "message").then(([result]) => result),
+      exited.then(() => {
+        throw new Error("writer exited before reporting");
+      }),
+    ]);
+  }
+  return {
+    child,
+    ready: receive(),
+    exited,
+    send(command: string) {
+      const result = receive();
+      child.send(command);
+      return result;
+    },
+  };
 }
 
 test("two processes race through aliases and a crash releases ownership without deleting the sidecar", { timeout: 30000 }, async (t) => {
   const { file, alias } = await fixture(t);
   const contenders = [contender(t, file), contender(t, alias)];
-  const replies = await Promise.all(contenders.map((c) => c.ready));
+  assert.deepEqual(await Promise.all(contenders.map((c) => c.ready)), ["ready", "ready"]);
+  // Start both processes before racing. Keep the winner locked until
+  // both replies arrive, then repeat on fresh and existing sidecars.
+  const round = (command: string) => Promise.all(contenders.map((c) => c.send(command)));
+  for (let index = 0; index < 6; index++) {
+    for (let pass = 0; pass < 2; pass++) {
+      assert.deepEqual((await round(String(index))).sort(), ["busy", "owner"]);
+      assert.deepEqual(await round("release"), ["released", "released"]);
+    }
+  }
+  const replies = await round("");
   assert.deepEqual([...replies].sort(), ["busy", "owner"]);
   const winner = contenders[replies.indexOf("owner")]!;
   const loser = contenders[replies.indexOf("busy")]!;
+  loser.child.disconnect();
   assert.equal((await loser.exited)[0], 0);
   const next = new JobRunStore(alias);
   await assert.rejects(next.claim(), { code: "EADDRINUSE" });
@@ -100,6 +132,30 @@ test("two processes race through aliases and a crash releases ownership without 
   await restarted.claim();
   assert.equal(restarted.get("original")?.revision, 2);
   await restarted.close();
+});
+
+test("SQLite retries a transient reader, bounds persistent contention and preserves other errors", { timeout: 5000 }, async (t) => {
+  const { file } = await fixture(t);
+  const sidecar = file + ".lease.sqlite";
+  const reader = new DatabaseSync(sidecar);
+  reader.exec("BEGIN; SELECT count(*) FROM sqlite_schema");
+  // The initial synchronous BEGIN fails before the first asynchronous wait.
+  const pending = lockSidecar(sidecar);
+  reader.close();
+  const owner = await pending;
+  try {
+    await assert.rejects(lockSidecar(sidecar), { code: "EADDRINUSE" });
+    const probe = new DatabaseSync(sidecar);
+    try {
+      assert.throws(() => probe.exec("BEGIN EXCLUSIVE"), /locked/);
+    } finally {
+      probe.close();
+    }
+  } finally {
+    owner.close();
+  }
+  await fs.writeFile(sidecar, "not a SQLite database".repeat(64));
+  await assert.rejects(lockSidecar(sidecar), { code: "ERR_SQLITE_ERROR", message: /not a database/ });
 });
 
 test("the filesystem lease excludes an independent SQLite writer across atomic replacements", async (t) => {

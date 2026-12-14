@@ -180,9 +180,14 @@ file, then loads the JSON checkpoint. The sidecar contains no job records.
 Directory aliases and existing file symlinks resolve to the same target.
 Hard-linked snapshots and linked sidecars are rejected. Keep paths stable
 and reserve the sidecar for SQLite. Never remove it, replace it, retarget
-links or move the directory while a host may be running. There is no timeout
-or stale-lock takeover. Process exit releases the OS lock. For an orderly
-handoff, quiesce work and await `store.close()` to drain writes before
+links or move the directory while a host may be running.
+
+Simultaneous SQLite lock upgrades can both report busy. Each contender
+closes its failed connection before retrying with jitter. Six attempts
+request at most 119 ms of delay in total.
+Only SQLite busy errors are retried. A held lease never expires.
+Process exit releases the OS lock. For an orderly handoff, quiesce work
+and await `store.close()` to drain writes before
 claiming with a new store. Writes require ownership.
 
 Linux also holds the previous abstract socket names for the configured and

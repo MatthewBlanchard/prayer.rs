@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 
 export function requireLeasePlatform(platform: NodeJS.Platform) {
   if (platform !== "linux" && platform !== "darwin" && platform !== "win32") throw new Error(`Unsupported job store platform ${platform}`);
@@ -43,6 +44,30 @@ async function legacyGuard(file: string) {
   return server;
 }
 
+// Two simultaneous BEGIN EXCLUSIVE calls can both fail while upgrading
+// shared locks. Drop the entire connection before waiting, including any
+// pending lock. Never wait inside SQLite on the server's event loop.
+export async function lockSidecar(sidecar: string): Promise<DatabaseSync> {
+  for (let attempt = 0; ; attempt++) {
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(sidecar);
+      db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
+      return db;
+    } catch (error) {
+      db?.close();
+      const { code, errcode, message } = error as { code?: string; errcode?: number; message?: string };
+      // Extended SQLite result codes retain the primary code in the low byte.
+      // Early node:sqlite versions expose only SQLite text and a generic code.
+      const busy = errcode === undefined ? message === "database is locked" : (errcode & 0xff) === 5;
+      if (code !== "ERR_SQLITE_ERROR" || !busy) throw error;
+      if (attempt === 5) throw Object.assign(new Error("EADDRINUSE job store already claimed", { cause: error }), { code: "EADDRINUSE" });
+      const base = 2 ** (attempt + 1);
+      await delay(base + Math.floor(Math.random() * base));
+    }
+  }
+}
+
 export interface JobLease {
   file: string;
   release(): void;
@@ -58,29 +83,22 @@ export async function acquireJobLease(input: string): Promise<JobLease> {
   const sidecar = file + ".lease.sqlite";
   const existing = await entry(sidecar);
   if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new Error("Invalid job lease file");
-  const { DatabaseSync } = await import("node:sqlite");
   const guards: Server[] = [];
-  let db: DatabaseSync | undefined;
+  const db = await lockSidecar(sidecar);
   function release() {
     try {
-      db?.close();
+      db.close();
     } finally {
       for (const guard of guards) guard.close();
     }
   }
   try {
-    db = new DatabaseSync(sidecar);
-    db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
     if (process.platform === "linux") {
       for (const name of new Set([configured, file])) guards.push(await legacyGuard(name));
     }
     return { file, release };
   } catch (error) {
     release();
-    const { code, errcode, message } = error as { code?: string; errcode?: number; message?: string };
-    // Early node:sqlite releases expose only the generic code and SQLite text.
-    const busy = errcode === 5 || errcode === 6 || (errcode === undefined && message === "database is locked");
-    if (code === "ERR_SQLITE_ERROR" && busy) throw Object.assign(new Error("EADDRINUSE job store already claimed", { cause: error }), { code: "EADDRINUSE" });
     throw error;
   }
 }
