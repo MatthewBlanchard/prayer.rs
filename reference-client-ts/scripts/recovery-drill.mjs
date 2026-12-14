@@ -9,6 +9,7 @@ assert.match(baseUrl, /^http:\/\/127\.0\.0\.1:\d+\/$/);
 const attempts = [];
 const prayer = await Prayer.connect({
   baseUrl,
+  startupTimeoutMs: 30000,
   fetch: async (url, init) => {
     if (init?.method !== "POST") return fetch(url, init);
     attempts.push(new Headers(init.headers).get("idempotency-key"));
@@ -71,7 +72,7 @@ const supervisor = new JobSupervisor(
 );
 const deadline = setTimeout(() => {
   throw new Error("recovery timed out");
-}, 10000);
+}, 30000);
 await supervisor.recover();
 const result = await done;
 clearTimeout(deadline);

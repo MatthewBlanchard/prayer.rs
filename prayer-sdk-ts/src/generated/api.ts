@@ -98,6 +98,9 @@ export class PrayerApi {
   executeScriptOverride(botId: string, body: ScriptOverrideRequest, options?: RequestOptions): Promise<OverrideResponse> {
     return this.transport.request(`api/v1/bots/${encodeURIComponent(botId)}/script-overrides`, { method: "POST", body: JSON.stringify(body) }, options);
   }
+  getScriptRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt> {
+    return this.transport.request(`api/v1/bots/${encodeURIComponent(botId)}/script-run-receipt`, { method: "GET", headers: { "Idempotency-Key": idempotencyKey } }, options);
+  }
   startScriptRun(botId: string, body: ScriptRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ScriptRunResponse> {
     return this.transport.request(`api/v1/bots/${encodeURIComponent(botId)}/script-runs`, { method: "POST", headers: { ...(idempotencyKey !== undefined ? { "Idempotency-Key": idempotencyKey } : {}) }, body: JSON.stringify(body) }, options);
   }

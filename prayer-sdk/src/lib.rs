@@ -1173,6 +1173,27 @@ impl PrayerSdk {
         Ok(())
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn inject_market_depth(&self) {
+        self.service.inject_market_depth()
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn rename_test_bot(&self, id: &str, name: &str) -> Result<(), SdkError> {
+        let session = self.service.session_for_bot_selector(id).await?;
+        self.service
+            .get_session(session)
+            .await?
+            .lock()
+            .await
+            .bot_state_mut()
+            .player
+            .username = Some(name.into());
+        Ok(())
+    }
+
     /// Creates an observed bot without transport I/O for downstream contract tests.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -1441,6 +1462,19 @@ impl BotHandle {
             service: Arc::clone(&self.inner.service),
             prayerlang,
         })
+    }
+
+    /// Read the session checkpoint when the HTTP index was interrupted.
+    #[doc(hidden)]
+    pub async fn receipt_binding(
+        &self,
+        key: &str,
+        script: bool,
+    ) -> Result<Option<(String, RunId)>, SdkError> {
+        self.inner
+            .service
+            .receipt_binding(self.inner.id.into_uuid(), key, script)
+            .await
     }
 
     /// Submit a script with a durable per-bot intent key.

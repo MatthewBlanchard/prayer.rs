@@ -13,6 +13,11 @@ export type JobDefinition = {
 };
 export type JobRunEvent = { at: string; level: "info" | "warning" | "error"; message: string };
 export type ChildIntent = {
+  servingRevision?: string;
+  pollMs?: number;
+  automatic?: boolean;
+  submitted?: boolean;
+  outcome?: import("@prayer/sdk").ActionRun["snapshot"];
   key: string;
   botId: string;
   kind: "actions" | "script";
@@ -50,6 +55,8 @@ export type JobRun = {
   updatedAt: string;
   finishedAt?: string;
   stopRequestedAt?: string;
+  stopMode?: "after_current" | "halt_now";
+  automaticSequence?: number;
   summary: Record<string, number | string | boolean | null>;
   botStates: Record<string, JobBotRunState>;
   events: JobRunEvent[];

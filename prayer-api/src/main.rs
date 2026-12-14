@@ -49,6 +49,33 @@ async fn main() {
     let sdk = Arc::new(prayer_sdk::sdk_from_options(sdk_options));
     let owner = ApiOwner::new(sdk.clone(), env!("CARGO_PKG_VERSION").into());
     let app = owner.router();
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("PRAYER_LOCAL_PROFILE") {
+        let host = owner.clone();
+        let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .expect("profile listener");
+        tokio::spawn(async move {
+            while signal.recv().await.is_some() {
+                let expected = host.revision();
+                let file = path.clone();
+                let Ok(Ok(config)) =
+                    tokio::task::spawn_blocking(move || std::fs::read_to_string(file)).await
+                else {
+                    continue;
+                };
+                let Some((generation, mode)) = config.trim().split_once(' ') else {
+                    continue;
+                };
+                if generation.parse::<u64>().ok() != Some(expected.generation)
+                    || !matches!(mode, "standard" | "compact")
+                {
+                    continue;
+                }
+                let result = host.profile(&expected, mode == "compact").await;
+                tracing::info!(?result, "local read policy");
+            }
+        });
+    }
 
     let addr: SocketAddr = std::env::var("PRAYER_RS_BIND")
         .ok()

@@ -470,3 +470,239 @@ async fn recipient_refuel_updates_cached_ship_and_notifies_listeners() {
     }
     assert!(changed.lock().unwrap().contains(&StateSection::Ship));
 }
+
+fn arrive(socket: &MockSocket, tick: u64, system: &str, poi: &str) {
+    socket.server_send(RawFrame{kind:"action_result".into(),request_id:None,payload:Some(json!({
+        "command":"travel","tick":tick,"result":{"location":{"system_id":system,"poi_id":poi,"docked_at":poi}}
+    }))});
+}
+
+fn answer(socket: &MockSocket, body: Value) {
+    socket.server_send(RawFrame {
+        kind: "result".into(),
+        request_id: Some(socket.last_request_id()),
+        payload: Some(json!({"result":"ok","structuredContent":body})),
+    });
+}
+
+fn presence(socket: &MockSocket, tick: u64) {
+    socket.server_send(RawFrame{kind:"observation_update".into(),request_id:None,payload:Some(json!({
+        "poi_id":"earth_station","system_id":"sol","tick":tick,"active_scan":false,"unknown_signature":false,
+        "nearby_departed":["p1"]
+    }))});
+}
+
+#[tokio::test]
+async fn nearby_tick_does_not_fence_movement_or_inflight_location_reads() {
+    for read in ["push", "lean", "full"] {
+        let (account, socket) = connected().await;
+        arrive(&socket, 10, "sol", "earth_station");
+        let sub = account.subscribe_observation(false);
+        answer(&socket, observation_snapshot());
+        sub.await.unwrap();
+        let revision = account.state().section_revision(StateSection::Location);
+        let task = if read == "push" {
+            None
+        } else {
+            let client = account.clone();
+            let task = tokio::spawn(async move {
+                if read == "lean" {
+                    client
+                        .refresh_sections(&[StateSection::Location])
+                        .await
+                        .unwrap();
+                } else {
+                    client.refresh().await.unwrap();
+                }
+            });
+            wait_for_sent_len(&socket, 2).await;
+            Some(task)
+        };
+        presence(&socket, 12);
+        assert_eq!(account.observation().unwrap().tick, 12);
+        assert_eq!(
+            account.state().section_tick(StateSection::Location),
+            Some(10)
+        );
+        assert_eq!(
+            account.state().section_revision(StateSection::Location),
+            revision
+        );
+        if let Some(task) = task {
+            answer(
+                &socket,
+                json!({"tick":11,"location":{"system_id":"next","poi_id":"new","docked_at":"new"}}),
+            );
+            task.await.unwrap();
+        } else {
+            arrive(&socket, 11, "next", "new");
+        }
+        let location = account.state_snapshot()["location"].clone();
+        assert_eq!(location["system_id"], "next", "{read}");
+        assert_eq!(location["docked_at"], "new");
+        assert!(location.get("nearby_players").is_none());
+        assert_eq!(
+            account.state().section_tick(StateSection::Location),
+            Some(11)
+        );
+        assert!(account.observation().is_none());
+        presence(&socket, 13);
+        assert!(account.observation().is_none());
+    }
+}
+
+#[tokio::test]
+async fn already_answered_subscriptions_require_current_scope_and_epoch() {
+    for market in [true, false] {
+        for mode in [
+            "moved",
+            "roundtrip",
+            "reconnected",
+            "updated",
+            "wrong",
+            "replaced",
+        ] {
+            let factory = Arc::new(MockSocketFactory::new());
+            let (account, socket) = connected_with_factory(test_options(), factory.clone()).await;
+            arrive(&socket, 10, "sol", "earth_station");
+            let subscribe = || {
+                if market {
+                    account.subscribe_market()
+                } else {
+                    account.subscribe_observation(false)
+                }
+            };
+            let snapshot = || {
+                if market {
+                    market_snapshot()
+                } else {
+                    observation_snapshot()
+                }
+            };
+            if mode == "updated" {
+                let first = subscribe();
+                answer(&socket, snapshot());
+                first.await.unwrap();
+            }
+            let delayed = subscribe();
+            let mut reply = snapshot();
+            if mode == "wrong" {
+                reply[if market { "base_id" } else { "system_id" }] = "wrong".into();
+            }
+            answer(&socket, reply);
+            match mode {
+                "moved" | "roundtrip" => {
+                    arrive(&socket, 11, "next", "new");
+                    if mode == "roundtrip" {
+                        arrive(&socket, 12, "sol", "earth_station")
+                    }
+                }
+                "reconnected" => {
+                    socket.close(1006, "maintenance");
+                    account.connect().await.unwrap();
+                }
+                "updated" if market => socket.server_send(RawFrame {
+                    kind: "market_update".into(),
+                    request_id: None,
+                    payload: Some(json!({"base_id":"earth_station","tick":12,"items":[]})),
+                }),
+                "updated" => presence(&socket, 12),
+                "replaced" => {
+                    let latest = subscribe();
+                    answer(&socket, snapshot());
+                    latest.await.unwrap();
+                }
+                _ => {}
+            }
+            assert!(delayed.await.is_err(), "{mode} market={market}");
+            match mode {
+                "updated" if market => {
+                    assert_eq!(account.market("earth_station").unwrap().tick, 12)
+                }
+                "updated" => assert_eq!(account.observation().unwrap().tick, 12),
+                "replaced" => {
+                    assert!(account.market_subscribed() || account.observation_subscribed())
+                }
+                _ => {
+                    assert!(account.market("earth_station").is_none());
+                    assert!(account.market("wrong").is_none());
+                    assert!(account.observation().is_none());
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn typed_refuel_accepts_numeric_metadata_and_rejects_stale_fuel() {
+    use spacemolt_lib_rs::schema::NotificationRefueledBy;
+    let (account, socket) = connected().await;
+    socket.server_send(RawFrame {
+        kind: "action_result".into(),
+        request_id: None,
+        payload: Some(json!({"tick":10,"result":{"ship":{"id":"s","fuel":5,"max_fuel":100}}})),
+    });
+    let mut events = account.typed_events::<NotificationRefueledBy>("refueled_by");
+    let seen = Arc::new(Mutex::new(vec![]));
+    let record = seen.clone();
+    account.on_typed::<NotificationRefueledBy, _>("refueled_by", move |event| {
+        record.lock().unwrap().push(event.fuel_now)
+    });
+    let push = |tick: Value, fuel: i64| {
+        socket.server_send(RawFrame{kind:"refueled_by".into(),request_id:None,payload:Some(json!({"tick":tick,"source_player_id":"p","source_username":"sample","fuel":5,"fuel_now":fuel,"fuel_max":100}))})
+    };
+    push(json!(12), 15);
+    assert_eq!(account.state_snapshot()["ship"]["fuel"], 15);
+    assert_eq!(account.state().section_tick(StateSection::Ship), Some(12));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .fuel_now,
+        15
+    );
+    assert_eq!(*seen.lock().unwrap(), [15]);
+    push(json!(11), 10);
+    push(json!("13"), 20);
+    assert_eq!(account.state_snapshot()["ship"]["fuel"], 15);
+    assert_eq!(account.state().section_tick(StateSection::Ship), Some(12));
+}
+
+#[tokio::test]
+async fn dock_only_read_preserves_newer_presence_and_retires_answered_market() {
+    let (account, socket) = connected().await;
+    arrive(&socket, 10, "sol", "earth_station");
+    let sub = account.subscribe_observation(false);
+    answer(&socket, observation_snapshot());
+    sub.await.unwrap();
+    let market = account.subscribe_market();
+    answer(&socket, market_snapshot());
+    let client = account.clone();
+    let read = tokio::spawn(async move {
+        client
+            .refresh_sections(&[StateSection::Location])
+            .await
+            .unwrap();
+    });
+    wait_for_sent_len(&socket, 3).await;
+    presence(&socket, 12);
+    answer(
+        &socket,
+        json!({"tick":11,"location":{
+            "system_id":"sol","poi_id":"earth_station","docked_at":"other",
+            "nearby_players":[{"player_id":"p1"}]
+        }}),
+    );
+    read.await.unwrap();
+    let location = account.state_snapshot()["location"].clone();
+    assert_eq!(location["docked_at"], "other");
+    assert_eq!(location["nearby_players"], json!([]));
+    assert_eq!(account.observation().unwrap().tick, 12);
+    assert_eq!(
+        account.state().section_tick(StateSection::Location),
+        Some(11)
+    );
+    assert!(market.await.is_err());
+    assert!(account.market("earth_station").is_none());
+}

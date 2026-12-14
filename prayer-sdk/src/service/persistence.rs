@@ -199,6 +199,8 @@ pub struct Dispatch {
     pub index: Option<usize>,
     pub claim: Option<prayer_scheduler::QueueClaim>,
     pub action: prayer_actions::ActionEnvelope,
+    #[serde(default)]
+    pub base_id: Option<String>,
     pub operation: String,
     pub arguments: Option<serde_json::Value>,
     pub started: DateTime<Utc>,
@@ -227,15 +229,20 @@ impl Dispatch {
         {
             return None;
         }
-        if frame.kind == "error"
-            && payload.get("result").is_none()
-            && payload.get("command").is_none_or(|v| v == command)
-            && payload
-                .get("message")?
-                .as_str()
-                .is_some_and(|m| !m.trim().is_empty())
-            && matches!(
-                payload.get("code")?.as_str()?,
+        if matches!(frame.kind.as_str(), "error" | "action_error") {
+            if payload
+                .as_object()?
+                .keys()
+                .any(|k| !matches!(k.as_str(), "command" | "tick" | "message" | "code"))
+                || payload.get("command").is_some_and(|v| v != command)
+                || (frame.kind == "action_error"
+                    && (payload["command"] != command || payload["tick"].as_u64().is_none()))
+                || payload["message"].as_str()?.trim().is_empty()
+            {
+                return None;
+            }
+            return matches!(
+                payload["code"].as_str()?,
                 "invalid_request"
                     | "invalid_params"
                     | "insufficient_credits"
@@ -244,133 +251,262 @@ impl Dispatch {
                     | "permission_denied"
                     | "rate_limited"
             )
-        {
-            return Some(false);
+            .then_some(false);
         }
-        if frame.kind == "result" {
-            if payload.get("error").is_some() || payload.get("code").is_some() {
+        fn clean(v: &Value, command: &str) -> bool {
+            match v {
+                Value::Array(values) => values.iter().all(|v| clean(v, command)),
+                Value::Object(obj) => obj.iter().all(|(k, v)| match k.as_str() {
+                    "error" | "code" | "pending_command" | "errors" => false,
+                    "pending" | "isError" | "is_error" => v == false,
+                    "success" | "ok" => v == true,
+                    "status" => v == "ok" || v == "success",
+                    "command" => v == command,
+                    _ => clean(v, command),
+                }),
+                _ => true,
+            }
+        }
+        if !clean(payload, command) {
+            return None;
+        }
+        if payload.as_object()?.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "command"
+                    | "tick"
+                    | "result"
+                    | "structuredContent"
+                    | "structured_content"
+                    | "success"
+                    | "pending"
+                    | "message"
+                    | "state"
+                    | "state_delta"
+                    | "isError"
+                    | "is_error"
+            )
+        }) {
+            return None;
+        }
+        let result = match frame.kind.as_str() {
+            "result"
+                if payload
+                    .get("result")
+                    .is_none_or(|r| r == "ok" || r.is_null()) =>
+            {
+                match (
+                    payload.get("structuredContent"),
+                    payload.get("structured_content"),
+                ) {
+                    (Some(v), None) | (None, Some(v)) => v,
+                    _ => return None,
+                }
+            }
+            "action_result"
+                if payload.get("command")? == command
+                    && payload.get("tick")?.as_u64().is_some()
+                    && payload.get("structuredContent").is_none()
+                    && payload.get("structured_content").is_none() =>
+            {
+                payload.get("result")?
+            }
+            _ => return None,
+        };
+        if result.as_object()?.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "command"
+                    | "tick"
+                    | "message"
+                    | "success"
+                    | "details"
+                    | "state"
+                    | "state_delta"
+                    | "pending"
+            )
+        }) || result
+            .get("tick")
+            .is_some_and(|v| Some(v) != payload.get("tick"))
+        {
+            return None;
+        }
+        self.typed_transfer(command, result.get("details")?)
+    }
+
+    fn typed_transfer(&self, command: &str, d: &serde_json::Value) -> Option<bool> {
+        use prayer_actions::{Action, TransferEndpoint as E, TransferSubject as S};
+        use spacemolt_lib_rs::schema::*;
+        let Action::Transfer(intent) = &self.action.action else {
+            return None;
+        };
+        let args = self.arguments.as_ref()?;
+        let endpoint = match (command, &intent.from, &intent.to) {
+            ("deposit", E::Cargo, to) if args["source"] == "cargo" => to,
+            ("withdraw", from, E::Cargo) if args.get("source").is_none() => from,
+            _ => return None,
+        };
+        let target = match endpoint {
+            E::Faction => "faction",
+            E::Storage => "self",
+            E::Player(name) if !name.is_empty() && !matches!(name.as_str(), "self" | "faction") => {
+                name.as_str()
+            }
+            _ => return None,
+        };
+        if args["target"] != target
+            || d.get("base_id")
+                .is_some_and(|v| v.as_str() != self.base_id.as_deref() || v.as_str().is_none())
+            || [
+                "result",
+                "details",
+                "structuredContent",
+                "structured_content",
+                "destination",
+                "ship_id",
+                "faction_id",
+            ]
+            .iter()
+            .any(|k| d.get(k).is_some())
+        {
+            return None;
+        }
+        for field in ["source", "target", "item_id", "quantity", "items"] {
+            if d.get(field).is_some() && d.get(field) != args.get(field) {
                 return None;
             }
-            let structured = payload
-                .get("structuredContent")
-                .or_else(|| payload.get("structured_content"))?;
-            if structured.get("command").is_some_and(|v| v != command)
-                || structured.get("error").is_some()
-                || structured.get("pending") == Some(&Value::Bool(true))
-                || structured.get("success") == Some(&Value::Bool(false))
+        }
+        macro_rules! valid {
+            ($t:ty) => {
+                serde_json::from_value::<$t>(d.clone())
+                    .ok()
+                    .and_then(|value| serde_json::to_value(value).ok())
+                    .is_some_and(|canonical| {
+                        d.as_object().is_some_and(|fields| {
+                            fields.iter().all(|(key, value)| {
+                                matches!(key.as_str(), "source" | "target" | "base_id")
+                                    || canonical.get(key) == Some(value)
+                            })
+                        })
+                    })
+            };
+        }
+        if d.as_object()?
+            .iter()
+            .any(|(k, v)| k != "results" && (v.is_object() || v.is_array()))
+        {
+            return None;
+        }
+        if args.as_object()?.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "target" | "source" | "quantity" | "item_id" | "items"
+            )
+        }) {
+            return None;
+        }
+        let action = d.get("action")?.as_str()?;
+        if let S::Items { items } = &intent.subject {
+            let lines = args.get("items")?.as_array()?;
+            let results = d.get("results")?.as_array()?;
+            if !matches!(
+                (command, action),
+                ("deposit", "bulk_deposit") | ("withdraw", "bulk_withdraw")
+            ) || !matches!(endpoint, E::Storage | E::Faction)
+                || d["target"] != target
+                || !valid!(BulkStorageResponse)
+                || d["failed"] != 0
+                || d["requested"] != items.len()
+                || d["succeeded"] != items.len()
+                || items.is_empty()
+                || lines.len() != items.len()
+                || results.len() != items.len()
+                || ["amount", "recipient", "credits_sent", "item_id", "quantity"]
+                    .iter()
+                    .any(|k| d.get(k).is_some())
             {
                 return None;
             }
-            return self.typed_transfer(command, structured.get("details")?);
-        }
-        if payload.get("command")?.as_str()? != command {
-            return None;
-        }
-        payload.get("tick")?.as_u64()?;
-        if frame.kind == "action_error"
-            && payload.get("result").is_none()
-            && payload
-                .get("code")?
-                .as_str()
-                .is_some_and(|c| !c.trim().is_empty() && c != "action_pending")
-            && payload
-                .get("message")?
-                .as_str()
-                .is_some_and(|m| !m.trim().is_empty())
-        {
-            return Some(false);
-        }
-        if frame.kind != "action_result"
-            || payload.get("error").is_some()
-            || payload.get("code").is_some()
-        {
-            return None;
-        }
-        let result = payload.get("result")?;
-        for fields in std::iter::once(result).chain(result.get("details")) {
-            if !fields.is_object()
-                || fields.get("error").is_some()
-                || fields.get("code").is_some()
-                || fields.get("pending") == Some(&Value::Bool(true))
-                || fields.get("success").is_some_and(|v| v != true)
-            {
-                return None;
-            }
-            for name in ["source", "target", "quantity", "item_id", "items"] {
-                if let Some(value) = fields.get(name) {
-                    if self.arguments.as_ref()?.get(name) != Some(value) {
+            let mut seen = std::collections::HashSet::new();
+            for item in items {
+                let id = serde_json::to_value(&item.id).ok()?;
+                if !seen.insert(id.as_str()?.to_owned()) || item.quantity == 0 {
+                    return None;
+                }
+                for list in [lines, results] {
+                    let line = list.iter().find(|v| v["item_id"] == id)?;
+                    if line["quantity"] != item.quantity
+                        || line.as_object()?.keys().any(|k| {
+                            !matches!(k.as_str(), "item_id" | "quantity" | "success" | "message")
+                        })
+                    {
                         return None;
                     }
                 }
             }
+            return results.iter().all(|r| r["success"] == true).then_some(true);
         }
-        if result
-            .get("details")
-            .is_some_and(|d| d.get("action").is_some())
+        let (id, n) = match &intent.subject {
+            S::Credits { quantity } => (serde_json::json!("credits"), *quantity),
+            S::Item {
+                id,
+                quantity: Some(n),
+            } => (serde_json::to_value(id).ok()?, *n),
+            _ => return None,
+        };
+        if n == 0
+            || args["quantity"] != n
+            || args["item_id"] != id
+            || args.get("items").is_some()
+            || d.get("results").is_some()
         {
-            return self.typed_transfer(command, result.get("details")?);
-        }
-        (result.get("success")?.as_bool()?
-            && result
-                .get("details")
-                .is_some_and(|d| d.get("quantity").is_some() && d.get("item_id").is_some()))
-        .then_some(true)
-    }
-
-    fn typed_transfer(&self, command: &str, details: &serde_json::Value) -> Option<bool> {
-        use spacemolt_lib_rs::schema::*;
-        let args = self.arguments.as_ref()?;
-        for (actual, requested) in [
-            ("item_id", "item_id"),
-            ("quantity", "quantity"),
-            ("amount", "quantity"),
-            ("source", "source"),
-            ("target", "target"),
-            ("ship_id", "ship_id"),
-        ] {
-            if let Some(v) = details.get(actual) {
-                if args.get(requested) != Some(v) {
-                    return None;
-                }
-            }
-        }
-        if details.get("amount").is_some() && args.get("item_id")?.as_str()? != "credits" {
             return None;
         }
-        macro_rules! valid {
-            ($t:ty) => {
-                serde_json::from_value::<$t>(details.clone()).is_ok()
-            };
+        let credits = matches!(intent.subject, S::Credits { .. });
+        if credits != (id == "credits") {
+            return None;
         }
-        let valid = match (command, details.get("action")?.as_str()?) {
-            ("deposit", "faction_deposit_credits") => {
-                args["target"] == "faction" && valid!(FactionDepositCreditsResponse)
+        if matches!(endpoint, E::Player(_)) {
+            return (action == "send_gift"
+                && command == "deposit"
+                && valid!(SendGiftResponse)
+                && d["recipient"] == target
+                && d["base_id"] == self.base_id.as_ref()?.as_str()
+                && d["source"] == "cargo"
+                && d.get("amount").is_none()
+                && if credits {
+                    d["credits_sent"] == n
+                        && d.get("item_id").is_none()
+                        && d.get("quantity").is_none()
+                } else {
+                    d["item_id"] == id && d["quantity"] == n && d.get("credits_sent").is_none()
+                })
+            .then_some(true);
+        }
+        if d.get("recipient").is_some()
+            || d.get("credits_sent").is_some()
+            || d.get("amount").is_some() != credits
+        {
+            return None;
+        }
+        match (command, target, credits, action) {
+            ("deposit", "faction", true, "faction_deposit_credits") => {
+                d["amount"] == n && valid!(FactionDepositCreditsResponse)
             }
-            ("withdraw", "faction_withdraw_credits") => {
-                args["target"] == "faction" && valid!(FactionWithdrawCreditsResponse)
+            ("withdraw", "faction", true, "faction_withdraw_credits") => {
+                d["amount"] == n && valid!(FactionWithdrawCreditsResponse)
             }
-            ("deposit", "deposit_items") => valid!(DepositItemsResponse),
-            ("withdraw", "withdraw_items") => valid!(WithdrawItemsResponse),
-            ("deposit", "faction_deposit_items") => valid!(FactionDepositItemsResponse),
-            ("withdraw", "faction_withdraw_items") => valid!(FactionWithdrawItemsResponse),
-            (_, "transfer") => valid!(TransferCreditsResponse) || valid!(TransferItemsResponse),
-            ("deposit", "send_gift") => valid!(SendGiftResponse),
-            ("deposit", "gift_ship") => valid!(GiftShipResponse),
-            ("deposit", "faction_gift") => valid!(FactionGiftResponse),
-            ("deposit", "faction_garage_store") => valid!(FactionGarageStoreResponse),
-            ("deposit", "faction_deposit_fuel") => valid!(FactionDepositFuelResponse),
-            ("deposit", "empire_gift_credits" | "empire_gift_items" | "empire_gift_ship") => {
-                valid!(EmpireGiftResponse)
+            ("deposit", "self", false, "deposit_items") => valid!(DepositItemsResponse),
+            ("withdraw", "self", false, "withdraw_items") => valid!(WithdrawItemsResponse),
+            ("deposit", "faction", false, "faction_deposit_items") => {
+                valid!(FactionDepositItemsResponse)
             }
-            ("deposit", "bulk_deposit") | ("withdraw", "bulk_withdraw") | (_, "bulk_transfer") => {
-                valid!(BulkStorageResponse)
-                    && details["failed"] == 0
-                    && details["requested"] == details["succeeded"]
-                    && details["requested"].as_u64().is_some_and(|n| n > 0)
+            ("withdraw", "faction", false, "faction_withdraw_items") => {
+                valid!(FactionWithdrawItemsResponse)
             }
             _ => false,
-        };
-        valid.then_some(true)
+        }
+        .then_some(true)
     }
 }
 
@@ -919,7 +1055,7 @@ pub fn load_runtime_sessions(path: &Path) -> Result<Vec<PersistedRuntimeSession>
 }
 
 fn load_legacy(path: &Path) -> io::Result<Vec<PersistedRuntimeSession>> {
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok(Vec::new());
     }
     let data = fs::read(path)?;
@@ -1026,6 +1162,20 @@ pub fn save_knowledge_state(path: &Path, state: &WorldState) -> Result<(), io::E
 // The lane head is replaced atomically. Receipts are immutable and addressed
 // independently, so an admission never rewrites another pilot or its history.
 fn durable_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let write = || sync_checkpoint(path, bytes);
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(write)
+    } else {
+        write()
+    }
+}
+fn sync_checkpoint(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if path.file_name().is_some_and(|v| v == "delayed-sync.json") {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     let parent = path.parent().unwrap();
     if !parent.try_exists()? {
         fs::create_dir_all(parent)?;
@@ -1203,6 +1353,7 @@ impl SessionStore {
             request_id,
             claim: claim.clone(),
             action,
+            base_id: session.actor.observed.location.docked_at.clone(),
             operation: operation.into(),
             arguments,
             started: Utc::now(),
@@ -1548,37 +1699,8 @@ impl RuntimeService {
             Arc::clone(&self).spawn_canonical_data_hydration();
         }
 
-        let mut resumable_runs = Vec::new();
         for id in startup_runs {
-            let session = { self.sessions.read().get(&id).cloned() };
-            let connected = if let Some(session) = session.as_ref() {
-                session.lock().await.spacemolt_account.is_some()
-            } else {
-                false
-            };
-            if connected || self.options.local_auth_bypass {
-                resumable_runs.push(id);
-            } else if let Some(session) = session {
-                session.lock().await.push_status(
-                    "Restored runtime state is disconnected; the saved SpaceMolt account is unavailable"
-                );
-            }
-        }
-
-        let total_startup_runs = resumable_runs.len();
-        for (index, id) in resumable_runs.into_iter().enumerate() {
-            Arc::clone(&self)
-                .prepare_restored_session_for_resume(id)
-                .await;
-            info!(
-                %id,
-                index = index + 1,
-                total = total_startup_runs,
-                "startup session hydration: queueing restored script runner"
-            );
-            if let Err(err) = self.spawn_script_runner(id, "startup restore").await {
-                warn!(%id, error = %err, "startup restored script runner not started");
-            }
+            self.resume_attached_runner(id).await?;
         }
 
         self.persist_sessions("after startup account reconciliation")
@@ -1588,16 +1710,79 @@ impl RuntimeService {
         Ok(())
     }
 
+    pub(super) async fn resume_attached_runner(
+        self: &Arc<Self>,
+        id: Uuid,
+    ) -> Result<bool, SdkError> {
+        let handle = self.get_session(id).await?;
+        let _guard = self.admission_guard(id).await?;
+        let origin = {
+            let mut session = handle.lock().await;
+            if session.restored_runner.is_none()
+                || (!self.options.local_auth_bypass
+                    && !session
+                        .spacemolt_account
+                        .as_ref()
+                        .is_some_and(Account::ready))
+            {
+                return Ok(false);
+            }
+            let current = serde_json::to_value(session.engine.execution_checkpoint()?)
+                .map_err(checkpoint_error)?;
+            if session.restored_runner.take() != Some(current)
+                || session.hold.is_some()
+                || self.active_script_runs.lock().contains_key(&id)
+            {
+                return Ok(false);
+            }
+            if session.engine.has_unfinished_action_run() {
+                "sdk action restore"
+            } else {
+                "startup restore"
+            }
+        };
+        self.clone().prepare_restored_session_for_resume(id).await;
+        self.spawn_script_runner(id, origin).await?;
+        Ok(true)
+    }
+
     pub async fn connect_owned_spacemolt_accounts_on_startup(
         self: Arc<Self>,
     ) -> Result<(), SdkError> {
         let base_url = self.spacemolt_base_url.clone();
         let client = Arc::clone(&self.spacemolt_client);
         let (account_tx, mut account_rx) = tokio::sync::mpsc::unbounded_channel();
-        let connect =
-            client.connect_owned(ConnectOwnedOptions::default().on_connect(move |account| {
+        // connect_owned returns the successful subset even if every individual
+        // socket failed. Retry missing identities without reattaching healthy ones.
+        let handles = self.sessions.read().values().cloned().collect::<Vec<_>>();
+        let mut attached_ids = HashSet::new();
+        for handle in handles {
+            let session = handle.lock().await;
+            if session.restored_runner.is_none()
+                && session
+                    .spacemolt_account
+                    .as_ref()
+                    .is_some_and(Account::ready)
+            {
+                if let Some(bot) = &session.bot_id {
+                    attached_ids.insert(bot.as_str().to_owned());
+                }
+            }
+        }
+        let expected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let selected = expected.clone();
+        let connect = client.connect_owned(
+            ConnectOwnedOptions::new(move |player| {
+                if attached_ids.contains(&player.id) {
+                    return false;
+                }
+                selected.fetch_add(1, Ordering::Relaxed);
+                true
+            })
+            .on_connect(move |account| {
                 let _ = account_tx.send(account);
-            }));
+            }),
+        );
         let install = async {
             let mut created = 0;
             let mut attached = 0;
@@ -1624,6 +1809,9 @@ impl RuntimeService {
                     refreshes.spawn(async move {
                         let _permit = refresh_limit.acquire_owned().await.expect("semaphore open");
                         let result = service.refresh_state(id).await;
+                        if let Err(e) = service.resume_attached_runner(id).await {
+                            return (id, Err(e));
+                        }
                         (id, result)
                     });
                 }
@@ -1657,11 +1845,18 @@ impl RuntimeService {
                     "startup owned account refresh: progress"
                 );
             }
-            Ok::<usize, SdkError>(created)
+            Ok::<_, SdkError>((created, attached))
         };
-        let (connected, created) = tokio::join!(connect, install);
-        connected.map_err(SdkError::from)?;
-        let created = created?;
+        let (connected, installed) = tokio::join!(connect, install);
+        let accounts = connected.map_err(SdkError::from)?;
+        let (created, attached) = installed?;
+        if attached != expected.load(Ordering::Relaxed)
+            || accounts.iter().any(|account| !account.ready())
+        {
+            return Err(SdkError::InvalidRuntimeState(
+                "owned account attachment incomplete".into(),
+            ));
+        }
         info!(
             created,
             "startup owned account connect: runtime sessions installed"
@@ -1683,4 +1878,112 @@ impl RuntimeService {
             warn!(%id, error = %err, "startup restored script reanalysis failed");
         }
     }
+}
+
+impl RuntimeService {
+    pub(crate) fn validate_journals(&self) -> io::Result<()> {
+        let path = &self.options.session_state_path;
+        if path.try_exists()? && fs::read(path)?.iter().all(u8::is_ascii_whitespace) {
+            return Err(io::Error::other("empty session store"));
+        }
+        load_runtime_sessions(path)?;
+        for extension in ["lanes", "receipts"] {
+            let dir = path.with_extension(extension);
+            fs::create_dir_all(&dir)?;
+            let probe = dir.join(format!("{}.tmp", Uuid::new_v4()));
+            fs::File::create_new(&probe)?;
+            fs::remove_file(probe)?;
+            for entry in fs::read_dir(dir)? {
+                let file = entry?.path();
+                if file.extension().is_some_and(|v| v == "tmp") {
+                    continue;
+                }
+                if file.extension().is_none_or(|v| v != "json") {
+                    return Err(io::Error::other("unexpected journal file"));
+                }
+                if extension == "lanes" {
+                    continue;
+                }
+                let stem = file
+                    .file_stem()
+                    .and_then(|v| v.to_str())
+                    .ok_or(io::Error::other("invalid receipt"))?;
+                let (name, hash) = stem
+                    .rsplit_once('-')
+                    .ok_or(io::Error::other("invalid receipt"))?;
+                if hash.len() != 64
+                    || !hash.bytes().all(|v| v.is_ascii_hexdigit())
+                    || name
+                        .get(..36)
+                        .and_then(|v| Uuid::parse_str(v).ok())
+                        .is_none()
+                {
+                    return Err(io::Error::other("invalid receipt identity"));
+                }
+                let bytes = fs::read(file.as_path())?;
+                let key = match name.get(37..) {
+                    Some("action") => {
+                        serde_json::from_slice::<prayer_runtime::execution::PersistedActionRun>(
+                            &bytes,
+                        )?
+                        .run_id
+                        .0
+                    }
+                    Some("script") => {
+                        serde_json::from_slice::<ScriptExecutionDto>(&bytes)?
+                            .run_id
+                            .ok_or(io::Error::other("missing run"))?
+                            .0
+                    }
+                    Some("script-key") => {
+                        serde_json::from_slice::<(String, String, prayer_actions::RunId)>(&bytes)?.0
+                    }
+                    Some("action-key") => {
+                        serde_json::from_slice::<(
+                            String,
+                            Vec<prayer_actions::Action>,
+                            prayer_actions::RunId,
+                        )>(&bytes)?
+                        .0
+                    }
+                    Some("wire") => {
+                        serde_json::from_slice::<spacemolt_lib_rs::protocol::RawFrame>(&bytes)?
+                            .request_id
+                            .ok_or(io::Error::other("missing request"))?
+                    }
+                    Some("last" | "uncertain" | "confirmed" | "refused") => {
+                        let effect = serde_json::from_slice::<Dispatch>(&bytes)?;
+                        queue_owner_run_id(
+                            &effect.claim.ok_or(io::Error::other("missing claim"))?.owner,
+                        )
+                        .0
+                    }
+                    _ => return Err(io::Error::other("invalid journal kind")),
+                };
+                use sha2::{Digest, Sha256};
+                if key.trim().is_empty() || format!("{:x}", Sha256::digest(key)) != hash {
+                    return Err(io::Error::other("incorrect receipt identity"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_sync_does_not_starve_unrelated_timers() {
+    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let mut tasks = tokio::task::JoinSet::new();
+    for n in 0..4 {
+        let path = root.join(n.to_string()).join("delayed-sync.json");
+        tasks.spawn(async move { durable_write(&path, b"{}").unwrap() });
+    }
+    let start = std::time::Instant::now();
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    eprintln!("four 300ms syncs, 40ms timer elapsed {:?}", start.elapsed());
+    assert!(start.elapsed().as_millis() < 220);
+    while let Some(t) = tasks.join_next().await {
+        t.unwrap()
+    }
+    fs::remove_dir_all(root).unwrap();
 }

@@ -28,7 +28,17 @@ async function main(): Promise<void> {
   if (archivedLegacyJobs) {
     console.warn(`Archived legacy squad conversations at ${archivedLegacyJobs}; they were not converted into executable jobs.`);
   }
-  const prayer = await Prayer.connect({ baseUrl: prayerApiUrl });
+  const startup = new AbortController();
+  const cancel = () => startup.abort();
+  process.once("SIGINT", cancel);
+  process.once("SIGTERM", cancel);
+  const signal = AbortSignal.any([startup.signal, AbortSignal.timeout(180_000)]);
+  const prayer = await Prayer.connect({
+    baseUrl: prayerApiUrl,
+    token: process.env["PRAYER_CLIENT_API_TOKEN"],
+    signal: startup.signal,
+    startupTimeoutMs: 150_000,
+  });
   const fuelWatcher = new FuelWatcher(prayer);
   fuelWatcher.start();
   const sse = new SseHub();
@@ -40,17 +50,27 @@ async function main(): Promise<void> {
   await jobRunStore.load();
   const squadStore = new SquadStore(SQUADS_PATH, JOBS_PATH);
   await squadStore.load();
-  const fleetIdentities = new Map((await prayer.bots()).flatMap((bot) => [[bot.botId, bot.botId], ...(bot.name ? [[bot.name, bot.botId] as const] : [])]));
+  const fleetIdentities = new Map(
+    (await prayer.bots({ signal, followRecovery: true })).flatMap((bot) => [[bot.botId, bot.botId], ...(bot.name ? [[bot.name, bot.botId] as const] : [])]),
+  );
+  process.off("SIGINT", cancel);
+  process.off("SIGTERM", cancel);
   for (const squad of squadStore.list()) {
     const stableBotIds = squad.botIds.map((id) => fleetIdentities.get(id) ?? id);
     if (stableBotIds.some((id, index) => id !== squad.botIds[index])) await squadStore.update(squad.id, { botIds: stableBotIds });
   }
-  const jobSupervisor = new JobSupervisor(
-    prayer,
-    jobRunStore,
-    (run) => sse.broadcast({ type: "job_run_updated", run }),
-    pluginRegistry,
-  );
+  const jobSupervisor = new JobSupervisor(prayer, jobRunStore, (run) => sse.broadcast({ type: "job_run_updated", run }), pluginRegistry);
+  const profilePath = process.env.PRAYER_LOCAL_JOB_PROFILE;
+  if (profilePath)
+    process.on("SIGHUP", () => {
+      void import("node:fs/promises")
+        .then(async ({ readFile }) => {
+          const [generation, mode] = (await readFile(profilePath, "utf8")).trim().split(" ");
+          if (mode !== "standard" && mode !== "patient") throw new Error("unknown turn profile");
+          await jobSupervisor.selectProfile(Number(generation), mode);
+        })
+        .catch((error) => console.error("Rejected turn profile", error));
+    });
   // ---------------------------------------------------------------------------
   // Express app
   // ---------------------------------------------------------------------------

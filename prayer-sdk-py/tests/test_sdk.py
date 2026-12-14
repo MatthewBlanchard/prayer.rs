@@ -98,13 +98,13 @@ async def test_timeout_connection_and_cancellation_are_distinct() -> None:
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             raise httpx.ReadTimeout("late", request=request)
     with pytest.raises(PrayerTimeoutError):
-        await Prayer.connect("http://test", client=httpx.AsyncClient(transport=Timeout()))
+        await Prayer.connect("http://test", startup_timeout=0.15, client=httpx.AsyncClient(transport=Timeout()))
 
     class Offline(httpx.AsyncBaseTransport):
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("offline", request=request)
     with pytest.raises(PrayerConnectionError):
-        await Prayer.connect("http://test", client=httpx.AsyncClient(transport=Offline()))
+        await Prayer.connect("http://test", startup_timeout=0.15, client=httpx.AsyncClient(transport=Offline()))
 
     async def cancelled(request: httpx.Request) -> httpx.Response:
         raise asyncio.CancelledError
@@ -256,3 +256,23 @@ def test_error_disposition_is_not_derived_from_message() -> None:
     error = PrayerApiError.from_envelope(409, {"error": {
         "code": "unresolved_effect", "message": "opaque", "disposition": "reconcile"}})
     assert error.disposition == "reconcile" and not error.retryable
+
+@pytest.mark.asyncio
+async def test_maintenance_startup_and_cancel() -> None:
+    calls = 0
+    async def reply(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls < 7:
+            raise httpx.ConnectError("maintenance", request=request)
+        return httpx.Response(200, json={"apiVersion":"1.0","serverVersion":"test","actionSchemaVersion":5,"capabilities":[]})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+        await Prayer.connect("http://test", client=client, startup_timeout=10)
+        assert calls == 7
+        calls = 0
+        task = asyncio.create_task(Prayer.connect("http://test", client=client))
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert calls == 1

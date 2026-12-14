@@ -40,10 +40,27 @@ admission, draining work, shutting down the SDK and releasing the lease before
 starting the successor. That path reconnects. Never restore a pre-cutover
 snapshot over newer admissions.
 
+### Selecting a local revision
+
+On Unix, set `PRAYER_LOCAL_PROFILE` to a host-owned file before starting
+the API. Write `1 compact` and send SIGHUP to the owner process. A successful
+`GET /api/v1/meta` with `Prefer: return=minimal` now returns 204 without a
+body. Other metadata requests retain their usual response. Write
+`2 standard` and signal again to restore the previous behavior as generation
+3. Read the current generation from `/ready` before each change.
+
+For the reference server, set `PRAYER_LOCAL_JOB_PROFILE` to a separate file.
+Use `1 patient` then `2 standard` with SIGHUP on that process. Patient turns
+poll every two seconds and standard turns every 500 ms. Each script or plugin
+action records its policy before submission. A running child keeps its
+interval across changes and restart. The next child of the same job can use
+the newly selected policy. Both selectors accept only compiled choices and
+an expected generation. Generations start at one per owner lifetime.
+
 ## Durable state and recovery
 
 Back up the session and knowledge files, legacy API index, and all sibling
-`.lanes`, `.receipts`, `.admin-receipts` and `.keys` directories together while
+`.lanes`, `.receipts`, `.admin-receipts`, `.aliases` and `.keys` directories together while
 quiescent. Keep the reference job file with that backup. Existing session and
 API index files remain readable. Per-session lane files supersede legacy
 entries. Each new API binding and displaced execution has a separate record.
@@ -63,6 +80,23 @@ After a client restart, use the existing run ID or call `reattachActions` or
 `reattach_actions` and `reattach_script`. Generated keys cover retries within
 one call. Explicit keys are necessary for caller crash recovery.
 
+Legacy v1 indexes may contain names. The host checks original run ownership
+across the restored roster. A canonical ID takes precedence over a matching
+display name. Missing or multiple owners, reassigned names and conflicting
+records block admission. New alias submissions bind the normalized name to
+its owner before scheduling. The authenticated action and script receipt
+GETs use the same resolution. Use the canonical ID when a name changes.
+A null receipt gives no authority to submit another command. Preserve old
+indexes even after successful retry.
+
+The owner checks the index, session lanes, receipts and administrative
+checkpoint before initialization and on readiness probes. Checks include
+directory write access and scale with retained history. Startup preserves a
+disconnected session's runner until attachment with matching identity and
+checkpoint. Superseded or held queues cannot resume this way. Use Tokio's
+multithread runtime so synchronous checkpoints can yield the worker to
+other lanes. Single-thread runtimes still block during filesystem commits.
+
 A mutation is fenced before transport dispatch. The request UUID correlates
 native evidence. SpaceMolt does not promise deduplication of a new command
 using that UUID. A crash between the fence and send can therefore leave a
@@ -75,10 +109,22 @@ mutations on the affected account. Inspect the original receipt and reconcile
 with authoritative evidence before releasing custody or making a new intent.
 Balances and prose alone cannot establish which command took effect.
 
-For retained keyed administrative routes a durable reservation precedes the
-handler. A completed record replays the original status, headers and bytes.
-A crash with only a reservation returns `unresolved_effect`. Administrative
-replay records do not make separate storage systems transactional.
+Confirmation checks the typed intent, operation, endpoints, subject and
+quantities. Supported proof includes personal and faction item movements,
+faction credits, player gifts with exact station, source and recipient, and
+complete bulk results with a target and one successful line per requested
+item. Unsupported shapes, ambiguous all-cargo transfers and contradictory
+proof stay on hold. Refusal requires a recognized rejection code.
+
+Administrative writes and reads share a gate. A checksummed `admin.json`
+checkpoint contains the movement ledger, active claims, reservation order,
+virtual orders and recorded HTTP outcomes. The owner syncs a temporary
+file, renames it and syncs the directory before returning success.
+Restart restores the ledger together with its outcomes. A failed commit
+closes the gate until recovery. Legacy receipt-only records return
+`unresolved_effect` because the response alone cannot restore missing claims.
+This file grows with retained administrative outcomes. Use a single
+administrative writer and retain the complete directory.
 
 ## Consumers
 
@@ -94,6 +140,13 @@ enter the submission retry loop. For long-lived jobs, TypeScript
 recoverable transfers with capped polling intervals. Use an abort signal or
 cancel the waiting task to stop observing.
 
+The default startup budget is 120 seconds. TypeScript accepts
+`startupTimeoutMs` and an abort signal. Python accepts `startup_timeout`
+in seconds and propagates task cancellation. The reference host allows
+150 seconds for metadata within a 180-second connection and roster budget.
+For authenticated lookup, configure the reference process with
+`PRAYER_CLIENT_API_TOKEN` for its trusted API origin.
+
 The reference runner acquires a Linux abstract socket lease, restores job
 and helper claims before serving, and persists each child key, payload and
 run ID before advancing. Legacy children with run IDs are read directly.
@@ -101,9 +154,32 @@ Open children settle before plugin recovery. Plugins retain intent generation,
 authorization, accounting and stop policy. A missing plugin cannot silently
 substitute another implementation.
 
+Use `context.execute(botId, actions, { idempotencyKey })` for plugin actions.
+Reuse the logical step key and exact payload on resume. Unkeyed calls get
+durable per-job sequence keys. After interruption the child settles and
+the job requires an explicit continuation. A failed child prevents new work
+while active siblings settle. Immediate stop persists the stop mode, looks
+up the original ID and sends cancellation only for a running child. A lost
+cancellation reply leads to status reads. A stopped job never recreates
+a missing child. Missing receipts and uncertain effects retain their claims.
+
 Fleet entries carry a projection revision, tick and section observations with
 source, local observation time, dirty time, section revision and last known
-tick. Revisions are local to an account cache. Compare ticks within a section.
+tick. Revisions are local to an account cache. Compare ticks within a section
+and connection generation. Reconnect invalidates old watermarks. Delayed
+full replies can refresh unrelated sections while preserving newer pushes.
+A field patch preserves a prior dirty marker. Both storage query and
+projection check station and family. Faction storage must also match
+the authenticated faction.
+
+Nearby presence is a separate observation stream. Its tick and roster can
+advance while an earlier movement or location read is in flight. The bridge
+updates the displayed roster without moving the location watermark. A change
+of system or POI discards the old roster. Market and observation queries
+capture socket, login, movement and request generations. A different scope,
+a newer subscription or an intervening update prevents an old answer from
+seeding the cache. Numeric refuel ticks order fuel changes and are removed
+from the strict typed payload. Raw listeners retain the original envelope.
 A missing upstream tick conveys no ordering guarantee. Socket epochs reject
 retired callbacks. Lean reads respect intervening section changes, and storage
 reads are scoped by owner and station. Conditional world versions are equality
@@ -143,10 +219,11 @@ Sample local debug run with synthetic data
 
 | Scenario | Observation |
 | --- | --- |
-| 64 keyed callers and two handler changes | 1 admission, 0 HTTP interruptions, 29 ms |
-| Compiled job recovery with two lost HTTP attempts | 9 upstream frames, 1 mutation, 1 socket, 716 ms |
+| 64 keyed callers and two handler changes | 1 admission, 0 HTTP interruptions, 137 ms |
+| Compiled job recovery with two lost HTTP attempts | 9 upstream frames, 1 mutation, 1 socket, 1.91 s |
 | 100 accounts reconnecting after maintenance | 200 total login frames including startup, 0 extra sockets, 118 ms |
-| 100 independent sessions with 6.25 MiB of cold records | 200 commits, 140,600 bytes of lane heads, 216 µs p95 per pair |
+| 100 independent sessions with 6.25 MiB of cold records | 200 commits, 140,600 bytes of lane heads, 69 ms p95 per pair |
+| Four delayed 300 ms syncs on two workers | 40 ms timer fired in 42 ms |
 
 These are single-run observations. The reconnect test uses a 10 ms batch
 interval and the job drill injects a 400 ms delayed receipt. Production

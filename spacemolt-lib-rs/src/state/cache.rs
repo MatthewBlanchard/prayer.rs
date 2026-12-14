@@ -19,6 +19,7 @@ pub struct StateCache {
     section_revision: HashMap<StateSection, u64>,
     section_tick: HashMap<StateSection, u64>,
     pub(crate) identity_version: u64,
+    pub(crate) location_epoch: u64,
     state: HashMap<StateSection, Value>,
     freshness: HashMap<StateSection, SectionFreshness>,
 }
@@ -87,38 +88,96 @@ impl StateCache {
         }
     }
 
+    // Presence shares the location JSON for compatibility, but owns no
+    // movement timestamp, revision or freshness evidence.
+    pub(crate) fn patch_presence(
+        &mut self,
+        patch: serde_json::Map<String, Value>,
+    ) -> Vec<StateSection> {
+        let Some(Value::Object(location)) = self.state.get_mut(&StateSection::Location) else {
+            return Vec::new();
+        };
+        location.extend(patch);
+        self.revision = self.revision.wrapping_add(1);
+        vec![StateSection::Location]
+    }
+    fn track_location(&mut self, next: Option<&Value>) {
+        let old = self.raw_section(StateSection::Location);
+        if old.is_some() != next.is_some()
+            || ["system_id", "poi_id", "docked_at", "in_transit"]
+                .iter()
+                .any(|k| old.and_then(|v| v.get(*k)) != next.and_then(|v| v.get(*k)))
+        {
+            self.location_epoch = self.location_epoch.wrapping_add(1);
+        }
+    }
+
     fn insert_section(&mut self, section: StateSection, value: Value) {
         if section == StateSection::Player {
             self.track_player(Some(&value));
         }
+        if section == StateSection::Location {
+            self.track_location(Some(&value))
+        }
         self.state.insert(section, value);
     }
 
-    /// Replace the cache from a canonical full snapshot.
-    pub fn seed(&mut self, snapshot: &GameState) -> Vec<StateSection> {
-        let mut next = HashMap::new();
-        let mut changed = Vec::new();
-
+    pub(crate) fn begin_epoch(&mut self) {
+        self.tick = None;
+        self.section_tick.clear();
         for section in StateSection::ALL {
-            if let Some(value) = snapshot.get(section.as_str()) {
-                next.insert(section, value.clone());
-                changed.push(section);
-            }
+            self.mark_dirty(section)
         }
-
-        self.track_player(next.get(&StateSection::Player));
+    }
+    pub(crate) fn accept_tick(&mut self, section: StateSection, tick: Option<u64>) -> bool {
+        if let Some(tick) = tick {
+            if self.section_tick(section).is_some_and(|prior| prior > tick) {
+                return false;
+            }
+            self.tick = Some(self.tick.unwrap_or_default().max(tick));
+            self.section_tick.insert(section, tick);
+        }
+        true
+    }
+    /// A full response can refresh unaffected scopes even if a push overtook it.
+    pub(crate) fn seed_since(
+        &mut self,
+        snapshot: &GameState,
+        revision: u64,
+        wallet_current: bool,
+    ) -> Vec<StateSection> {
+        let tick = snapshot.get("tick").and_then(Value::as_u64);
+        let now = SystemTime::now();
+        let mut changed = vec![];
         for section in StateSection::ALL {
-            if !next.contains_key(&section) {
+            if self.section_revision(section) > revision
+                || (section == StateSection::Player && !wallet_current)
+                || !self.accept_tick(section, tick)
+            {
+                continue;
+            }
+            if let Some(value) = snapshot.get(section.as_str()) {
+                self.insert_section(section, value.clone());
+                self.mark_fresh(section, "spacemolt/get_status", now);
+                changed.push(section);
+            } else {
+                if section == StateSection::Player {
+                    self.track_player(None)
+                }
+                if section == StateSection::Location {
+                    self.track_location(None)
+                }
+                if self.state.remove(&section).is_some() {
+                    changed.push(section)
+                }
+                self.freshness.remove(&section);
                 self.advance(section);
             }
         }
-        self.state = next;
-        self.freshness.clear();
-        let now = SystemTime::now();
-        for section in changed.iter().copied() {
-            self.mark_fresh(section, "spacemolt/get_status", now);
-        }
         changed
+    }
+    pub fn seed(&mut self, snapshot: &GameState) -> Vec<StateSection> {
+        self.seed_since(snapshot, self.revision, true)
     }
 
     /// Replace exactly one section from an authoritative lean query.
@@ -194,7 +253,10 @@ impl StateCache {
         for (key, value) in patch {
             current_obj.insert(key, value);
         }
+        // A field patch cannot certify the rest of an invalidated section.
+        let dirty = self.freshness(section).and_then(|f| f.dirty_since);
         self.mark_fresh(section, "push", SystemTime::now());
+        self.freshness.entry(section).or_default().dirty_since = dirty;
         vec![section]
     }
 
@@ -295,6 +357,41 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn full_and_partial_scopes_have_independent_watermarks() {
+        let mut cache = StateCache::default();
+        cache.seed(&json!({"tick":10,"player":{"credits":3},"cargo":[],"location":{"poi_id":"a"}}));
+        let before = cache.revision();
+        let push = cache.ordered_delta(
+            &json!({"player":{"credits":8},"location":{"poi_id":"b"}}),
+            Some(13),
+        );
+        cache.apply_delta(&push);
+        cache.seed_since(&json!({"tick":12,"player":{"credits":4},"cargo":[{"quantity":4}],"location":{"poi_id":"a"}}),before,true);
+        assert_eq!(cache.credits(), Some(8));
+        assert_eq!(
+            cache.raw_section(StateSection::Location).unwrap()["poi_id"],
+            "b"
+        );
+        assert_eq!(cache.raw_cargo().unwrap()[0]["quantity"], 4);
+        cache.seed(&json!({"tick":11,"player":{"credits":0},"cargo":[]}));
+        assert_eq!(cache.credits(), Some(8));
+        assert_eq!(cache.raw_cargo().unwrap()[0]["quantity"], 4);
+        cache.begin_epoch();
+        cache.patch_section(
+            StateSection::Player,
+            serde_json::Map::from_iter([("credits".into(), 3.into())]),
+        );
+        assert!(cache
+            .freshness(StateSection::Player)
+            .unwrap()
+            .dirty_since
+            .is_some());
+        cache.seed(&json!({"tick":1,"player":{"credits":2}}));
+        assert_eq!(cache.credits(), Some(2));
+        assert_eq!(cache.tick(), Some(1));
+    }
 
     #[test]
     fn seed_replaces_cache_and_reports_sections() {

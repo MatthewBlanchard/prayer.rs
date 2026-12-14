@@ -142,3 +142,181 @@ test("one job writer and forward-only turn rollback", async () => {
     store.close();
   }
 });
+
+async function syntheticRun() {
+  const file = path.join(await mkdtemp(path.join(tmpdir(), "job-")), "runs.json");
+  const store = new JobRunStore(file);
+  const now = new Date().toISOString();
+  const run: JobRun = {
+    id: "active",
+    squadId: "s",
+    squadName: "sample",
+    kind: "script",
+    config: { kind: "script", script: "wait 1;", botIds: ["a", "b"] },
+    status: "running",
+    phase: "running",
+    createdAt: now,
+    updatedAt: now,
+    revision: 1,
+    events: [],
+    summary: {},
+    botStates: {
+      a: { botId: "a", updatedAt: now, status: "failed", prayerRunId: "prior", prayerRunKind: "script" },
+      b: {
+        botId: "b",
+        updatedAt: now,
+        status: "running",
+        prayerRunId: "original",
+        prayerRunKind: "script",
+        child: { kind: "script", botId: "b", key: "key", payload: "wait 1;", status: "running", runId: "original" },
+      },
+    },
+  };
+  let finish!: (run: JobRun) => void;
+  const done = new Promise<JobRun>((resolve) => {
+    finish = resolve;
+  });
+  const publish = (current: JobRun) => {
+    if (["cancelled", "failed", "succeeded"].includes(current.status)) finish(current);
+  };
+  return { file, store, run, done, publish };
+}
+
+for (const mode of ["failed sibling", "cold halt", "live halt"]) {
+  test(mode + " settles the original run without a new submission", { timeout: 5000 }, async () => {
+    const { file, store, run, done, publish } = await syntheticRun();
+    if (mode === "cold halt") {
+      run.stopRequestedAt = run.updatedAt;
+      run.stopMode = "halt_now";
+      run.status = "stopping";
+    }
+    await store.put(run);
+    const cold = new JobRunStore(file);
+    await cold.load();
+    let reads = 0,
+      cancels = 0,
+      posts = 0;
+    let started!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const prayer = await Prayer.connect({
+      baseUrl: "http://example.invalid/",
+      fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path.endsWith("/meta")) return Response.json({ apiVersion: "1.0" });
+        if (path.endsWith("/bots")) return Response.json([{ botId: "b" }]);
+        if (path.endsWith("/bots/b")) return Response.json({ botId: "b", connection: "connected" });
+        if (path.endsWith("/cancel")) {
+          cancels++;
+          throw new Error("lost cancellation reply");
+        }
+        if (init?.method === "POST") posts++;
+        assert.ok(path.endsWith("/script-runs/original"), path);
+        if (++reads === 1) throw new Error("maintenance");
+        started();
+        return Response.json({ botId: "b", runId: "original", status: mode === "failed sibling" ? "succeeded" : cancels ? "cancelled" : "running" });
+      },
+    });
+    const runner = new JobSupervisor(prayer, cold, publish);
+    await runner.recover();
+    if (mode === "live halt") {
+      await gate;
+      await runner.stop("active", "halt_now");
+    }
+    const terminal = await done;
+    assert.equal(terminal.status, mode === "failed sibling" ? "failed" : "cancelled");
+    assert.equal(terminal.botStates.b?.child?.status, mode === "failed sibling" ? "confirmed" : "rejected");
+    assert.equal(cancels, mode === "failed sibling" ? 0 : 1);
+    assert.equal(posts, 0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await runner.delete("active");
+    assert.equal(runner.getRun("active"), undefined);
+  });
+}
+
+test("live plugin turns pin children across a policy change and rollback", { timeout: 10000 }, async () => {
+  const { store, run, done, publish } = await syntheticRun();
+  run.kind = "sample";
+  run.pluginId = "test";
+  run.config = { kind: "sample", botIds: ["a"] };
+  run.botStates = { a: { botId: "a", status: "queued", updatedAt: run.updatedAt } };
+  await store.put(run);
+  const keys: string[] = [];
+  const polls: number[] = [];
+  const prayer = await Prayer.connect({
+    baseUrl: "http://example.invalid/",
+    fetch: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("/meta")) return Response.json({ apiVersion: "1.0" });
+      if (path.endsWith("/bots/a")) return Response.json({ botId: "a", connection: "connected" });
+      if (init?.method === "POST") {
+        keys.push(new Headers(init.headers).get("idempotency-key")!);
+        if (keys.length === 1) await supervisor.selectProfile(1, "patient");
+        if (keys.length === 2) await supervisor.selectProfile(2, "standard");
+        return Response.json({ botId: "a", runId: String(keys.length), status: "running" });
+      }
+      assert.equal(path.split("/").at(-1), String(keys.length));
+      return Response.json({ botId: "a", runId: String(keys.length), status: "succeeded" });
+    },
+  });
+  const plugins = {
+    owner: () => "test",
+    job: () => ({
+      execute: async ({ execute }: { execute: (id: string, action: { type: "dock" }, options?: { idempotencyKey: string }) => Promise<unknown> }) => {
+        for (const key of ["one", "two", undefined]) {
+          const start = performance.now();
+          await execute("a", { type: "dock" }, key ? { idempotencyKey: key } : undefined);
+          polls.push(performance.now() - start);
+          if (key) await execute("a", { type: "dock" }, { idempotencyKey: key });
+        }
+      },
+    }),
+  } as unknown as PluginRegistry;
+  const supervisor = new JobSupervisor(prayer, store, publish, plugins);
+  await supervisor.recover();
+  const result = await done;
+  assert.equal(result.status, "succeeded", result.lastError?.message);
+  assert.deepEqual(keys, ["one", "two", "active:a:legacy:1"]);
+  assert.ok(polls[0]! < 1500 && polls[1]! >= 1950 && polls[2]! < 1500, String(polls));
+  assert.equal(result.botStates.a?.child?.servingRevision, "standard");
+  await assert.rejects(supervisor.selectProfile(1, "patient"));
+});
+
+test("stopped child with a lost reply looks up the original key without another admission", async () => {
+  const { run, store, file, done, publish } = await syntheticRun();
+  run.stopRequestedAt = run.updatedAt;
+  run.stopMode = "halt_now";
+  run.status = "stopping";
+  const state = run.botStates.b!;
+  delete state.prayerRunId;
+  delete state.child!.runId;
+  state.child!.status = "reserved";
+  await store.put(run);
+  const cold = new JobRunStore(file);
+  await cold.load();
+  let lookups = 0,
+    posts = 0;
+  const prayer = await Prayer.connect({
+    baseUrl: "http://example.invalid/",
+    fetch: async (url, init) => {
+      const path = new URL(String(url)).pathname;
+      if (init?.method === "POST") posts++;
+      if (path.endsWith("/meta")) return Response.json({ apiVersion: "1.0" });
+      if (path.endsWith("/script-run-receipt")) {
+        lookups++;
+        assert.equal(new Headers(init?.headers).get("idempotency-key"), "key");
+        return Response.json({ botId: "b", runId: "original" });
+      }
+      if (path.endsWith("/bots/b")) return Response.json({ botId: "b", connection: "connected" });
+      assert.ok(path.endsWith("/script-runs/original"));
+      return Response.json({ botId: "b", runId: "original", status: "succeeded" });
+    },
+  });
+  const runner = new JobSupervisor(prayer, cold, publish);
+  await runner.recover();
+  const terminal = await done;
+  assert.equal(terminal.botStates.b?.child?.status, "confirmed");
+  assert.equal(terminal.botStates.b?.child?.runId, "original");
+  assert.deepEqual([lookups, posts], [1, 0]);
+});

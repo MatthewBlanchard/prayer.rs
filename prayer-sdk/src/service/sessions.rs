@@ -4,6 +4,7 @@ use super::*;
 
 pub struct SessionHandle {
     admission: Arc<Mutex<()>>,
+    pub(super) restored_runner: Option<serde_json::Value>,
     pub(super) script_key: Option<(String, String, prayer_actions::RunId)>,
     pub(super) dispatch: Option<Dispatch>,
     pub(super) hold: Option<Dispatch>,
@@ -198,6 +199,7 @@ impl SessionHandle {
         Self {
             intel: Default::default(),
             admission: Default::default(),
+            restored_runner: None,
             script_key: None,
             dispatch: Default::default(),
             hold: None,
@@ -431,6 +433,7 @@ impl RuntimeService {
             .iter()
             .map(|(id, session)| (*id, Arc::clone(session)))
             .collect::<Vec<_>>();
+        let mut exact = Vec::new();
         let mut named_matches = Vec::new();
         for (id, session) in sessions {
             let session = session.lock().await;
@@ -439,9 +442,8 @@ impl RuntimeService {
                 .as_ref()
                 .is_some_and(|bot_id| bot_id.as_str() == selector)
             {
-                return Ok(id);
-            }
-            if session.label.eq_ignore_ascii_case(selector)
+                exact.push(id);
+            } else if session.label.eq_ignore_ascii_case(selector)
                 || session
                     .actor
                     .observed
@@ -453,7 +455,12 @@ impl RuntimeService {
                 named_matches.push(id);
             }
         }
-        match named_matches.as_slice() {
+        let matches = if exact.is_empty() {
+            named_matches
+        } else {
+            exact
+        };
+        match matches.as_slice() {
             [id] => Ok(*id),
             [] => Err(SdkError::SessionNotFound),
             _ => Err(SdkError::AmbiguousBot {
@@ -538,6 +545,12 @@ impl RuntimeService {
             "startup session hydration: checkpoint restored"
         );
 
+        if should_kick && session.hold.is_none() {
+            session.restored_runner = Some(
+                serde_json::to_value(session.engine.execution_checkpoint()?)
+                    .map_err(|e| SdkError::InvalidRuntimeState(e.to_string()))?,
+            );
+        }
         if !self.reserve_session_label(&session.label, record.id)? {
             warn!(
                 %record.id,
@@ -636,7 +649,19 @@ impl RuntimeService {
                 warn!("startup owned account connect: skipping account without id");
                 continue;
             };
-            let existing_id = self.session_id_for_spacemolt_identity(&candidates);
+            // A persisted session may have a generated label or a prior username.
+            // Never bind its unfinished queue to a different authenticated player.
+            let identity = account
+                .player()
+                .and_then(|p| p.id)
+                .unwrap_or_else(|| selector.clone());
+            let existing_id = match self.session_for_bot_selector(&identity).await {
+                Ok(id) => Some(id),
+                Err(SdkError::SessionNotFound) => {
+                    self.session_id_for_spacemolt_identity(&candidates)
+                }
+                Err(e) => return Err(e),
+            };
             if let Some(id) = existing_id {
                 info!(
                     selector,
@@ -645,6 +670,14 @@ impl RuntimeService {
                 );
                 let session = self.get_session(id).await?;
                 let mut session = session.lock().await;
+                if session
+                    .bot_id
+                    .as_ref()
+                    .is_some_and(|bot| bot.as_str() != identity)
+                {
+                    warn!(%id,"reassigned account name cannot inherit a saved queue");
+                    continue;
+                }
                 self.wire_spacemolt_account_events(id, &account);
                 Self::install_spacemolt_account(
                     &mut session,
@@ -814,6 +847,10 @@ impl RuntimeService {
             guard.released = true;
             return false;
         };
+        if active.execution_id != guard.execution_id {
+            guard.released = true;
+            return false;
+        }
         let generation_changed = active.action_generation != guard.action_generation;
         if scheduler_has_work || generation_changed {
             guard.action_generation = active.action_generation;
@@ -1165,6 +1202,26 @@ impl RuntimeService {
                         })?;
                     return Ok((run_id, receipt.script.unwrap_or(script), None));
                 }
+            }
+            // A terminal action receipt may become visible just before the runner
+            // unregisters. Wait for that exact guard without holding the session.
+            let draining = self
+                .active_script_runs
+                .lock()
+                .get(&id)
+                .filter(|active| {
+                    active.action_generation.is_some()
+                        && session.engine.terminal_action_run().is_some()
+                        && session.engine.normal_lane_claim().is_none()
+                })
+                .map(|active| active.halt_tx.subscribe());
+            if let Some(mut closed) = draining {
+                drop(session);
+                tokio::time::timeout(std::time::Duration::from_secs(2), closed.changed())
+                    .await
+                    .map_err(|_| SdkError::BadRequest("previous runner still draining".into()))?
+                    .ok();
+                continue;
             }
             if let Some(existing) = self.active_script_runs.lock().get(&id) {
                 return Err(SdkError::BadRequest(format!(
@@ -1626,6 +1683,45 @@ impl RuntimeService {
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, SdkError> {
         let admission = self.get_session(id).await?.lock().await.admission.clone();
         Ok(admission.lock_owned().await)
+    }
+
+    pub(crate) async fn receipt_binding(
+        &self,
+        id: Uuid,
+        key: &str,
+        script: bool,
+    ) -> Result<Option<(String, prayer_actions::RunId)>, SdkError> {
+        let saved: Option<(String, String, prayer_actions::RunId)> = if script {
+            let handle = self.get_session(id).await?;
+            let current = handle
+                .lock()
+                .await
+                .script_key
+                .clone()
+                .filter(|(k, _, _)| k == key);
+            let archive = self.session_store.read(id, "script-key", key)?;
+            if matches!((&current,&archive),(Some(a),Some(b)) if a!=b) {
+                return Err(SdkError::KeyConflict);
+            }
+            current.or(archive)
+        } else {
+            let entry: Option<(String, Vec<prayer_actions::Action>, prayer_actions::RunId)> =
+                self.session_store.read(id, "action-key", key)?;
+            match entry {
+                Some((k, actions, run)) => Some((
+                    k,
+                    serde_json::to_string(&actions)
+                        .map_err(|e| SdkError::InvalidRuntimeState(e.to_string()))?,
+                    run,
+                )),
+                None => None,
+            }
+        };
+        match saved {
+            Some((k, body, run)) if k == key => Ok(Some((body, run))),
+            Some(_) => Err(SdkError::KeyConflict),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn action_binding(

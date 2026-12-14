@@ -280,6 +280,7 @@ export declare class Prayer {
     private stateCache;
     private constructor();
     static connect(options: TransportOptions): Promise<Prayer>;
+    lookupRun(botId: string, kind: "actions" | "script", key: string, options?: RequestOptions): Promise<string | null>;
     readiness(options?: RequestOptions): Promise<Readiness>;
     waitForBot(id: string, options?: RequestOptions): Promise<Bot>;
     bots(options?: RequestOptions): Promise<BotSummary[]>;
@@ -427,6 +428,7 @@ export interface RequestOptions {
     timeoutMs?: number;
 }
 export interface TransportOptions {
+    startupTimeoutMs?: number;
     baseUrl: string;
     token?: string;
     fetch?: typeof globalThis.fetch;
@@ -495,6 +497,7 @@ export declare class PrayerApi {
     getBotNormalQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
     getBotOverrideQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
     executeScriptOverride(botId: string, body: ScriptOverrideRequest, options?: RequestOptions): Promise<OverrideResponse>;
+    getScriptRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
     startScriptRun(botId: string, body: ScriptRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
     getScriptRun(botId: string, runId: string, options?: RequestOptions): Promise<ScriptRunResponse>;
     cancelScriptRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ScriptRunResponse>;

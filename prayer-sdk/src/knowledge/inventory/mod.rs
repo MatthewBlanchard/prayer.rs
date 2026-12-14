@@ -26,7 +26,7 @@ pub use prayer_runtime::knowledge::{
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct InventoryClaimKey(String);
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct InventoryReservationLedger {
     inner: prayer_runtime::knowledge::InventoryReservationLedger,
 }
@@ -1762,5 +1762,59 @@ mod tests {
         );
         assert!(!first_health.fully_backed);
         assert!(!second_health.fully_backed);
+    }
+}
+
+impl RuntimeService {
+    pub(crate) fn admin_snapshot(&self) -> serde_json::Result<serde_json::Value> {
+        let knowledge = self.knowledge_state.read();
+        serde_json::to_value((
+            &*self.inventory_reservations.lock(),
+            &knowledge.virtual_orders,
+            &knowledge.virtual_craft_orders,
+        ))
+    }
+    pub(crate) fn restore_admin(
+        &self,
+        value: serde_json::Value,
+        apply: bool,
+    ) -> std::io::Result<()> {
+        let (ledger, orders, craft): (
+            InventoryReservationLedger,
+            Vec<crate::RuntimeVirtualMarketOrderDto>,
+            Vec<crate::RuntimeVirtualCraftOrderDto>,
+        ) = serde_json::from_value(value)?;
+        if !ledger.inner.valid_snapshot() {
+            return Err(std::io::Error::other("invalid reservation ledger"));
+        }
+        if apply {
+            let mut knowledge = self.knowledge_state.write();
+            *self.inventory_reservations.lock() = ledger;
+            knowledge.virtual_orders = orders;
+            knowledge.virtual_craft_orders = craft;
+            knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl RuntimeService {
+    pub(crate) fn inject_market_depth(&self) {
+        self.knowledge_state.write().station_markets.insert(
+            "station".into(),
+            prayer_state::StationMarketData {
+                sell_orders: std::collections::HashMap::from([(
+                    "ore".into(),
+                    vec![prayer_state::MarketOrder {
+                        price_each: 5,
+                        quantity: 10,
+                        source: None,
+                        my_quantity: None,
+                    }],
+                )]),
+                ..Default::default()
+            },
+        );
     }
 }

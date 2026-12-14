@@ -12,7 +12,7 @@ from typing import Any, Generic, TypeVar
 import httpx
 
 from .actions import Action
-from .errors import PrayerCompatibilityError, PrayerConnectionError, PrayerApiError
+from .errors import PrayerApiError, PrayerCompatibilityError, PrayerConnectionError, PrayerTimeoutError
 from .generated.api import PrayerApi
 from .generated.models import Meta
 from .transport import RequestOptions, Transport, _wire
@@ -50,11 +50,16 @@ class Prayer:
                       headers: Mapping[str, str] | None = None,
                       timeout: float | httpx.Timeout = 30.0,
                       client: httpx.AsyncClient | None = None,
+                      startup_timeout: float = 120.0,
                       close_client: bool | None = None) -> Prayer:
         prayer = cls(Transport(base_url, token=token, headers=headers, timeout=timeout,
                                client=client, close_client=close_client))
         try:
-            raw = await _recover(prayer.advanced.api.get_meta)
+            try:
+                async with asyncio.timeout(startup_timeout):
+                    raw = await _recover(prayer.advanced.api.get_meta, follow=True)
+            except TimeoutError as error:
+                raise PrayerTimeoutError(startup_timeout * 1000, error) from error
             prayer.meta = Meta.model_validate(raw)
             if prayer.meta.api_version.split(".", 1)[0] != "1":
                 raise PrayerCompatibilityError(f"Unsupported Prayer API {prayer.meta.api_version}")

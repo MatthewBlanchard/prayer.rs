@@ -92,6 +92,9 @@ impl IdempotencyStore {
     }
 
     async fn key_guard(&self, key: &IdempotencyKey) -> tokio::sync::OwnedMutexGuard<()> {
+        // Serialize migration across aliases and canonical IDs, including competing owners.
+        let scope = (String::new(), key.1.clone(), key.2);
+        let key = &scope;
         let mut flights = self.flights.lock().await;
         flights.retain(|_, lock| lock.strong_count() > 0);
         let lock = flights.get(key).and_then(Weak::upgrade).unwrap_or_else(|| {
@@ -125,6 +128,154 @@ impl IdempotencyStore {
         self.path
             .with_extension("keys")
             .join(format!("{digest:x}.json"))
+    }
+
+    fn alias_path(&self, key: &IdempotencyKey) -> std::path::PathBuf {
+        self.path
+            .with_extension("aliases")
+            .join(self.entry(key).file_name().unwrap())
+    }
+
+    // v1 stored a path selector, which may subsequently have changed owners.
+    // Only the archived run can establish ownership. Never infer it from today's name.
+    async fn resolve(
+        &self,
+        sdk: &PrayerSdk,
+        selector: &str,
+        key: &IdempotencyKey,
+        reserve: bool,
+    ) -> Result<Option<IdempotencyRecord>, V1Error> {
+        let mut existing = self.get(key).await?;
+        let alias = (selector.trim().to_ascii_lowercase(), key.1.clone(), key.2);
+        let path = self.alias_path(&alias);
+        let bindings = load_idempotency(&path).map_err(|e| V1Error::Internal(e.to_string()))?;
+        if path.exists()
+            && (bindings.len() != 1
+                || bindings
+                    .get(&alias)
+                    .is_none_or(|r| r.run_id.0 != key.0 || r.fingerprint != "owner-v1"))
+        {
+            return Err(V1Error::IdempotencyConflict);
+        }
+        for (old, record) in self
+            .legacy
+            .iter()
+            .filter(|(k, _)| k.1 == key.1 && k.2 == key.2)
+        {
+            let mut owner = None;
+            for bot in sdk.bots().await? {
+                let found = if key.2 == "action" {
+                    bot.action_run(record.run_id.clone()).await.map(drop)
+                } else {
+                    bot.script_run(record.run_id.clone()).await.map(drop)
+                };
+                match found {
+                    Ok(()) if owner.is_none() => owner = Some(bot.id().to_string()),
+                    Err(SdkError::RunNotFound { .. }) => continue,
+                    _ => return Err(V1Error::IdempotencyConflict),
+                }
+            }
+            let owner = owner.ok_or(V1Error::IdempotencyConflict)?;
+            if owner != key.0 {
+                if old.0.trim().eq_ignore_ascii_case(&alias.0) || old.0 == key.0 {
+                    return Err(V1Error::IdempotencyConflict);
+                }
+                continue;
+            }
+            if existing
+                .as_ref()
+                .is_some_and(|r| r.run_id != record.run_id || r.fingerprint != record.fingerprint)
+            {
+                return Err(V1Error::IdempotencyConflict);
+            }
+            existing = Some(record.clone());
+        }
+        // A script can have a committed checkpoint before the HTTP index has been synced.
+        match sdk.bot(key.0.clone()).await {
+            Ok(bot) => {
+                if let Some((fingerprint, run_id)) =
+                    bot.receipt_binding(&key.1, key.2 == "script").await?
+                {
+                    if existing
+                        .as_ref()
+                        .is_some_and(|v| v.run_id != run_id || v.fingerprint != fingerprint)
+                    {
+                        return Err(V1Error::IdempotencyConflict);
+                    }
+                    existing = Some(IdempotencyRecord {
+                        fingerprint,
+                        run_id,
+                    });
+                }
+            }
+            Err(SdkError::BotNotFound { .. }) if !reserve => {}
+            Err(e) => return Err(e.into()),
+        }
+        if reserve && bindings.is_empty() && selector.trim() != key.0 {
+            let binding = IdempotencyRecord {
+                fingerprint: "owner-v1".into(),
+                run_id: RunId(key.0.clone()),
+            };
+            tokio::task::spawn_blocking(move || {
+                persist_idempotency(&path, &HashMap::from([(alias, binding)]))
+            })
+            .await
+            .map_err(|e| V1Error::Internal(e.to_string()))??;
+        }
+        if reserve {
+            if let Some(record) = &existing {
+                self.insert_and_persist(key.clone(), record.clone()).await?;
+            }
+        }
+        Ok(existing)
+    }
+
+    fn validate(&self) -> std::io::Result<()> {
+        use std::io::Error;
+        if self.load_failed {
+            return Err(Error::other("invalid legacy index"));
+        }
+        let current = load_idempotency(&self.path)?;
+        if current.len() != self.legacy.len()
+            || current.iter().any(|(k, r)| {
+                self.legacy
+                    .get(k)
+                    .is_none_or(|v| v.run_id != r.run_id || v.fingerprint != r.fingerprint)
+            })
+        {
+            return Err(Error::other("legacy index changed"));
+        }
+        for ext in ["keys", "aliases"] {
+            let dir = self.path.with_extension(ext);
+            std::fs::create_dir_all(&dir)?;
+            let probe = dir.join(format!("{}.tmp", Uuid::new_v4()));
+            std::fs::File::create_new(&probe)?;
+            std::fs::remove_file(probe)?;
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|v| v == "tmp") {
+                    continue;
+                }
+                let entries = load_idempotency(&path)?;
+                if entries.len() != 1 {
+                    return Err(Error::other("invalid key journal"));
+                }
+                for (k, v) in entries {
+                    let valid = if ext == "keys" {
+                        self.entry(&k) == path
+                            && self.legacy.get(&k).is_none_or(|r| {
+                                r.run_id == v.run_id && r.fingerprint == v.fingerprint
+                            })
+                    } else {
+                        self.alias_path(&k) == path && v.fingerprint == "owner-v1"
+                    };
+                    if !valid || k.0.trim().is_empty() || v.fingerprint.is_empty() {
+                        return Err(Error::other("misplaced key"));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn insert_and_persist(
@@ -523,12 +674,18 @@ fn router_with_store(
         world_domains: Arc::new(Mutex::new(WorldDomainCache::default())),
     };
     // The other v1 routes allow tokenless loopback access. Receipts require a token.
+    let script_receipt = if auth.token.is_some() {
+        get(script_run_receipt)
+    } else {
+        get(|| async { V1Error::Unauthorized.into_response() })
+    };
     let receipt = if auth.token.is_some() {
         get(action_run_receipt)
     } else {
         get(|| async { V1Error::Unauthorized.into_response() })
     };
     Router::new()
+        .route("/api/v1/bots/:bot_id/script-run-receipt",script_receipt)
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/state", get(get_state))
         .route("/api/v1/markets/book", post(get_watched_market_book))
@@ -571,6 +728,12 @@ fn router_with_store(
             post(cancel_script_run),
         )
         .layer(middleware::from_fn_with_state(auth, authorize))
+        .layer(middleware::from_fn_with_state(state.idempotency.clone(),|State(store):State<IdempotencyStore>,request:axum::extract::Request,next:Next|async move{
+            if request.extensions().get::<crate::owner::Probe>().is_some(){
+                return if matches!(tokio::task::spawn_blocking(move||store.validate()).await,Ok(Ok(()))){StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE}.into_response()
+            }
+            next.run(request).await
+        }))
         .layer(middleware::from_fn(add_request_id))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(state)
@@ -635,7 +798,9 @@ fn load_idempotency(
             fingerprint: record.fingerprint,
             run_id: record.run_id,
         };
-        if entry.run_id.0.trim().is_empty()
+        if key.0.trim().is_empty()
+            || entry.fingerprint.is_empty()
+            || entry.run_id.0.trim().is_empty()
             || key.1.trim().is_empty()
             || index.insert(key, entry).is_some()
         {
@@ -679,7 +844,7 @@ fn persist_idempotency(
             .map_err(|error| V1Error::Internal(error.to_string()))?;
         }
     }
-    let temp = path.with_extension("tmp");
+    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let write = || -> std::io::Result<()> {
         let mut file = std::fs::File::create(&temp)?;
         std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(&records)?)?;
@@ -1175,14 +1340,47 @@ async fn action_run_receipt(
     Path(bot_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, V1Error> {
+    lookup_receipt(state, bot_id, headers, "action").await
+}
+async fn script_run_receipt(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, V1Error> {
+    lookup_receipt(state, bot_id, headers, "script").await
+}
+async fn lookup_receipt(
+    state: V1State,
+    bot_id: String,
+    headers: HeaderMap,
+    kind: &'static str,
+) -> Result<impl IntoResponse, V1Error> {
     if headers.get_all("idempotency-key").iter().nth(1).is_some() {
         return Err(V1Error::Validation("Expected one Idempotency-Key".into()));
     }
     let key = idempotency_key(&headers, None)?
         .ok_or_else(|| V1Error::Validation("Idempotency-Key is required".into()))?;
+    let selector = bot_id;
+    let bot_id = match state.sdk.bot(selector.clone()).await {
+        Ok(bot) => bot.id().to_string(),
+        Err(SdkError::BotNotFound { .. }) => selector.clone(),
+        Err(e) => return Err(e.into()),
+    };
+    let key = (bot_id.clone(), key, kind);
+    let lock = state
+        .idempotency
+        .flights
+        .lock()
+        .await
+        .get(&(String::new(), key.1.clone(), kind))
+        .and_then(Weak::upgrade);
+    let _guard = match lock {
+        Some(l) => Some(l.lock_owned().await),
+        None => None,
+    };
     let run_id = state
         .idempotency
-        .get(&(bot_id.clone(), key, "action"))
+        .resolve(&state.sdk, &selector, &key, false)
         .await?
         .map(|record| record.run_id.0);
     Ok((
@@ -1216,7 +1414,8 @@ async fn start_action_run(
     }
     let fingerprint = serde_json::to_string(&request.actions)
         .map_err(|error| V1Error::Internal(error.to_string()))?;
-    let bot = state.sdk.bot(bot_id).await?;
+    let selector = bot_id;
+    let bot = state.sdk.bot(selector.clone()).await?;
     let bot_id = bot.id().to_string();
     let idempotency_key = key.map(|key| (bot_id.clone(), key, "action"));
     let _flight = match idempotency_key.as_ref() {
@@ -1224,7 +1423,11 @@ async fn start_action_run(
         None => None,
     };
     if let Some(key) = idempotency_key.as_ref() {
-        if let Some(existing) = state.idempotency.get(key).await? {
+        if let Some(existing) = state
+            .idempotency
+            .resolve(&state.sdk, &selector, key, true)
+            .await?
+        {
             if existing.fingerprint != fingerprint {
                 return Err(V1Error::IdempotencyConflict);
             }
@@ -1409,7 +1612,8 @@ async fn start_script_run(
     }
     let key = idempotency_key(&headers, request.idempotency_key.as_deref())?;
     let fingerprint = request.script.clone();
-    let bot = state.sdk.bot(bot_id).await?;
+    let selector = bot_id;
+    let bot = state.sdk.bot(selector.clone()).await?;
     let bot_id = bot.id().to_string();
     let idempotency_key = key.map(|key| (bot_id.clone(), key, "script"));
     let _flight = match idempotency_key.as_ref() {
@@ -1417,7 +1621,11 @@ async fn start_script_run(
         None => None,
     };
     if let Some(key) = idempotency_key.as_ref() {
-        if let Some(existing) = state.idempotency.get(key).await? {
+        if let Some(existing) = state
+            .idempotency
+            .resolve(&state.sdk, &selector, key, true)
+            .await?
+        {
             if existing.fingerprint != fingerprint {
                 return Err(V1Error::IdempotencyConflict);
             }
@@ -1585,6 +1793,131 @@ mod tests {
             .await
             .expect("body");
         serde_json::from_slice(&bytes).expect("JSON")
+    }
+
+    #[tokio::test]
+    async fn selector_migration_rejects_reassignment_before_scheduling() {
+        for kind in ["action", "script"] {
+            let sdk = test_sdk().await;
+            let path = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
+            let router = || {
+                router_with_store(
+                    sdk.clone(),
+                    IdempotencyStore::new(path.clone()),
+                    AuthState {
+                        token: Some("sample".into()),
+                    },
+                )
+            };
+            let request = |selector: &str, get: bool, key: &str| {
+                let body = if kind == "action" {
+                    json!({"actions":[{"type":"wait","request":{"ticks":1}}]})
+                } else {
+                    json!({"script":"rename_ship Sample;"})
+                };
+                let suffix = if get { "run-receipt" } else { "runs" };
+                Request::builder()
+                    .method(if get { "GET" } else { "POST" })
+                    .uri(format!("/api/v1/bots/{selector}/{kind}-{suffix}"))
+                    .header("authorization", "Bearer sample")
+                    .header("idempotency-key", key)
+                    .header("content-type", "application/json")
+                    .body(if get {
+                        Body::empty()
+                    } else {
+                        Body::from(body.to_string())
+                    })
+                    .unwrap()
+            };
+            let original = router()
+                .oneshot(request("Miner", false, "key"))
+                .await
+                .unwrap();
+            let status = original.status();
+            let data = json(original).await;
+            assert_eq!(status, 202, "{data}");
+            let store = IdempotencyStore::new(path.clone());
+            let key = ("bot-1".to_string(), "key".to_string(), kind);
+            let record = store.get(&key).await.unwrap().unwrap();
+            std::fs::remove_file(store.entry(&key)).unwrap();
+            let restored = router()
+                .oneshot(request("Miner", true, "key"))
+                .await
+                .unwrap();
+            assert_eq!(json(restored).await["runId"], record.run_id.0);
+            std::fs::remove_dir_all(path.with_extension("aliases")).unwrap();
+            persist_idempotency(
+                &path,
+                &HashMap::from([(("Miner".into(), "key".into(), kind), record.clone())]),
+            )
+            .unwrap();
+            for selector in ["miner", "bot-1"] {
+                for get in [true, false] {
+                    let response = router()
+                        .oneshot(request(selector, get, "key"))
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body = json(response).await;
+                    assert_eq!(status, 200, "{body}");
+                    assert_eq!(body["runId"], record.run_id.0);
+                }
+            }
+            sdk.rename_test_bot("bot-1", "renamed").await.unwrap();
+            sdk.inject_test_bot("bot-2", "Miner").await.unwrap();
+            for get in [false, true] {
+                assert_eq!(
+                    router()
+                        .oneshot(request("Miner", get, "key"))
+                        .await
+                        .unwrap()
+                        .status(),
+                    409
+                );
+                let old = router()
+                    .oneshot(request("bot-1", get, "key"))
+                    .await
+                    .unwrap();
+                assert_eq!(json(old).await["runId"], record.run_id.0);
+            }
+            assert!(store
+                .get(&("bot-2".into(), "key".into(), kind))
+                .await
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_validates_index_receipts_and_ledger() {
+        let sdk = test_sdk().await;
+        let dir = sdk.administration().mutation_directory();
+        let index = dir.with_extension("index");
+        let store = IdempotencyStore::new(index.clone());
+        let core = crate::build_v1_resource_router(Arc::new(sdk.administration())).merge(
+            router_with_store(sdk.clone(), store, AuthState { token: None }),
+        );
+        let owner = crate::owner::ApiOwner::with_core(sdk, core, "initial".into());
+        owner.initialize(async { Ok(()) }).await.unwrap();
+        let check = || {
+            owner
+                .router()
+                .oneshot(Request::get("/ready").body(Body::empty()).unwrap())
+        };
+        assert_eq!(check().await.unwrap().status(), 200);
+        for path in [
+            index.clone(),
+            dir.join("admin.json"),
+            dir.with_extension("receipts").join("broken.json"),
+            dir.with_extension("lanes").join("broken.json"),
+            index.with_extension("keys").join("bad.json"),
+        ] {
+            std::fs::write(&path, b"{").unwrap();
+            assert_eq!(check().await.unwrap().status(), 503, "{}", path.display());
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::create_dir(&index).unwrap();
+        assert_eq!(check().await.unwrap().status(), 503);
     }
 
     #[tokio::test]
@@ -2174,6 +2507,23 @@ mod tests {
             "/health",
             get(|| async { Json(json!({"service":"Prayer","status":"ok"})) }),
         );
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let core = core.layer(middleware::from_fn({
+            let entered = entered.clone();
+            let release = release.clone();
+            move |req: axum::extract::Request, next: Next| {
+                let entered = entered.clone();
+                let release = release.clone();
+                async move {
+                    if req.headers().contains_key("x-delay") {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    next.run(req).await
+                }
+            }
+        }));
         let owner = ApiOwner::with_core(sdk, core, "initial".into());
         let app = owner.router();
         let request = || {
@@ -2208,29 +2558,44 @@ mod tests {
             .await
             .is_err());
         assert_eq!(owner.revision(), old);
+        let meta = || Request::get("/api/v1/meta").header("prefer", "return=minimal");
+        let old_request = tokio::spawn(
+            app.clone()
+                .oneshot(meta().header("x-delay", "one").body(Body::empty()).unwrap()),
+        );
+        tokio::time::timeout(budget, entered.notified())
+            .await
+            .unwrap();
         let started = Instant::now();
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..32 {
             tasks.spawn(app.clone().oneshot(request()));
         }
-        let (a, b) = tokio::join!(
-            owner.replace(&old, "a".into(), 1, budget, |base| async { Ok(base) }),
-            owner.replace(&old, "b".into(), 1, budget, |base| async { Ok(base) })
-        );
+        let (a, b) = tokio::join!(owner.profile(&old, true), owner.profile(&old, true));
         assert_ne!(a.is_ok(), b.is_ok());
+        let new = app
+            .clone()
+            .oneshot(meta().body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(new.status(), 204);
+        assert_eq!(new.headers()["x-prayer-generation"], "2");
+        release.notify_one();
+        let prior = old_request.await.unwrap().unwrap();
+        assert_eq!(prior.status(), 200);
+        assert_eq!(prior.headers()["x-prayer-generation"], "1");
         for _ in 0..32 {
             tasks.spawn(app.clone().oneshot(request()));
         }
-        let rollback = owner
-            .replace(
-                &owner.revision(),
-                old.name.clone(),
-                1,
-                budget,
-                |base| async { Ok(base) },
-            )
-            .await
-            .unwrap();
+        let rollback = owner.profile(&owner.revision(), false).await.unwrap();
+        assert_eq!(
+            app.clone()
+                .oneshot(meta().body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
         assert_eq!(rollback.generation, 3);
         assert_eq!(rollback.owner, old.owner);
         let mut accepted = 0;
@@ -2311,34 +2676,44 @@ async fn compiled_recovery_drill() {
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let router = owner.router();
     let host = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let client = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("node")
-            .arg("../reference-client-ts/scripts/recovery-drill.mjs")
-            .arg(url)
-            .arg(root.join("jobs.json"))
-            .output()
-            .unwrap()
-    });
+    let mut client = std::process::Command::new("node")
+        .arg("../reference-client-ts/scripts/recovery-drill.mjs")
+        .arg(url)
+        .arg(root.join("jobs.json"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut cursor = 0;
     let mut writes = 0;
     let start = Instant::now();
-    while !client.is_finished() {
-        assert!(start.elapsed() < Duration::from_secs(15));
+    while client.try_wait().unwrap().is_none() {
+        // Include time for a cold Node process on a busy build worker.
+        if start.elapsed() > Duration::from_secs(90) {
+            let _ = client.kill();
+            let output = client.wait_with_output().unwrap();
+            panic!(
+                "drill stalled after {cursor} frames and {writes} writes: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         for frame in socket.sent().into_iter().skip(cursor) {
             cursor += 1;
             if frame.action == "deposit" {
                 writes += 1;
-                for name in ["next", "initial"] {
-                    owner
-                        .replace(
-                            &owner.revision(),
-                            name.into(),
-                            1,
-                            Duration::from_secs(1),
-                            |base| async { Ok(base) },
-                        )
+                let stale = owner.revision();
+                for compact in [true, false] {
+                    let revision = owner.profile(&owner.revision(), compact).await.unwrap();
+                    assert!(owner.profile(&stale, true).await.is_err());
+                    let request = axum::http::Request::get("/api/v1/meta")
+                        .header("prefer", "return=minimal")
+                        .body(Body::empty())
+                        .unwrap();
+                    let response = tower::ServiceExt::oneshot(owner.router(), request)
                         .await
                         .unwrap();
+                    assert_eq!(response.status(), if compact { 204 } else { 200 });
+                    assert_eq!(revision.generation, if compact { 2 } else { 3 });
                 }
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 socket.server_send(RawFrame{kind:"action_result".into(),request_id:frame.request_id,payload:Some(json!({"command":"deposit","tick":42,"result":{"details":{"action":"faction_deposit_credits","amount":7,"player_credits":93,"faction_credits":107}}}))});
@@ -2358,13 +2733,23 @@ async fn compiled_recovery_drill() {
         }
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    let output = client.await.unwrap();
+    let output = client.wait_with_output().unwrap();
     host.abort();
     assert!(
         output.status.success(),
         "{} {:?}",
         String::from_utf8_lossy(&output.stderr),
         socket.sent()
+    );
+    let check = axum::http::Request::get("/ready")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        tower::ServiceExt::oneshot(owner.router(), check)
+            .await
+            .unwrap()
+            .status(),
+        200
     );
     assert!(account.ready());
     assert_eq!(

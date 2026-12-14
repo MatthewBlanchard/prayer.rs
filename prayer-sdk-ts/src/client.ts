@@ -1,6 +1,6 @@
 import type { Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse, WorldState } from "./generated/types.js";
 import type { StateSnapshot, WorldStateUpdate } from "./conveniences.js";
-import { PrayerCompatibilityError, PrayerConnectionError, PrayerApiError } from "./errors.js";
+import { PrayerTimeoutError, PrayerAbortError, PrayerCompatibilityError, PrayerConnectionError, PrayerApiError } from "./errors.js";
 import { Transport, type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
 
@@ -37,9 +37,23 @@ export class Prayer {
   private stateCache: StateSnapshot | undefined;
   private constructor(options: TransportOptions) { this.transport = new Transport(options); this.advanced = Object.freeze({ api: new PrayerApi(this.transport) }); }
   static async connect(options: TransportOptions): Promise<Prayer> {
-    const prayer = new Prayer(options); const meta = await recover(()=>prayer.api.getMeta(), options);
+    const prayer = new Prayer(options);
+    const deadline = AbortSignal.timeout(options.startupTimeoutMs ?? 120_000);
+    const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+    const meta = await recover(() => prayer.api.getMeta({ signal }), { signal, followRecovery: true }).catch((error: unknown) => {
+      if (options.signal?.aborted) throw new PrayerAbortError(options.signal.reason);
+      if (deadline.aborted) throw new PrayerTimeoutError(options.startupTimeoutMs ?? 120_000, error);
+      throw error;
+    });
     if (meta.apiVersion.split(".")[0] !== "1") throw new PrayerCompatibilityError(`Unsupported Prayer API ${meta.apiVersion}`);
     return prayer;
+  }
+  async lookupRun(botId: string, kind: "actions" | "script", key: string, options?: RequestOptions): Promise<string | null> {
+    const receipt = await recover(() => kind === "actions"
+      ? this.api.getActionRunReceipt(botId, key, options)
+      : this.api.getScriptRunReceipt(botId, key, options), options);
+    if (receipt.botId !== botId) throw new Error("receipt identity changed");
+    return receipt.runId ?? null;
   }
   async readiness(options?: RequestOptions): Promise<Readiness> {
     return this.transport.request<Readiness>("ready", {}, options);
@@ -51,7 +65,7 @@ export class Prayer {
       await delay(Math.min(5000, 250 * 2 ** attempt), options?.signal);
     }
   }
-  async bots(options?: RequestOptions): Promise<BotSummary[]> { return this.api.listBots(options); }
+  async bots(options?: RequestOptions): Promise<BotSummary[]> { return recover(() => this.api.listBots(options), options); }
   async route(from: string, to: string, options: RouteOptions = {}, requestOptions?: RequestOptions): Promise<AuthoritativeRoute | null> {
     return (await this.routes([{ from, to }], options, requestOptions))[0] ?? null;
   }

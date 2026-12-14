@@ -26,6 +26,17 @@ impl Default for PrayerAdministration {
 }
 
 impl PrayerAdministration {
+    #[doc(hidden)]
+    pub fn admin_snapshot(&self) -> serde_json::Result<serde_json::Value> {
+        self.service.admin_snapshot()
+    }
+    #[doc(hidden)]
+    pub fn restore_admin(&self, value: serde_json::Value, apply: bool) -> std::io::Result<()> {
+        self.service.restore_admin(value, apply)
+    }
+    pub fn validate_journals(&self) -> std::io::Result<()> {
+        self.service.validate_journals()
+    }
     /// Storage namespace shared by compatible host revisions.
     pub fn mutation_directory(&self) -> std::path::PathBuf {
         self.service

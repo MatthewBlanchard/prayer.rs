@@ -1114,7 +1114,7 @@ async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
     std::fs::rename(&lanes, &backup).unwrap();
     std::fs::write(&lanes, b"fault").unwrap();
     socket.server_send(RawFrame{kind:"action_result".into(),request_id:request.request_id,
-        payload:Some(serde_json::json!({"command":"deposit","tick":42,"result":{"success":true,"details":{"item_id":"credits","quantity":7}}}))});
+        payload:Some(serde_json::json!({"command":"deposit","tick":42,"result":{"success":true,"details":{"action":"faction_deposit_credits","amount":7,"player_credits":93,"faction_credits":107}}}))});
     assert!(run.status().await.is_err());
     assert!(service
         .get_session(id)
@@ -1219,6 +1219,31 @@ async fn restart_at_dispatch_only_accepts_matching_terminal_proof() {
     let receipt = serde_json::json!({"command":"deposit","tick":82,"result":{"details":{
         "action":"faction_deposit_credits","amount":7,"player_credits":93,"faction_credits":107
     }}});
+    for bad in [
+        serde_json::json!({"action":"send_gift","recipient":"other","credits_sent":7,"base_id":"x"}),
+        serde_json::json!({"item_id":"credits","quantity":7}),
+        serde_json::json!({"base_id":"wrong"}),
+        serde_json::json!({"recipient":"other"}),
+        serde_json::json!({"credits_sent":8}),
+        serde_json::json!({"nested":{"pending":true}}),
+        serde_json::json!({"nested":{"error":"failed"}}),
+        serde_json::json!({"action":"deposit_items","item_id":"credits","quantity":7,"cargo_remaining":1,"cargo_space":5,"storage_total":7}),
+    ] {
+        let mut proof = receipt.clone();
+        proof["result"]["details"]
+            .as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert_eq!(
+            dispatch.transfer_proof(&RawFrame {
+                kind: "action_result".into(),
+                request_id: request.request_id.clone(),
+                payload: Some(proof)
+            }),
+            None,
+            "{bad}"
+        );
+    }
     for mode in [
         "absent",
         "empty",
@@ -1368,4 +1393,155 @@ async fn embedded_callers_share_one_durable_action_binding() {
     assert_eq!(replay.id(), first.id());
     assert_eq!(replay.wait().await.unwrap(), expected);
     assert!(!socket.sent().iter().any(|f| f.action == "dock"));
+}
+
+#[tokio::test]
+async fn original_offline_claim_resumes_once_after_attachment() {
+    let (sdk, _, id, socket) = script_bot().await;
+    let original = sdk.service();
+    let account = original
+        .get_session(id)
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .spacemolt_account
+        .clone()
+        .unwrap();
+    let run = prayer_actions::RunId("queued".into());
+    let claim = original
+        .try_acquire_action_lane(id, run.clone())
+        .await
+        .unwrap();
+    original
+        .submit_action_batch(
+            id,
+            &claim,
+            crate::action_envelopes(&run, vec![Action::Wait { ticks: 0 }]),
+        )
+        .await
+        .unwrap();
+    let record = super::super::load_runtime_sessions(&original.options.session_state_path)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let mut options = PrayerSdkOptions::new(
+        Arc::new(crate::SpacemoltClient::default()),
+        "http://example.invalid",
+    )
+    .with_state_directory(std::env::temp_dir().join(Uuid::new_v4().to_string()));
+    options.runtime.local_auth_bypass = false;
+    options.runtime.script_wait_override = Some(Duration::ZERO);
+    let cold = PrayerSdk::new(options);
+    let service = cold.service();
+    assert_eq!(
+        service.restore_persisted_session(record).await.unwrap(),
+        Some(id)
+    );
+    assert!(!service.resume_attached_runner(id).await.unwrap());
+    let (created, attached) = service
+        .attach_connected_owned_spacemolt_accounts(vec![account], "http://example.invalid".into())
+        .await
+        .unwrap();
+    assert_eq!((created, attached), (0, vec![id]));
+    let (a, b) = tokio::join!(
+        service.resume_attached_runner(id),
+        service.resume_attached_runner(id)
+    );
+    assert_ne!(a.unwrap(), b.unwrap());
+    let handle = cold
+        .bot("test")
+        .await
+        .unwrap()
+        .action_run(run)
+        .await
+        .unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(4), handle.wait())
+            .await
+            .unwrap()
+            .unwrap(),
+        ActionRunOutcome::Succeeded
+    ));
+    assert!(!service.resume_attached_runner(id).await.unwrap());
+    assert_eq!(
+        socket
+            .sent()
+            .iter()
+            .filter(|f| f.action == "deposit")
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn exact_player_and_bulk_receipts_only() {
+    use prayer_actions::{TransferEndpoint as E, TransferItem, TransferSubject as S};
+    use serde_json::json;
+    let (sdk, bot, _, socket) = bot_with_job_response("hold", Value::Null).await;
+    let _run = bot.start_actions([gift()]).await.unwrap();
+    let request = socket.wait_for_action("deposit").await;
+    let mut effect = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .dispatch
+        .unwrap();
+    let evidence = |details: Value| RawFrame {
+        kind: "result".into(),
+        request_id: request.request_id.clone(),
+        payload: Some(json!({"result":"ok","structuredContent":{"details":details}})),
+    };
+    let gift = json!({"action":"send_gift","recipient":"sample","base_id":"base","source":"cargo","credits_sent":7});
+    assert_eq!(effect.transfer_proof(&evidence(gift.clone())), None);
+    effect.base_id = Some("base".into());
+    let Action::Transfer(intent) = &mut effect.action.action else {
+        panic!()
+    };
+    intent.to = E::Player("sample".into());
+    effect.arguments.as_mut().unwrap()["target"] = "sample".into();
+    assert_eq!(effect.transfer_proof(&evidence(gift.clone())), Some(true));
+    for (field, value) in [
+        ("recipient", json!("other")),
+        ("base_id", json!("other")),
+        ("source", json!("storage")),
+        ("credits_sent", json!(8)),
+        ("item_id", json!("ore")),
+    ] {
+        let mut wrong = gift.clone();
+        wrong[field] = value;
+        assert_eq!(effect.transfer_proof(&evidence(wrong)), None)
+    }
+    let Action::Transfer(intent) = &mut effect.action.action else {
+        panic!()
+    };
+    intent.to = E::Storage;
+    intent.subject = S::Items {
+        items: vec![
+            TransferItem {
+                id: "ore".into(),
+                quantity: 2,
+            },
+            TransferItem {
+                id: "ice".into(),
+                quantity: 3,
+            },
+        ],
+    };
+    effect.arguments = Some(
+        json!({"source":"cargo","target":"self","items":[{"item_id":"ore","quantity":2},{"item_id":"ice","quantity":3}]}),
+    );
+    let bulk = json!({"action":"bulk_deposit","target":"self","requested":2,"succeeded":2,"failed":0,"results":[{"item_id":"ice","quantity":3,"success":true},{"item_id":"ore","quantity":2,"success":true}]});
+    assert_eq!(effect.transfer_proof(&evidence(bulk.clone())), Some(true));
+    for (field, value) in [
+        ("quantity", json!(4)),
+        ("item_id", json!("ore")),
+        ("success", json!(false)),
+        ("result", json!({"pending":true})),
+        ("error", json!("failure")),
+    ] {
+        let mut wrong = bulk.clone();
+        wrong["results"][0][field] = value;
+        assert_eq!(effect.transfer_proof(&evidence(wrong)), None)
+    }
 }

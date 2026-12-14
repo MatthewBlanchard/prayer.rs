@@ -2,7 +2,7 @@ import { PrayerAbortError, PrayerApiError, PrayerConnectionError, PrayerTimeoutE
 import type { ErrorEnvelope } from "./generated/types.js";
 
 export interface RequestOptions { followRecovery?: boolean; signal?: AbortSignal; timeoutMs?: number }
-export interface TransportOptions { baseUrl: string; token?: string; fetch?: typeof globalThis.fetch; timeoutMs?: number; signal?: AbortSignal; headers?: Record<string, string> }
+export interface TransportOptions { startupTimeoutMs?: number; baseUrl: string; token?: string; fetch?: typeof globalThis.fetch; timeoutMs?: number; signal?: AbortSignal; headers?: Record<string, string> }
 
 export class Transport {
   private readonly fetcher: typeof globalThis.fetch;

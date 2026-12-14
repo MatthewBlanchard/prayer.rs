@@ -18,6 +18,9 @@ use std::{
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[derive(Clone)]
+pub(crate) struct Probe;
+
 pub const HANDLER_SCHEMA: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Revision {
@@ -76,7 +79,13 @@ impl ApiOwner {
             .phase
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| SdkError::InvalidRuntimeState("owner already initialized".into()))?;
-        let result = restore.await;
+        let result = if self.stores_ready().await {
+            restore.await
+        } else {
+            Err(SdkError::InvalidRuntimeState(
+                "admission store unavailable".into(),
+            ))
+        };
         self.0
             .phase
             .store(if result.is_ok() { 2 } else { 3 }, Ordering::Release);
@@ -155,6 +164,73 @@ impl ApiOwner {
         *serving = (revision.clone(), candidate);
         Ok(revision)
     }
+    /// Select a compiled local read policy. The shared core retains all writes.
+    pub async fn profile(
+        &self,
+        expected: &Revision,
+        compact: bool,
+    ) -> Result<Revision, &'static str> {
+        self.replace(
+            expected,
+            if compact { "compact" } else { "standard" }.into(),
+            HANDLER_SCHEMA,
+            Duration::from_secs(2),
+            move |base| async move {
+                if !compact {
+                    return Ok(base);
+                }
+                Ok(base.layer(axum::middleware::from_fn(
+                    |request: Request, next: axum::middleware::Next| async move {
+                        let head = request.method() == axum::http::Method::GET
+                            && request.uri().path() == "/api/v1/meta"
+                            && request
+                                .headers()
+                                .get("prefer")
+                                .is_some_and(|v| v == "return=minimal");
+                        let response = next.run(request).await;
+                        if head && response.status().is_success() {
+                            let (mut parts, _) = response.into_parts();
+                            parts.status = StatusCode::NO_CONTENT;
+                            parts.headers.remove("content-length");
+                            Response::from_parts(parts, Body::empty())
+                        } else {
+                            response
+                        }
+                    },
+                )))
+            },
+        )
+        .await
+    }
+    async fn stores_ready(&self) -> bool {
+        let admin = self.0.sdk.administration();
+        if !matches!(
+            tokio::task::spawn_blocking(move || admin.validate_journals()).await,
+            Ok(Ok(()))
+        ) {
+            return false;
+        }
+        for path in ["/api/v1/meta", "/health"] {
+            let probe = Request::builder()
+                .uri(path)
+                .extension(Probe)
+                .body(Body::empty())
+                .unwrap();
+            if !self
+                .0
+                .core
+                .clone()
+                .oneshot(probe)
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+            {
+                return false;
+            }
+        }
+        true
+    }
     pub fn router(&self) -> Router {
         let owner = self.clone();
         Router::new().fallback(move |request: Request| {
@@ -168,6 +244,7 @@ impl ApiOwner {
         let ready = phase == 2;
         let mut response = match request.uri().path() {
             "/ready" => {
+                let ready = ready && self.stores_ready().await;
                 let status = if ready {
                     StatusCode::OK
                 } else {

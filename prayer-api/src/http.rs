@@ -20,30 +20,80 @@ use sha2::{Digest, Sha256};
 #[derive(Clone)]
 struct MutationIdempotency {
     directory: std::path::PathBuf,
-    flights: Arc<tokio::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>>,
+    admin: Arc<PrayerAdministration>,
+    gate: Arc<tokio::sync::Mutex<Option<AdminCheckpoint>>>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct AdminCheckpoint {
+    state: serde_json::Value,
+    outcomes: HashMap<String, MutationJournal>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct MutationJournal {
     fingerprint: [u8; 32],
     response: Option<CachedMutation>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct CachedMutation {
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
 }
 
-impl MutationJournal {
+impl AdminCheckpoint {
+    fn load(
+        dir: &std::path::Path,
+        admin: &PrayerAdministration,
+        apply: bool,
+    ) -> std::io::Result<Self> {
+        use std::io::Error;
+        let mut checkpoint = Self {
+            state: admin.admin_snapshot()?,
+            outcomes: HashMap::new(),
+        };
+        std::fs::create_dir_all(dir)?;
+        let probe = dir.join(format!("{}.tmp", Uuid::new_v4()));
+        std::fs::File::create_new(&probe)?;
+        std::fs::remove_file(probe)?;
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|v| v == "tmp") {
+                continue;
+            }
+            let bytes = std::fs::read(&path)?;
+            if path == dir.join("admin.json") {
+                let (digest, body): ([u8; 32], String) = serde_json::from_slice(&bytes)?;
+                if digest != <[u8; 32]>::from(Sha256::digest(body.as_bytes())) {
+                    return Err(Error::other("damaged admin checkpoint"));
+                }
+                checkpoint = serde_json::from_str(&body)?;
+                for (key, journal) in &checkpoint.outcomes {
+                    if key.len() != 64
+                        || journal.response.clone().and_then(cached_response).is_none()
+                    {
+                        return Err(Error::other("invalid outcome"));
+                    }
+                }
+            } else {
+                let _: MutationJournal = serde_json::from_slice(&bytes)?;
+            }
+        }
+        admin.restore_admin(checkpoint.state.clone(), apply)?;
+        Ok(checkpoint)
+    }
+
     fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
         let directory = path.parent().expect("journal parent");
         std::fs::create_dir_all(directory)?;
         let tmp = path.with_extension("tmp");
         let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&serde_json::to_vec(self)?)?;
+        let body = serde_json::to_string(self)?;
+        let digest: [u8; 32] = Sha256::digest(body.as_bytes()).into();
+        file.write_all(&serde_json::to_vec(&(digest, body))?)?;
         file.sync_all()?;
         std::fs::rename(tmp, path)?;
         #[cfg(unix)]
@@ -83,8 +133,11 @@ fn resource_router(
     directory: std::path::PathBuf,
 ) -> Router {
     let idempotency = MutationIdempotency {
+        gate: Arc::new(tokio::sync::Mutex::new(
+            AdminCheckpoint::load(&directory, &administration, true).ok(),
+        )),
         directory,
-        flights: Default::default(),
+        admin: administration.clone(),
     };
     Router::new()
         .route("/health", get(health))
@@ -165,7 +218,25 @@ async fn enforce_mutation_idempotency(
     request: Request<Body>,
     next: Next,
 ) -> Response {
+    if request.uri().path() == "/health" {
+        if request.extensions().get::<crate::owner::Probe>().is_some() {
+            let guard = state.gate.lock().await;
+            let Some(current) = guard.as_ref() else {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            };
+            let count = current.outcomes.len();
+            if !matches!(tokio::task::spawn_blocking(move||AdminCheckpoint::load(&state.directory,&state.admin,false)).await,Ok(Ok(c)) if c.outcomes.len()==count)
+            {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
+        return next.run(request).await;
+    }
     if !requires_idempotency(request.method(), request.uri().path()) {
+        let guard = state.gate.lock().await;
+        if guard.is_none() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         return next.run(request).await;
     }
     if request
@@ -211,29 +282,20 @@ async fn enforce_mutation_idempotency(
     let fingerprint = Sha256::digest(&body).into();
     let cache_key = format!("{:x}", Sha256::digest(format!("{method} {uri} {key}")));
     let path = state.directory.join(format!("{cache_key}.json"));
-    let flight = {
-        let mut flights = state.flights.lock().await;
-        flights.retain(|_, weak| weak.strong_count() > 0);
-        let flight = flights
-            .get(&cache_key)
-            .and_then(std::sync::Weak::upgrade)
-            .unwrap_or_default();
-        flights.insert(cache_key, Arc::downgrade(&flight));
-        flight
-    };
-    let _guard = flight.lock().await;
-    let unknown = || {
-        mutation_error(
-            StatusCode::CONFLICT,
-            "unresolved_effect",
-            "No durable result for the reserved mutation",
-        )
-    };
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            let Ok(record) = serde_json::from_slice::<MutationJournal>(&bytes) else {
-                return unknown();
-            };
+    // The task retains exclusive ownership through durable commit even on client disconnect.
+    tokio::spawn(async move {
+        let unknown = || {
+            mutation_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "checkpoint_failed",
+                "Admin checkpoint unavailable",
+            )
+        };
+        let mut guard = state.gate.lock().await;
+        let Some(checkpoint) = guard.as_mut() else {
+            return unknown();
+        };
+        if let Some(record) = checkpoint.outcomes.get(&cache_key) {
             if record.fingerprint != fingerprint {
                 return mutation_error(
                     StatusCode::CONFLICT,
@@ -243,49 +305,66 @@ async fn enforce_mutation_idempotency(
             }
             return record
                 .response
+                .clone()
                 .and_then(cached_response)
                 .unwrap_or_else(unknown);
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return unknown(),
-    }
-    let mut record = MutationJournal {
-        fingerprint,
-        response: None,
-    };
-    if record.save(&path).is_err() {
-        return mutation_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "checkpoint_failed",
-            "Mutation was not dispatched",
-        );
-    }
-    let request = Request::from_parts(parts, Body::from(body));
-    let response = next.run(request).await;
-    let (parts, body) = response.into_parts();
-    let body = match body.collect().await {
-        Ok(body) => body.to_bytes(),
-        Err(error) => {
+        // Old receipt-only files cannot establish that stock is still reserved.
+        if path.try_exists().unwrap_or(true) {
             return mutation_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "response_buffer_failed",
-                &error.to_string(),
-            )
+                StatusCode::CONFLICT,
+                "unresolved_effect",
+                "Legacy receipt lacks an atomic ledger",
+            );
         }
-    };
-    record.response = Some(CachedMutation {
-        status: parts.status.as_u16(),
-        headers: parts
-            .headers
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.as_bytes().to_vec()))
-            .collect(),
-        body: body.to_vec(),
-    });
-    if record.save(&path).is_err() {
-        return unknown();
-    }
-    Response::from_parts(parts, Body::from(body))
+        let mut record = MutationJournal {
+            fingerprint,
+            response: None,
+        };
+        let request = Request::from_parts(parts, Body::from(body));
+        let response = next.run(request).await;
+        let (parts, body) = response.into_parts();
+        let body = match body.collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(error) => {
+                return mutation_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "response_buffer_failed",
+                    &error.to_string(),
+                )
+            }
+        };
+        record.response = Some(CachedMutation {
+            status: parts.status.as_u16(),
+            headers: parts
+                .headers
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.as_bytes().to_vec()))
+                .collect(),
+            body: body.to_vec(),
+        });
+        let mut updated = checkpoint.clone();
+        updated.outcomes.insert(cache_key, record);
+        let path = state.directory.join("admin.json");
+        let admin = state.admin.clone();
+        let saved = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            updated.state = admin.admin_snapshot()?;
+            updated.save(&path)?;
+            Ok(updated)
+        })
+        .await;
+        match saved {
+            Ok(Ok(updated)) => *checkpoint = updated,
+            _ => {
+                let _ = state.admin.restore_admin(checkpoint.state.clone(), true);
+                *guard = None;
+                return unknown();
+            }
+        }
+        Response::from_parts(parts, Body::from(body))
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
 fn requires_idempotency(method: &Method, path: &str) -> bool {
@@ -667,6 +746,76 @@ mod tests {
             .expect("response body")
             .to_bytes();
         serde_json::from_slice(&bytes).expect("response json")
+    }
+
+    #[tokio::test]
+    async fn cold_inventory_replay_restores_stock_and_exact_transitions() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let cold = || async {
+            let sdk = prayer_sdk::sdk_from_options(
+                prayer_sdk::options_from_client(
+                    Arc::new(spacemolt_lib_rs::SpacemoltClient::default()),
+                    "http://example.invalid",
+                )
+                .with_state_directory(&dir),
+            );
+            sdk.inject_test_bot("bot-1", "sample").await.unwrap();
+            sdk.inject_market_depth();
+            resource_router(Arc::new(sdk.administration()), dir.join("admin"))
+        };
+        let request = |path: &str, key: &str, body: Value| {
+            Request::post(format!("/api/v1/admin/market-movements/{path}"))
+                .header("content-type", "application/json")
+                .header("idempotency-key", key)
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let reserve = |n, key| {
+            request(
+                "reservations",
+                key,
+                json!({"sessionId":"bot-1","kind":"sample","claims":[{"sourceKind":"market","ownerId":"market","locationId":"station","itemId":"ore","quantity":n}]}),
+            )
+        };
+        let post = |app: Router, req: Request<Body>| async move {
+            let r = app.oneshot(req).await.unwrap();
+            let status = r.status();
+            let body = response_json(r).await;
+            assert_eq!(status, 200, "{body}");
+            body
+        };
+        let accepted = post(cold().await, reserve(7, "one")).await;
+        assert_eq!(accepted["accepted"], true, "{accepted}");
+        let id = accepted["movement"]["movementId"].as_str().unwrap();
+        let list = || {
+            Request::get("/api/v1/admin/market-movements")
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            post(cold().await, list()).await["movements"][0],
+            accepted["movement"]
+        );
+        assert_eq!(post(cold().await, reserve(7, "one")).await, accepted);
+        assert_eq!(
+            post(cold().await, reserve(4, "two")).await["accepted"],
+            false
+        );
+        let start = || request(&format!("{id}/start"), "start", json!({}));
+        let running = post(cold().await, start()).await;
+        assert_eq!(running["status"], "running");
+        assert_eq!(post(cold().await, start()).await, running);
+        assert_eq!(post(cold().await, list()).await["movements"][0], running);
+        post(
+            cold().await,
+            request(&format!("{id}/complete"), "done", json!({})),
+        )
+        .await;
+        assert_eq!(
+            post(cold().await, reserve(4, "three")).await["accepted"],
+            true
+        );
     }
 
     #[tokio::test]

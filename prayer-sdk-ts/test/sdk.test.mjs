@@ -205,7 +205,7 @@ test("transport adds bearer authentication and caller headers", async () => {
 
 test("network failures become PrayerConnectionError", async () => {
   const fetch = async () => { throw new TypeError("offline"); };
-  await assert.rejects(() => Prayer.connect({ baseUrl: "http://test/", fetch }), PrayerConnectionError);
+  await assert.rejects(() => Prayer.connect({ baseUrl: "http://test/", fetch, startupTimeoutMs: 150 }), PrayerConnectionError);
 });
 
 test("default browser fetch is invoked with the global receiver", async () => {
@@ -232,7 +232,7 @@ test("request timeout aborts an unresponsive fetch", async () => {
       reject(init.signal.reason);
     }, { once: true });
   });
-  await assert.rejects(() => Prayer.connect({ baseUrl: "http://test/", fetch, timeoutMs: 5 }), PrayerTimeoutError);
+  await assert.rejects(() => Prayer.connect({ baseUrl: "http://test/", fetch, timeoutMs: 5, startupTimeoutMs: 150 }), PrayerTimeoutError);
 });
 
 test("caller abort remains distinct from timeout and transport failure", async () => {
@@ -412,4 +412,20 @@ test("deduplicates status and rechecks an uncertain receipt without another subm
   assert.equal(result.status,"succeeded");
   assert.deepEqual(events,["running","failed","succeeded"]);
   assert.equal(reads,5);
+});
+
+test("startup survives extended maintenance and cancels while backing off", async () => {
+  let count = 0;
+  const fetch = async () => {
+    if (++count < 7) throw new TypeError("maintenance");
+    return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
+  };
+  await Prayer.connect({baseUrl:"http://test/",fetch,startupTimeoutMs:10000});
+  assert.equal(count,7);
+  const controller = new AbortController();
+  count=0;
+  const connecting=Prayer.connect({baseUrl:"http://test/",fetch,signal:controller.signal});
+  setTimeout(()=>controller.abort(),20);
+  await assert.rejects(connecting,PrayerAbortError);
+  assert.equal(count,1);
 });
