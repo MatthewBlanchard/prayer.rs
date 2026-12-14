@@ -1556,16 +1556,29 @@ impl SessionStore {
         let Some(effect) = session.hold.clone() else {
             return Ok(());
         };
-        if session.pending_write.as_ref().is_some_and(|marker| {
-            marker["action"] != effect.operation
-                || marker.get("payload") != effect.arguments.as_ref()
-        }) {
-            return Ok(());
-        }
         let Some(claim) = effect.claim.as_ref() else {
             return Ok(());
         };
         let run = queue_owner_run_id(&claim.owner);
+        if let Some(marker) = &session.pending_write {
+            // Older markers carry no request ID. Require both the complete
+            // command and its separately journaled dispatch before retiring one.
+            let expected =
+                serde_json::json!({"action": effect.operation, "payload": effect.arguments});
+            if marker != &expected
+                || session.dispatch.is_some()
+                || effect.player_id.is_none()
+                || effect.player_id != session.bot_id.as_ref().map(ToString::to_string)
+                || effect.index.is_none_or(|index| {
+                    session.engine.action_run(&run)
+                        .is_none_or(|r| r.actions.get(index) != Some(&effect.action))
+                })
+                || self.read::<serde_json::Value>(id, "uncertain", &run.0)?
+                    != Some(serde_json::to_value(&effect).map_err(checkpoint_error)?)
+            {
+                return Ok(());
+            }
+        }
         let Some(frame) = self.proof(id, &effect)? else {
             return Ok(());
         };
@@ -1578,7 +1591,7 @@ impl SessionStore {
             if current.actions.get(index) != Some(&effect.action) || session.dispatch.is_some() {
                 return None;
             }
-            self.inventory_receipt(&effect, session.bot_id.as_ref(), &frame)
+            self.native_storage_receipt(&effect, session.bot_id.as_ref(), &frame)
         }) else {
             return Ok(());
         };
@@ -1587,6 +1600,11 @@ impl SessionStore {
             if !session
                 .engine
                 .reconcile_final_transfer(&run, &effect.action)?
+                && !(frame
+                    .payload
+                    .as_ref()
+                    .is_some_and(|p| p["command"] == "storage")
+                    && super::storage_receipts::stopped_transfer_prefix(session, &effect, &run))
             {
                 return Ok(());
             }
@@ -1686,13 +1704,22 @@ impl RuntimeService {
             progress.operation = Some(effect.operation.clone());
             progress.request_id = Some(effect.request_id);
             progress.interrupt = effect.interrupt;
-            if let prayer_actions::Action::Transfer(intent) = &effect.action.action {
+            if let prayer_actions::Action::Transfer(intent)
+                | prayer_actions::Action::TransferAt { transfer: intent, .. } = &effect.action.action
+            {
                 progress.transfer = Some(intent.clone());
+            }
+            if hold.is_some() && session.pending_write.is_some() {
+                // The marker is still unresolved even if a wire row exists.
+                return Ok(progress);
             }
             if let Some(frame) = self.session_store.proof(id, effect)? {
                 progress.native_success = effect.transfer_proof(&frame).or_else(|| {
-                    self.session_store
-                        .inventory_receipt(effect, session.bot_id.as_ref(), &frame)
+                    self.session_store.native_storage_receipt(
+                        effect,
+                        session.bot_id.as_ref(),
+                        &frame,
+                    )
                 });
                 if progress.native_success == Some(false)
                     && progress.reason == crate::ReceiptReason::Rejected

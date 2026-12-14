@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 #[doc(hidden)]
 pub mod administration;
+pub mod observations;
 pub mod intel;
 #[doc(hidden)]
 #[allow(dead_code)]

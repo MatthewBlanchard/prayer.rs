@@ -437,7 +437,7 @@ impl RuntimeService {
                                     .flatten()
                                     .and_then(|frame| {
                                         effect.synchronous_storage_proof(&frame).or_else(|| {
-                                            self.session_store.inventory_receipt(
+                                            self.session_store.native_storage_receipt(
                                                 effect,
                                                 session.bot_id.as_ref(),
                                                 &frame,

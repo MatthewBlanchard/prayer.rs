@@ -2841,3 +2841,48 @@ async fn compiled_recovery_drill() {
         start.elapsed()
     );
 }
+
+/// Apply the v1 authentication, request ID and body-size policy to a trusted
+/// embedding host's additional routes. Merge before handing the router to
+/// `ApiOwner::with_core` so extensions share its readiness and shutdown gate.
+/// Mutating actions must still use the keyed action-run API.
+pub fn protect_extension_routes(routes: Router) -> Router {
+    let auth = AuthState {
+        token: std::env::var("PRAYER_API_TOKEN")
+            .ok()
+            .filter(|token| !token.trim().is_empty()),
+    };
+    extension_routes(routes, auth)
+}
+
+fn extension_routes(routes: Router, auth: AuthState) -> Router {
+    routes
+        .layer(middleware::from_fn_with_state(auth, authorize))
+        .layer(middleware::from_fn(add_request_id))
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+}
+
+#[tokio::test]
+async fn extension_routes_require_the_same_token() {
+    use tower::ServiceExt;
+    let routes = extension_routes(
+        Router::new().route("/api/v1/example", get(|| async { "ok" })),
+        AuthState {
+            token: Some("example".into()),
+        },
+    );
+    for (header, status) in [
+        ("Bearer invalid", StatusCode::UNAUTHORIZED),
+        ("Bearer example", StatusCode::OK),
+    ] {
+        let request = axum::http::Request::builder()
+            .uri("/api/v1/example")
+            .header("authorization", header)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(
+            routes.clone().oneshot(request).await.unwrap().status(),
+            status
+        );
+    }
+}

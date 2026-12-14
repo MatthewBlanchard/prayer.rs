@@ -838,7 +838,10 @@ impl RuntimeEngine {
         else {
             return Ok(false);
         };
-        if !matches!(action.action, prayer_actions::Action::Transfer(_)) {
+        if !matches!(
+            action.action,
+            prayer_actions::Action::Transfer(_) | prayer_actions::Action::TransferAt { .. }
+        ) {
             return Ok(false);
         }
         if run.outcome.is_none() {

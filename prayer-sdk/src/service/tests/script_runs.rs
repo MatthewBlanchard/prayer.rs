@@ -55,7 +55,7 @@ async fn seeded_job_bot(
         loop {
             for request in server.sent().into_iter().skip(cursor) {
                 cursor += 1;
-                if request.action == "job_add" || request.action == "deposit" {
+                if matches!(request.action.as_str(), "job_add" | "deposit" | "withdraw") {
                     if kind == "hold" {
                         continue;
                     }
@@ -1119,6 +1119,15 @@ async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
         progress.request_id.map(|id| id.to_string())
     );
     let service = sdk.service();
+    let handle = service.get_session(id).await.unwrap();
+    let marker = {
+        let mut session = handle.lock().await;
+        let held = session.hold.as_ref().unwrap();
+        let marker = serde_json::json!({"action":held.operation, "payload":held.arguments});
+        session.pending_write = Some(marker.clone());
+        service.session_store.commit(id, &session).unwrap();
+        marker
+    };
     let lanes = service.options.session_state_path.with_extension("lanes");
     let backup = lanes.with_extension("backup");
     std::fs::rename(&lanes, &backup).unwrap();
@@ -1134,12 +1143,14 @@ async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
         .await
         .hold
         .is_some());
+    assert_eq!(handle.lock().await.pending_write.as_ref(), Some(&marker));
     std::fs::remove_file(&lanes).unwrap();
     std::fs::rename(backup, lanes).unwrap();
     assert!(matches!(
         run.status().await.unwrap(),
         RunStatus::Terminal(ActionRunOutcome::Succeeded)
     ));
+    assert!(handle.lock().await.pending_write.is_none());
     let next = bot
         .start_actions([Action::Wait { ticks: 0 }])
         .await
@@ -1753,7 +1764,7 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
     effect.ship_id = Some("ship".into());
     let sender = crate::BotId::from("test");
     let verify = |dispatch: &super::super::persistence::Dispatch, body: &Value| {
-        service.session_store.inventory_receipt(
+        service.session_store.native_storage_receipt(
             dispatch,
             Some(&sender),
             &RawFrame {
@@ -1975,6 +1986,83 @@ async fn storage_receipt_restores_the_original_inventory_run_once() {
         ActionRunOutcome::Succeeded
     ));
 
+    // Restore the same receipt against a pinned transfer. The on-disk
+    // envelope remains pinned, including when proof is missing or wrong.
+    for mode in [
+        "match",
+        "wrong_poi",
+        "wrong_marker",
+        "wrong_request",
+        "unknown_marker",
+    ] {
+        let cold = isolated_sdk();
+        let service = cold.service();
+        let mut saved = record.clone();
+        let dispatch = saved.dispatch.as_mut().unwrap();
+        let Action::Transfer(transfer) = dispatch.action.action.clone() else {
+            unreachable!()
+        };
+        dispatch.action.action = Action::TransferAt {
+            poi: "poi_home".into(),
+            transfer,
+        };
+        let execution = saved.execution.as_mut().unwrap();
+        execution.scheduler.running.as_mut().unwrap().envelope = dispatch.action.clone();
+        execution.action_run.as_mut().unwrap().actions[0] = dispatch.action.clone();
+        let mut marker = json!({"action":dispatch.operation,"payload":dispatch.arguments});
+        if mode == "wrong_marker" {
+            marker["payload"]["quantity"] = json!(3);
+        }
+        if mode == "unknown_marker" {
+            marker["request_id"] = json!("different");
+        }
+        saved.pending_write = Some(marker.clone());
+        let mut frame = proof.clone();
+        frame.payload.as_mut().unwrap()["result"]["location"]["poi_id"] =
+            json!(if mode == "wrong_poi" {
+                "elsewhere"
+            } else {
+                "poi_home"
+            });
+        if mode == "wrong_request" {
+            frame.request_id = Some(Uuid::new_v4().to_string());
+        }
+        service
+            .session_store
+            .archive(id, "wire", frame.request_id.as_deref().unwrap(), &frame)
+            .unwrap();
+        service.restore_persisted_session(saved).await.unwrap();
+        let found = cold
+            .bot("test")
+            .await
+            .unwrap()
+            .action_run(run.id().clone())
+            .await
+            .unwrap();
+        let status = found.status().await.unwrap();
+        let progress = found.progress(&status).await.unwrap();
+        let lane = service.get_session(id).await.unwrap();
+        let session = lane.lock().await;
+        if mode == "match" {
+            assert!(matches!(
+                status,
+                RunStatus::Terminal(ActionRunOutcome::Succeeded)
+            ));
+            assert!(session.pending_write.is_none() && session.hold.is_none());
+            assert_eq!(progress.native_success, Some(true));
+            assert!(progress.transfer.is_some());
+        } else {
+            assert_eq!(
+                progress.reason,
+                crate::ReceiptReason::UnknownEffect,
+                "{mode}"
+            );
+            assert_eq!(session.pending_write, Some(marker));
+            assert!(progress.native_success.is_none());
+            assert!(session.hold.is_some());
+        }
+    }
+
     let cold = isolated_sdk();
     let service = cold.service();
     service
@@ -2008,6 +2096,235 @@ async fn storage_receipt_restores_the_original_inventory_run_once() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn native_credit_receipts_match_the_exact_transfer_and_balance() {
+    use prayer_actions::{TransferEndpoint as E, TransferRequest, TransferSubject};
+    use serde_json::json;
+    let target = "0123456789abcdef0123456789abcdef";
+    for (from, to, verb, balance, details) in [
+        (
+            E::Cargo,
+            E::Faction,
+            "deposit",
+            13,
+            json!({"action":"faction_deposit_credits","amount":7,"player_credits":13,"faction_credits":32}),
+        ),
+        (
+            E::Faction,
+            E::Cargo,
+            "withdraw",
+            27,
+            json!({"action":"faction_withdraw_credits","amount":7,"player_credits":27,"faction_credits":18}),
+        ),
+        (
+            E::Cargo,
+            E::Player(target.into()),
+            "deposit",
+            13,
+            json!({"action":"send_gift","base_id":"base","recipient":"Guest","credits_sent":7,"wallet_remaining":13}),
+        ),
+    ] {
+        let (sdk, bot, id, socket) =
+            seeded_job_bot("hold", Value::Null, storage_test_state()).await;
+        let service = sdk.service();
+        let run = bot
+            .start_actions([Action::Transfer(TransferRequest {
+                from,
+                to,
+                subject: TransferSubject::Credits { quantity: 7 },
+            })])
+            .await
+            .unwrap();
+        let request = socket.wait_for_action(verb).await;
+        let effect = service
+            .get_session(id)
+            .await
+            .unwrap()
+            .lock()
+            .await
+            .dispatch
+            .clone()
+            .unwrap();
+        let actor = crate::BotId::from("test");
+        let frame = RawFrame {
+            kind: "action_result".into(),
+            request_id: request.request_id.clone(),
+            payload: Some(json!({"command":"storage","tick":9,"result":{
+                "details":details,"player":{"id":"test","faction_id":"group","credits":balance},
+                "location":{"docked_at":"base"},"cargo":[]}})),
+        };
+        let inspect = |frame: &RawFrame| {
+            service
+                .session_store
+                .native_storage_receipt(&effect, Some(&actor), frame)
+        };
+        if details["action"] == "send_gift" {
+            assert_eq!(inspect(&frame), None);
+            let peer = service.create_session();
+            {
+                let lane = service.get_session(peer).await.unwrap();
+                let mut s = lane.lock().await;
+                s.bot_id = Some(crate::BotId::from(target));
+                s.spacemolt_account_selector = Some("Guest".into());
+            }
+            service.persist_required(peer).await.unwrap();
+        }
+        assert_eq!(inspect(&frame), Some(true));
+        for (key, value) in [
+            ("amount", json!(99)),
+            ("credits_sent", json!(8)),
+            ("action", json!("deposit_items")),
+            ("player_credits", json!(1)),
+            ("wallet_remaining", json!(-1)),
+            ("faction_credits", json!(-1)),
+        ] {
+            let mut wrong = frame.clone();
+            wrong.payload.as_mut().unwrap()["result"]["details"][key] = value;
+            assert_eq!(inspect(&wrong), None, "{key}");
+        }
+        let mut wrong = frame.clone();
+        wrong.payload.as_mut().unwrap()["result"]["player"]["credits"] = json!(8);
+        assert_eq!(inspect(&wrong), None);
+        socket.server_send(frame);
+        let outcome = tokio::time::timeout(Duration::from_secs(4), run.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(outcome, ActionRunOutcome::Succeeded),
+            "{outcome:?}"
+        );
+        let progress = run.progress(&RunStatus::Terminal(outcome)).await.unwrap();
+        assert_eq!(progress.native_success, Some(true));
+        assert_eq!(
+            progress.request_id.unwrap().to_string(),
+            request.request_id.unwrap()
+        );
+    }
+}
+
+fn storage_test_state() -> Value {
+    serde_json::json!({
+        "player":{"id":"test","username":"test","credits":20,"faction_id":"group"},
+        "ship":{"id":"ship","fuel":50,"max_fuel":50,"cargo_capacity":20,"cargo_used":2},
+        "location":{"system_id":"alpha","poi_id":"poi_home","docked_at":"base"},
+        "cargo":[{"item_id":"ore","quantity":2,"size":1}]
+    })
+}
+
+#[tokio::test]
+async fn late_storage_receipt_settles_only_the_stopped_prefix() {
+    use prayer_actions::{TransferEndpoint as E, TransferRequest, TransferSubject as S};
+    use serde_json::json;
+    let deposit = |id: &str| {
+        Action::Transfer(TransferRequest {
+            from: E::Cargo,
+            to: E::Storage,
+            subject: S::Item {
+                id: id.into(),
+                quantity: Some(2),
+            },
+        })
+    };
+    let draw = Action::Transfer(TransferRequest {
+        from: E::Faction,
+        to: E::Cargo,
+        subject: S::Credits { quantity: 7 },
+    });
+    let send = Action::Transfer(TransferRequest {
+        from: E::Cargo,
+        to: E::Player("Guest".into()),
+        subject: S::Credits { quantity: 7 },
+    });
+    for (actions, verb, result, settled) in [
+        (
+            vec![draw.clone(), send],
+            "withdraw",
+            json!({
+            "details":{"action":"faction_withdraw_credits","amount":7,"player_credits":27,"faction_credits":18},
+            "player":{"id":"test","faction_id":"group","credits":27},
+            "location":{"docked_at":"base"},"cargo":[]}),
+            true,
+        ),
+        (
+            vec![deposit("ore"), deposit("ice")],
+            "deposit",
+            json!({
+            "details":{"action":"deposit_items","item_id":"ore","quantity":2,"storage_total":3,"cargo_remaining":0,"cargo_space":20},
+            "ship":{"id":"ship","cargo_capacity":20,"cargo_used":0},
+            "location":{"docked_at":"base"},"cargo":[]}),
+            true,
+        ),
+        (
+            vec![draw, Action::Wait { ticks: 1 }],
+            "withdraw",
+            json!({
+            "details":{"action":"faction_withdraw_credits","amount":7,"player_credits":27,"faction_credits":18},
+            "player":{"id":"test","faction_id":"group","credits":27},
+            "location":{"docked_at":"base"},"cargo":[]}),
+            false,
+        ),
+    ] {
+        let (sdk, bot, id, socket) =
+            seeded_job_bot("hold", Value::Null, storage_test_state()).await;
+        let run = bot.start_actions(actions).await.unwrap();
+        let request = socket.wait_for_action(verb).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(4), run.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(
+                &outcome,
+                ActionRunOutcome::Failed {
+                    action_index: 0,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        let original = RunStatus::Terminal(outcome);
+        assert_eq!(
+            run.progress(&original).await.unwrap().reason,
+            crate::ReceiptReason::UnknownEffect
+        );
+        socket.server_send(RawFrame {
+            kind: "action_result".into(),
+            request_id: request.request_id.clone(),
+            payload: Some(json!({"command":"storage","tick":19,"result":result})),
+        });
+        let current = run.status().await.unwrap();
+        assert_eq!(current, original);
+        let progress = run.progress(&current).await.unwrap();
+        assert_eq!(
+            progress.request_id.unwrap().to_string(),
+            request.request_id.unwrap()
+        );
+        assert_eq!(progress.action_index, Some(0));
+        assert_eq!(progress.native_success, Some(true));
+        assert_eq!(
+            progress.disposition,
+            if settled {
+                crate::Disposition::Stop
+            } else {
+                crate::Disposition::Reconcile
+            }
+        );
+        let lane = sdk.service().get_session(id).await.unwrap();
+        let session = lane.lock().await;
+        assert_eq!(session.hold.is_none(), settled);
+        assert!(session.engine.scheduler_snapshot().pending.is_empty());
+        assert_eq!(
+            socket
+                .sent()
+                .iter()
+                .filter(|f| matches!(f.action.as_str(), "deposit" | "withdraw"))
+                .count(),
+            1
+        );
+    }
 }
 
 #[tokio::test]
