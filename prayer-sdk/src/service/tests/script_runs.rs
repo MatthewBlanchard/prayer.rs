@@ -22,17 +22,26 @@ async fn bot_with_job_response(
     kind: &'static str,
     payload: serde_json::Value,
 ) -> (PrayerSdk, BotHandle, Uuid, TestSocket) {
-    let sdk = isolated_sdk();
-    let id = sdk.service().create_session();
-    let (account, socket) = seeded_test_account_with_socket(
-        None,
+    seeded_job_bot(
+        kind,
+        payload,
         serde_json::json!({
             "player":{"id":"test","username":"test"},
             "ship":{"id":"ship","fuel":100,"max_fuel":100},
             "location":{"system_id":"alpha","poi_id":"poi_home","docked_at":"base"}
         }),
     )
-    .await;
+    .await
+}
+
+async fn seeded_job_bot(
+    kind: &'static str,
+    payload: Value,
+    state: Value,
+) -> (PrayerSdk, BotHandle, Uuid, TestSocket) {
+    let sdk = isolated_sdk();
+    let id = sdk.service().create_session();
+    let (account, socket) = seeded_test_account_with_socket(None, state.clone()).await;
     let session = sdk.service().get_session(id).await.unwrap();
     {
         let mut session = session.lock().await;
@@ -69,6 +78,7 @@ async fn bot_with_job_response(
                     continue;
                 }
                 let response = match request.action.as_str() {
+                    "get_status" => state.clone(),
                     "list_ships" => serde_json::json!({
                         "active_ship_class":"test","active_ship_id":"ship","count":1,
                         "ships":[{"ship_id":"ship","class_id":"test","is_active":true}]
@@ -1726,4 +1736,276 @@ async fn crossing_buy_validates_withdrawal_without_completing_parent() {
             }
         );
     }
+}
+
+#[tokio::test]
+async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
+    use prayer_actions::{TransferEndpoint as E, TransferRequest, TransferSubject};
+    use serde_json::json;
+
+    let (sdk, bot, id, socket) = bot_with_job_response("hold", Value::Null).await;
+    let run = bot.start_actions([gift()]).await.unwrap();
+    socket.wait_for_action("deposit").await;
+    let service = sdk.service();
+    let handle = service.get_session(id).await.unwrap();
+    let mut effect = handle.lock().await.dispatch.clone().unwrap();
+    effect.base_id = Some("base".into());
+    effect.ship_id = Some("ship".into());
+    let sender = crate::BotId::from("test");
+    let verify = |dispatch: &super::super::persistence::Dispatch, body: &Value| {
+        service.session_store.inventory_receipt(
+            dispatch,
+            Some(&sender),
+            &RawFrame {
+                kind: "action_result".into(),
+                request_id: Some(effect.request_id.to_string()),
+                payload: Some(body.clone()),
+            },
+        )
+    };
+    let item = TransferSubject::Item {
+        id: "ore".into(),
+        quantity: Some(2),
+    };
+    for (endpoint, target, prefix) in [
+        (E::Storage, "self", ""),
+        (E::Faction, "faction", "faction_"),
+    ] {
+        let mut dispatch = effect.clone();
+        dispatch.operation = "spacemolt_storage/withdraw".into();
+        dispatch.arguments = Some(json!({"target":target,"item_id":"ore","quantity":2}));
+        dispatch.action.action = Action::Transfer(TransferRequest {
+            from: endpoint.clone(),
+            to: E::Cargo,
+            subject: item.clone(),
+        });
+        let mut frame = json!({"command":"storage","tick":20,"result":{
+            "location":{"docked_at":"base","resources":[],"nearby_players":[]},
+            "ship":{"id":"ship","cargo_used":8,"cargo_capacity":20,"crew_efficiency":1},
+            "cargo":[{"item_id":"ore","quantity":2,"size":4}],
+            "details":{"action":format!("{prefix}withdraw_items"),"item_id":"ore","quantity":2,
+                "storage_remaining":0,"cargo_total":2,"cargo_space":12}
+        }});
+        assert_eq!(verify(&dispatch, &frame), Some(true));
+        for (path, value) in [
+            ("/tick", json!(-1)),
+            ("/command", json!("other")),
+            ("/result/location/docked_at", json!("elsewhere")),
+            ("/result/ship/id", json!("other")),
+            ("/result/details/action", json!("deposit_items")),
+            ("/result/details/quantity", json!(1)),
+            ("/result/details/item_id", json!("ice")),
+            ("/result/details/cargo_total", json!(3)),
+            ("/result/details/cargo_space", json!(11)),
+            ("/result/details/storage_remaining", json!(-1)),
+            ("/result/cargo/0/size", json!(5)),
+            ("/result/cargo/0/size", json!("4")),
+            ("/result/cargo/0/size", json!(-1)),
+            ("/result/cargo/0/quantity", json!(0)),
+        ] {
+            let mut bad = frame.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert_eq!(verify(&dispatch, &bad), None, "{path}");
+        }
+        for stack in [
+            json!({"item_id":"ore","quantity":2}),
+            json!({"item_id":"ice","quantity":1,"size":1}),
+            json!({"item_id":"ice","quantity":3,"size":i64::MAX}),
+            json!({"item_id":"ice","quantity":2,"size":i64::MAX}),
+        ] {
+            let mut bad = frame.clone();
+            bad["result"]["cargo"].as_array_mut().unwrap().push(stack);
+            assert_eq!(verify(&dispatch, &bad), None);
+        }
+        frame["result"]["cargo"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("size");
+        assert_eq!(verify(&dispatch, &frame), Some(true));
+        dispatch.operation = "spacemolt_storage/deposit".into();
+        dispatch.action.action = Action::Transfer(TransferRequest {
+            from: E::Cargo,
+            to: endpoint,
+            subject: item.clone(),
+        });
+        dispatch.arguments.as_mut().unwrap()["source"] = json!("cargo");
+        frame["result"]["details"] = json!({"action":format!("{prefix}deposit_items"),
+            "item_id":"ore","quantity":2,"cargo_remaining":0,"storage_total":2,"cargo_space":12});
+        assert_eq!(verify(&dispatch, &frame), None);
+        frame["result"]["cargo"] = json!([]);
+        assert_eq!(verify(&dispatch, &frame), Some(true));
+        frame["result"]["cargo"] = json!([{"item_id":"ice","quantity":2,"size":5}]);
+        assert_eq!(verify(&dispatch, &frame), None);
+    }
+
+    let mut gift_dispatch = effect.clone();
+    gift_dispatch.action.action = Action::Transfer(TransferRequest {
+        from: E::Cargo,
+        to: E::Player("Guest".into()),
+        subject: item.clone(),
+    });
+    gift_dispatch.arguments =
+        Some(json!({"target":"Guest","source":"cargo","item_id":"ore","quantity":2}));
+    let mut gift_frame = json!({"command":"storage","tick":10,"result":{
+        "player":{"id":"test"},"location":{"docked_at":"base"},"cargo":[],
+        "ship":{"id":"ship","cargo_capacity":20,"cargo_used":0},
+        "details":{"action":"send_gift","base_id":"base","item_id":"ore","quantity":2,"recipient":"Guest"}
+    }});
+    assert_eq!(verify(&gift_dispatch, &gift_frame), Some(true));
+    gift_frame["result"]["details"]["recipient"] = json!("Other");
+    assert_eq!(verify(&gift_dispatch, &gift_frame), None);
+
+    let target = "0123456789abcdef0123456789abcdef";
+    let mut dispatch = effect.clone();
+    dispatch.action.action = Action::Transfer(TransferRequest {
+        from: E::Storage,
+        to: E::Player(target.into()),
+        subject: item,
+    });
+    dispatch.arguments =
+        Some(json!({"target":target,"source":"storage","item_id":"ore","quantity":2}));
+    let mut body = json!({"command":"storage","tick":10,"result":{
+        "player":{"id":"test","credits":50},"location":{"docked_at":"base"},"cargo":[],
+        "details":{"action":"send_gift","base_id":"base","source":"storage",
+                   "item_id":"ore","quantity":2,"recipient":"Guest"}
+    }});
+    assert_eq!(verify(&dispatch, &body), None);
+    let recipient = service.create_session();
+    let lane = service.get_session(recipient).await.unwrap();
+    {
+        let mut session = lane.lock().await;
+        session.bot_id = Some(crate::BotId::from(target));
+        session.label = "Guest".into();
+    }
+    service.persist_required(recipient).await.unwrap();
+    assert_eq!(verify(&dispatch, &body), None);
+    lane.lock().await.spacemolt_account_selector = Some("Guest".into());
+    service.persist_required(recipient).await.unwrap();
+    assert_eq!(verify(&dispatch, &body), Some(true));
+    body["result"]["details"]["storage_remaining"] = json!(12);
+    assert_eq!(verify(&dispatch, &body), Some(true));
+    for (path, value) in [
+        ("/result/details/storage_remaining", json!(-1)),
+        ("/result/details/recipient", json!("Other")),
+        ("/result/details/source", json!("cargo")),
+        ("/result/player/id", json!("other")),
+        ("/result/details/base_id", json!("elsewhere")),
+        ("/result/details/item_id", json!("credits")),
+    ] {
+        let mut wrong = body.clone();
+        *wrong.pointer_mut(path).unwrap() = value;
+        assert_eq!(verify(&dispatch, &wrong), None);
+    }
+    let mut pending = body.clone();
+    pending["pending"] = json!(true);
+    assert_eq!(verify(&dispatch, &pending), None);
+    let mut wrong = dispatch.clone();
+    wrong.interrupt = true;
+    assert_eq!(verify(&wrong, &body), None);
+    wrong = dispatch.clone();
+    wrong.player_id = Some("other".into());
+    assert_eq!(verify(&wrong, &body), None);
+    wrong = dispatch.clone();
+    wrong.arguments.as_mut().unwrap()["target"] = json!("Guest");
+    assert_eq!(verify(&wrong, &body), None);
+    wrong = dispatch.clone();
+    wrong.request_id = Uuid::new_v4();
+    assert_eq!(verify(&wrong, &body), None);
+    let other = service.create_session();
+    service
+        .get_session(other)
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .spacemolt_account_selector = Some("guest".into());
+    service.persist_required(other).await.unwrap();
+    assert_eq!(verify(&dispatch, &body), None);
+    run.cancel("done").await.unwrap();
+}
+
+#[tokio::test]
+async fn storage_receipt_restores_the_original_inventory_run_once() {
+    use prayer_actions::{TransferEndpoint, TransferRequest, TransferSubject};
+    use serde_json::json;
+    let (sdk, bot, id, server) = seeded_job_bot(
+        "hold",
+        Value::Null,
+        json!({
+            "player":{"id":"test","username":"test","credits":20},
+            "ship":{"id":"ship","fuel":50,"max_fuel":50,"cargo_capacity":20,"cargo_used":2},
+            "location":{"system_id":"alpha","poi_id":"poi_home","docked_at":"base"},
+            "cargo":[{"item_id":"ore","quantity":2,"size":1}]
+        }),
+    )
+    .await;
+    let run = bot
+        .start_actions([Action::Transfer(TransferRequest {
+            from: TransferEndpoint::Cargo,
+            to: TransferEndpoint::Storage,
+            subject: TransferSubject::Item {
+                id: "ore".into(),
+                quantity: Some(2),
+            },
+        })])
+        .await
+        .unwrap();
+    let sent = tokio::time::timeout(Duration::from_secs(3), server.wait_for_action("deposit"))
+        .await
+        .unwrap();
+    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let proof = RawFrame {
+        kind: "action_result".into(),
+        request_id: sent.request_id.clone(),
+        payload: Some(json!({"command":"storage","tick":21,"result":{
+            "location":{"docked_at":"base"},"ship":{"id":"ship","cargo_capacity":20,"cargo_used":0},
+            "cargo":[],"details":{"action":"deposit_items","item_id":"ore","quantity":2,
+                "storage_total":2,"cargo_remaining":0,"cargo_space":20}
+        }})),
+    };
+    server.server_send(proof.clone());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), run.wait())
+            .await
+            .unwrap()
+            .unwrap(),
+        ActionRunOutcome::Succeeded
+    ));
+
+    let cold = isolated_sdk();
+    let service = cold.service();
+    service
+        .session_store
+        .archive(id, "wire", sent.request_id.as_deref().unwrap(), &proof)
+        .unwrap();
+    service.restore_persisted_session(record).await.unwrap();
+    let found = cold
+        .bot("test")
+        .await
+        .unwrap()
+        .action_run(run.id().clone())
+        .await
+        .unwrap();
+    let status = found.status().await.unwrap();
+    assert!(matches!(
+        status,
+        RunStatus::Terminal(ActionRunOutcome::Succeeded)
+    ));
+    let progress = found.progress(&status).await.unwrap();
+    assert_eq!(progress.native_success, Some(true));
+    assert_eq!(
+        progress.request_id.unwrap().to_string(),
+        sent.request_id.unwrap()
+    );
+    assert_eq!(
+        server
+            .sent()
+            .iter()
+            .filter(|f| f.action == "deposit")
+            .count(),
+        1
+    );
 }

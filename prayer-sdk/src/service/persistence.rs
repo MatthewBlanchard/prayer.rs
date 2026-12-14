@@ -245,7 +245,7 @@ impl Dispatch {
         lowered.transfer_proof(frame)
     }
 
-    fn valid_delta(&self, result: &serde_json::Value) -> bool {
+    pub(super) fn valid_delta(&self, result: &serde_json::Value) -> bool {
         use spacemolt_lib_rs::schema::{V2GameStateCargoItem, V2GameStatePlayer, V2GameStateShip};
         fn typed<T: serde::de::DeserializeOwned + serde::Serialize>(v: &serde_json::Value) -> bool {
             serde_json::from_value::<T>(v.clone())
@@ -440,7 +440,7 @@ impl Dispatch {
         self.typed_transfer(command, result.get("details")?)
     }
 
-    fn typed_transfer(&self, command: &str, d: &serde_json::Value) -> Option<bool> {
+    pub(super) fn typed_transfer(&self, command: &str, d: &serde_json::Value) -> Option<bool> {
         use prayer_actions::{Action, TransferEndpoint as E, TransferSubject as S};
         use spacemolt_lib_rs::schema::*;
         let Action::Transfer(intent) = &self.action.action else {
@@ -1559,7 +1559,14 @@ impl SessionStore {
         if effect.interrupt {
             return Ok(());
         }
-        let Some(success) = effect.transfer_proof(&frame) else {
+        let Some(success) = effect.transfer_proof(&frame).or_else(|| {
+            let index = effect.index?;
+            let current = session.engine.action_run(&run)?;
+            if current.actions.get(index) != Some(&effect.action) || session.dispatch.is_some() {
+                return None;
+            }
+            self.inventory_receipt(&effect, session.bot_id.as_ref(), &frame)
+        }) else {
             return Ok(());
         };
         let before = session.engine.execution_checkpoint()?;
@@ -1665,7 +1672,10 @@ impl RuntimeService {
                 progress.transfer = Some(intent.clone());
             }
             if let Some(frame) = self.session_store.proof(id, effect)? {
-                progress.native_success = effect.transfer_proof(&frame);
+                progress.native_success = effect.transfer_proof(&frame).or_else(|| {
+                    self.session_store
+                        .inventory_receipt(effect, session.bot_id.as_ref(), &frame)
+                });
                 if progress.native_success == Some(false)
                     && progress.reason == crate::ReceiptReason::Rejected
                 {
