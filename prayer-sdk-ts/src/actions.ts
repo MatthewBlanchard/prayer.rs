@@ -59,6 +59,8 @@ const unit = <T extends UnitActionType>(type: T) => (): Action => action(type);
 /** Complete helper catalog for the canonical prayer-actions wire shape. */
 export const actions = {
   undock, dock, wait, mine, go,
+  directGo: requested("direct_go"), mineAt: requested("mine_at"), transferAt: requested("transfer_at"),
+  interactPoi: unit("interact_poi"), payBounty: requested("pay_bounty"),
   halt: unit("halt"),
   transfer: requested("transfer"), setHome: unit("set_home"), find: requested("find"), survey: unit("survey"),
   attack: requested("attack"), scan: nullableRequested("scan"), cloak: requested("cloak"), hunt: requested("hunt"), prepayTax: requested("prepay_tax"),
@@ -77,7 +79,7 @@ export const actions = {
   listShipForSale: requested("list_ship_for_sale"), refitShip: unit("refit_ship"), cancelCommission: requested("cancel_commission"), supplyCommission: requested("supply_commission"),
   cancelShipListing: requested("cancel_ship_listing"), placeShipBuyOrder: requested("place_ship_buy_order"), cancelShipBuyOrder: requested("cancel_ship_buy_order"),
   sellShipToOrder: requested("sell_ship_to_order"), cancelOrder: requested("cancel_order"), modifyOrder: requested("modify_order"), craft: requested("craft"), cancelCraftJob: requested("cancel_craft_job"),
-  salvageWreck: requested("salvage_wreck"), towWreck: requested("tow_wreck"), scrapWreck: unit("scrap_wreck"), sellWreck: unit("sell_wreck"), releaseWreck: unit("release_wreck"), insureShip: requested("insure_ship"),
+  salvageWreck: requested("salvage_wreck"), towWreck: requested("tow_wreck"), scrapWreck: unit("scrap_wreck"), sellWreck: unit("sell_wreck"), releaseWreck: unit("release_wreck"), insureShip: (request: RequestFor<"insure_ship"> = {}): Action => action("insure_ship", request),
   citizenshipApply: requested("citizenship_apply"), citizenshipWithdraw: requested("citizenship_withdraw"), citizenshipRenounce: requested("citizenship_renounce"),
   tradeOffer: requested("trade_offer"), tradeAccept: requested("trade_accept"), factionLeave: unit("faction_leave"), factionWithdrawInvite: requested("faction_withdraw_invite"),
   factionPrepayTax: requested("faction_prepay_tax"),

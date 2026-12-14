@@ -1,4 +1,4 @@
-import type { Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse, WorldState } from "./generated/types.js";
+import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse, WorldState } from "./generated/types.js";
 import type { StateSnapshot, WorldStateUpdate } from "./conveniences.js";
 import { PrayerTimeoutError, PrayerAbortError, PrayerCompatibilityError, PrayerConnectionError, PrayerApiError } from "./errors.js";
 import { Transport, type RequestOptions, type TransportOptions } from "./transport.js";
@@ -75,6 +75,12 @@ export class Prayer {
   }
   async routes(routes: readonly RouteRequest[], options: RouteOptions = {}, requestOptions?: RequestOptions): Promise<Array<AuthoritativeRoute | null>> {
     return (await this.api.selectRoutes({ routes: [...routes], safe: options.safe ?? true }, requestOptions)).routes;
+  }
+  fleetFuel(options?: RequestOptions): Promise<FleetFuelReadings> {
+    return this.api.getFleetFuel(options);
+  }
+  quoteFuelRoutes(pilot: string, lanes: readonly RouteRequest[], options?: RequestOptions): Promise<FuelQuoteList> {
+    return this.api.quoteFuelRoutes({ pilot, lanes: [...lanes] }, options);
   }
   private stateTail: Promise<void> = Promise.resolve();
   async state(options?: RequestOptions): Promise<StateSnapshot> {

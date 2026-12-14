@@ -139,6 +139,17 @@ pub(crate) fn args_to_generated_payload(
     args: &[ActionArg],
     action: &ActionDef,
 ) -> Result<Value, OperationFailure> {
+    if command_name == "pay_bounty" {
+        let [empire] = args else {
+            return Err(OperationFailure::InvalidIntent("expected an empire".into()));
+        };
+        let id = empire.as_str().filter(|id| !id.trim().is_empty()).ok_or_else(||
+            OperationFailure::InvalidIntent("expected an empire".into()))?;
+        return serde_json::to_value(spacemolt_lib_rs::commands::SpacemoltPayBountyParams {
+            source: Some("self".into()),
+            id: Some(id.into()),
+        }).map_err(|e| OperationFailure::InvalidIntent(e.to_string()));
+    }
     if command_name == "refuel" && matches!(args, [ActionArg::Integer(_)]) {
         return Ok(serde_json::json!({"quantity": command_arg_to_json(&args[0])}));
     }
@@ -194,7 +205,6 @@ fn payload_name<'a>(command: &str, index: usize, dsl_name: &'a str) -> &'a str {
         ("cancel_ship_listing" | "place_ship_buy_order" | "cancel_ship_buy_order", 0) => "id",
         ("sell_ship_to_order", 0) => "id",
         ("sell_ship_to_order", 1) => "ship_id",
-        ("insure_ship", 0) => "ticks",
         ("citizenship_apply" | "citizenship_withdraw" | "citizenship_renounce", 0) => "target",
         ("trade_accept", 0) => "trade_id",
         ("scan_poi", 0) => "poi_id",
@@ -289,6 +299,8 @@ mod coverage_tests {
             "cancel_ship_buy_order",
             "sell_ship_to_order",
             "release_wreck",
+            "interact_poi",
+            "pay_bounty",
             "insure_ship",
             "citizenship_apply",
             "citizenship_withdraw",

@@ -57,6 +57,14 @@ pub fn openapi_v1() -> Value {
         json!({"post":request_operation("selectRoutes", "Select authoritative cached galaxy routes", "RouteBatchRequest", "RouteBatchResponse", errors.clone(), false)}),
     );
     paths.insert(
+        "/api/v1/routes/fuel".into(),
+        json!({"post":request_operation("quoteFuelRoutes", "Quote approach and loaded fuel stops for one pilot", "FuelQuoteRequest", "FuelQuoteList", errors.clone(), false)}),
+    );
+    paths.insert(
+        "/api/v1/fleet/fuel".into(),
+        json!({"get":operation("getFleetFuel", "Read cached fleet fuel levels", "FleetFuelReadings")}),
+    );
+    paths.insert(
         "/api/v1/bots".into(),
         json!({"get":operation("listBots", "List bots", "BotList")}),
     );
@@ -273,6 +281,9 @@ fn schemas() -> Value {
     insert_schema::<crate::contracts::V1MetaResponse>(&mut schemas, "Meta");
     insert_schema::<prayer_sdk::MarketBookRequest>(&mut schemas, "MarketBookRequest");
     insert_schema::<prayer_sdk::WatchedMarketBook>(&mut schemas, "WatchedMarketBook");
+    insert_schema::<prayer_sdk::fuel_routes::FuelQuoteRequest>(&mut schemas, "FuelQuoteRequest");
+    insert_schema::<Vec<Option<prayer_sdk::fuel_routes::FuelQuote>>>(&mut schemas, "FuelQuoteList");
+    insert_schema::<Vec<prayer_api_contracts::FleetFuelReading>>(&mut schemas, "FleetFuelReadings");
     insert_schema::<crate::contracts::RouteBatchRequest>(&mut schemas, "RouteBatchRequest");
     insert_schema::<crate::contracts::RouteBatchResponse>(&mut schemas, "RouteBatchResponse");
     insert_schema::<crate::contracts::V1BotSummary>(&mut schemas, "BotSummary");
@@ -477,7 +488,9 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 37);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 39);
+        assert_eq!(schema["paths"]["/api/v1/routes/fuel"]["post"]["operationId"], "quoteFuelRoutes");
+        assert_eq!(schema["paths"]["/api/v1/fleet/fuel"]["get"]["operationId"], "getFleetFuel");
         assert_eq!(
             schema["paths"]["/api/v1/bots/{botId}/action-run-receipt"]["get"]["operationId"],
             "getActionRunReceipt"

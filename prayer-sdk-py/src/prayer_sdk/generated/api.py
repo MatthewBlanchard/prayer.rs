@@ -184,6 +184,11 @@ class PrayerApi:
         query = None
         return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
+    async def get_fleet_fuel(self, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/fleet/fuel'
+        query = None
+        return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
+
     async def get_watched_market_book(self, body: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/markets/book'
         query = None
@@ -196,6 +201,11 @@ class PrayerApi:
 
     async def select_routes(self, body: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/routes'
+        query = None
+        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
+
+    async def quote_fuel_routes(self, body: Any, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/routes/fuel'
         query = None
         return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 

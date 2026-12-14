@@ -370,9 +370,9 @@ fn command_action(name: &str, args: &[String]) -> Result<Action, CompileError> {
         "scrap_wreck" => Action::ScrapWreck,
         "sell_wreck" => Action::SellWreck,
         "release_wreck" => Action::ReleaseWreck,
-        "insure_ship" => Action::InsureShip {
-            ticks: Some(parse_u(name, args, 0)?),
-        },
+        "insure_ship" => Action::InsureShip { ticks: None },
+        "interact_poi" => Action::InteractPoi,
+        "pay_bounty" => Action::PayBounty { empire_id: req(0)? },
         "citizenship_apply" => Action::CitizenshipApply { empire_id: req(0)? },
         "citizenship_withdraw" => Action::CitizenshipWithdraw { empire_id: req(0)? },
         "citizenship_renounce" => Action::CitizenshipRenounce { empire_id: req(0)? },

@@ -36,6 +36,9 @@ test("connect negotiates v1 and constructors emit exact wire actions", async () 
   assert.deepEqual(go({ kind: "coordinate", x: 3, y: -2 }), { type: "go", request: { destination: { kind: "coordinate", x: 3, y: -2 } } });
   const job = { facility_id: "f", recipe_id: "r", deliver_to: "faction" };
   assert.deepEqual(actions.facilityJobAdd(job), { type: "facility_job_add", request: job });
+  assert.deepEqual(actions.interactPoi(), { type: "interact_poi" });
+  assert.deepEqual(actions.insureShip(), { type: "insure_ship", request: {} });
+  assert.deepEqual(actions.payBounty({ empire_id: "example" }), { type: "pay_bounty", request: { empire_id: "example" } });
   assert.deepEqual(wait(3), { type: "wait", request: { ticks: 3 } });
   assert.deepEqual(mine(), { type: "mine", request: { resource: null } });
   assert.deepEqual(mine("iron"), { type: "mine", request: { resource: "iron" } });
@@ -154,7 +157,7 @@ test("consumer mutation cannot corrupt the internal state cache", async () => {
 
 test("complete action helper catalog emits canonical wire actions", () => {
   const expected = [
-    "undock", "dock", "wait", "mine", "go", "halt", "transfer", "setHome", "find", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
+    "undock", "dock", "wait", "mine", "go", "directGo", "mineAt", "transferAt", "interactPoi", "payBounty", "halt", "transfer", "setHome", "find", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
     "acceptMission", "abandonMission", "declineMission", "completeMission", "loadPassenger", "unloadPassenger", "buy", "sell", "cancelBuy", "cancelSell",
     "factionCreate", "factionInvite", "factionAcceptInvite", "factionKick", "factionSetRole", "foundStation", "facilityBuild", "factionFacilityBuild", "facilityUpgrade",
     "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "facilityJobAdd", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",
@@ -459,4 +462,18 @@ test("read-only receipt checks carry typed payloads and require explicit server 
       kind === "script" ? { script: payload } : { actions: [payload] }]);
   }
   assert.equal(requests.length, 8);
+});
+
+test("fuel reads preserve positional misses and use the current pilot", async () => {
+  const fetch = async (input, init) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 6, capabilities: [] });
+    if (path.endsWith("/fleet/fuel")) return response([{ botId: "sample", connected: true, fuelPct: 90 }]);
+    assert.equal(path, "/api/v1/routes/fuel");
+    assert.deepEqual(JSON.parse(init.body), { pilot: "sample", lanes: [{ from: "a", to: "b" }] });
+    return response([null]);
+  };
+  const client = await Prayer.connect({ baseUrl: "http://test/", fetch });
+  assert.equal((await client.fleetFuel())[0].fuelPct, 90);
+  assert.deepEqual(await client.quoteFuelRoutes("sample", [{ from: "a", to: "b" }]), [null]);
 });

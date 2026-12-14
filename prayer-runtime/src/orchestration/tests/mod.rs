@@ -889,7 +889,7 @@ fn go_travels_within_system_and_records_continuation() {
     let (action, payload) = expect_api_call(p.next(&state, None).expect("plan"));
     assert_eq!(action, "spacemolt/travel");
     assert_eq!(
-        payload.expect("payload")["target_poi"],
+        payload.expect("payload")["id"],
         Value::String("poi_mine".to_string())
     );
 
@@ -918,7 +918,7 @@ fn go_jumps_along_next_hop_toward_remote_system() {
     let (action, payload) = expect_api_call(p.next(&state, None).expect("plan"));
     assert_eq!(action, "spacemolt/jump");
     assert_eq!(
-        payload.expect("payload")["target_system"],
+        payload.expect("payload")["id"],
         Value::String("alpha".to_string())
     );
 }
@@ -941,7 +941,7 @@ fn go_starts_fresh_when_continuation_target_changes() {
     let (action, payload) = expect_api_call(p.next(&state, None).expect("plan"));
     assert_eq!(action, "spacemolt/travel");
     assert_eq!(
-        payload.expect("payload")["target_poi"],
+        payload.expect("payload")["id"],
         Value::String("poi_mine".to_string())
     );
 
@@ -1298,7 +1298,7 @@ fn mine_targets_known_poi_without_library_blacklist() {
     let (action, payload) = expect_api_call(p.next(&state, None).expect("plan"));
     assert_eq!(action, "spacemolt/travel");
     assert_eq!(
-        payload.expect("payload")["target_poi"],
+        payload.expect("payload")["id"],
         Value::String("poi_mine".to_string())
     );
 }
@@ -1326,7 +1326,7 @@ fn mine_travels_toward_selected_target() {
     let (action, payload) = expect_api_call(p.next(&state, None).expect("plan"));
     assert_eq!(action, "spacemolt/travel");
     assert_eq!(
-        payload.expect("payload")["target_poi"],
+        payload.expect("payload")["id"],
         Value::String("poi_mine".to_string())
     );
 }
@@ -3283,4 +3283,186 @@ fn sell_targets_with_arg_use_single_stack_quantity() {
     };
     let targets = sell_targets(&state, Some("iron"));
     assert_eq!(targets, vec![("iron".to_string(), 7)]);
+}
+
+#[test]
+fn bound_no_fuel_stop_or_diversion() {
+    let mut state = nav_state();
+    state.tank_capacity = 30;
+    state.jump_burn = Some(3);
+    state.tank = 8;
+    let route = || {
+        CommandPlanner::new(crate::resolve_action(serde_json::from_value(serde_json::json!({
+        "type":"direct_go","request":{"poi":"poi_far","systems":["sol","alpha","beta"],"reserve":2,"round_trip":false,"dock":true}
+    })).unwrap()).unwrap(),None,HashSet::new())
+    };
+    assert!(route().next(&state, None).is_err());
+    state.tank = 11;
+    let (action, payload) = expect_api_call(route().next(&state, None).unwrap());
+    assert_eq!(action, "spacemolt/jump");
+    assert_eq!(payload.unwrap()["id"], "alpha");
+    state.system = Some("alpha".into());
+    state.tank = 7;
+    assert!(route().next(&state, None).is_err());
+    state.tank = 15;
+    Arc::make_mut(&mut state.galaxy)
+        .system_records
+        .get_mut("alpha")
+        .unwrap()
+        .connections
+        .clear();
+    assert!(route().next(&state, None).is_err());
+}
+
+#[test]
+fn bound_mine_only_at_pinned_resource() {
+    let mut state = mining_state();
+    let mine = || {
+        CommandPlanner::new(
+            crate::resolve_action(
+                serde_json::from_value(serde_json::json!({
+                    "type":"mine_at","request":{"resource":"iron","poi":"poi_mine"}
+                }))
+                .unwrap(),
+            )
+            .unwrap(),
+            None,
+            HashSet::new(),
+        )
+    };
+    assert!(mine().next(&state, None).is_err());
+    state.current_poi = Some("poi_mine".into());
+    assert_eq!(
+        expect_api_call(mine().next(&state, None).unwrap()).0,
+        "spacemolt/mine"
+    );
+    let g = Arc::make_mut(&mut state.galaxy);
+    let resources = std::mem::take(&mut g.poi_records.get_mut("poi_mine").unwrap().resources);
+    g.poi_records.get_mut("poi_home").unwrap().resources = resources;
+    assert!(mine().next(&state, None).is_err());
+}
+
+#[test]
+fn bound_transfer_cannot_reposition() {
+    let mut state = station_market_state();
+    state.cargo = Arc::new(HashMap::from([("iron".to_string(), 5)]));
+    let deposit = || {
+        CommandPlanner::new(crate::resolve_action(serde_json::from_value(serde_json::json!({
+        "type":"transfer_at","request":{"poi":"poi_home","transfer":{"from":{"kind":"cargo"},"to":{"kind":"faction"},"subject":{"kind":"item","id":"iron","quantity":3}}}
+    })).unwrap()).unwrap(),None,HashSet::new())
+    };
+    assert_eq!(
+        expect_api_call(deposit().next(&state, None).unwrap()).0,
+        "spacemolt_storage/deposit"
+    );
+    state.current_poi = Some("poi_mine".into());
+    assert!(deposit().next(&state, None).is_err());
+}
+
+#[test]
+fn bound_reserves_return_and_docks_only_at_destination() {
+    let mut state = nav_state();
+    state.tank_capacity = 20;
+    state.jump_burn = Some(2);
+    let direct = |round_trip| {
+        CommandPlanner::new(
+            crate::resolve_action(prayer_actions::Action::DirectGo {
+                poi: "poi_mine".into(),
+                systems: vec!["sol".into()],
+                reserve: 3,
+                round_trip,
+                dock: !round_trip,
+            })
+            .unwrap(),
+            None,
+            HashSet::new(),
+        )
+    };
+    state.tank = 6;
+    assert!(direct(true).next(&state, None).is_err());
+    state.tank = 7;
+    let (action, payload) = expect_api_call(direct(true).next(&state, None).unwrap());
+    assert_eq!(action, "spacemolt/travel");
+    assert_eq!(payload.unwrap()["id"], "poi_mine");
+    state.current_poi = Some("poi_mine".into());
+    assert_eq!(
+        expect_api_call(direct(false).next(&state, None).unwrap()).0,
+        "spacemolt/dock"
+    );
+}
+
+#[test]
+fn rescue_is_one_direct_funded_leg_only() {
+    let mut state = nav_state();
+    state.tank_capacity = 95;
+    state.tank = 23;
+    state.jump_burn = Some(1);
+    let go = |id: &str| planner("go", vec![ActionArg::GoTarget(id.into())]);
+    let hop = "rescue:sol:alpha";
+    assert!(go("explore:alpha").next(&state, None).is_err());
+    for bad in [
+        "rescue:sol:beta",
+        "rescue:beta:alpha",
+        "rescue:sol:poi_mine",
+    ] {
+        assert!(go(bad).next(&state, None).is_err());
+    }
+    state.docked = true;
+    assert_eq!(
+        expect_api_call(go(hop).next(&state, None).unwrap()).0,
+        "spacemolt/undock"
+    );
+    state.docked = false;
+    let (action, payload) = expect_api_call(go(hop).next(&state, None).unwrap());
+    assert_eq!(action, "spacemolt/jump");
+    assert_eq!(payload.unwrap()["id"], "alpha");
+    state.system = Some("alpha".into());
+    assert!(expect_complete(go(hop).next(&state, None).unwrap()).completed);
+    state.system = Some("sol".into());
+    Arc::make_mut(&mut state.galaxy)
+        .poi_records
+        .get_mut("poi_mine")
+        .unwrap()
+        .info
+        .poi_type = "wormhole_entrance".into();
+    assert_eq!(
+        expect_api_call(go("rescue:sol:poi_mine").next(&state, None).unwrap()).0,
+        "spacemolt/travel"
+    );
+    state.tank = 4;
+    assert!(go(hop).next(&state, None).is_err());
+    state.tank = 5;
+    assert!(go(hop).next(&state, None).is_ok());
+}
+
+#[test]
+fn isolated_exploration_can_scout_with_fuel_in_reserve() {
+    let mut state = nav_state();
+    state.tank_capacity = 100;
+    state.tank = 90;
+    state.jump_burn = Some(2);
+    let go = |id: &str| planner("go", vec![ActionArg::GoTarget(id.into())]);
+    let local = expect_api_call(go("explore:poi_mine").next(&state, None).unwrap());
+    assert_eq!(local.0, "spacemolt/travel");
+    let hop = expect_api_call(go("explore:alpha").next(&state, None).unwrap());
+    assert_eq!(hop.0, "spacemolt/jump");
+    state.tank = 26;
+    assert!(go("explore:alpha").next(&state, None).is_err());
+}
+
+
+#[test]
+fn account_services_use_only_the_generated_arguments() {
+    let state = docked_state("sol","home");
+    for (action,key,params) in [
+        (Action::InteractPoi,"spacemolt/interact_poi",None),
+        (Action::InsureShip{ticks:None},"spacemolt_salvage/insure",None),
+        (Action::PayBounty{empire_id:"solar".into()},"spacemolt/pay_bounty",Some(serde_json::json!({"id":"solar","source":"self"}))),
+    ] {
+        let mut p = CommandPlanner::from_action(action,None,HashSet::new()).unwrap();
+        let (command,payload)=expect_api_call(p.next(&state,None).unwrap());
+        assert_eq!(command,key);
+        assert_eq!(payload,params);
+    }
+    assert!(crate::resolve_action(Action::InsureShip{ticks:Some(2)}).is_err());
 }

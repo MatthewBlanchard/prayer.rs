@@ -362,6 +362,22 @@ impl RuntimeService {
         })
     }
 
+    pub async fn fleet_fuel(&self) -> Vec<prayer_api_contracts::FleetFuelReading> {
+        let sessions = self.sessions.read().values().cloned().collect::<Vec<_>>();
+        let mut readings = Vec::with_capacity(sessions.len());
+        for handle in sessions {
+            let session = handle.lock().await;
+            if let Some(id) = session.bot_id.as_ref().filter(|_| session.has_state) {
+                readings.push(prayer_api_contracts::FleetFuelReading {
+                    bot_id: id.to_string(),
+                    connected: session.spacemolt_account.as_ref().is_some_and(Account::ready),
+                    fuel_pct: session.actor.observed.fuel_pct,
+                });
+            }
+        }
+        readings
+    }
+
     pub async fn state_snapshot(
         &self,
     ) -> prayer_state::StateSnapshot<RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>
