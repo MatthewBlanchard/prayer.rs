@@ -1,3 +1,95 @@
+// jobs.d.ts
+import type { ActionInput, Prayer } from "./client.js";
+import type { PrayerApi } from "./generated/api.js";
+import type { ActionRunResponse, QueueResponse, MarketMovementReserveRequest } from "./generated/types.js";
+/** Describe the queue without claiming it or interpreting plugin policy. */
+export declare function queueFacts(queue: QueueResponse): {
+    occupied: boolean;
+    confirmedIdle: boolean;
+    scriptRunning: boolean;
+    scriptStopped: boolean;
+    idle: boolean;
+};
+type ReceiptReader = Pick<PrayerApi, "getActionRun">;
+/** Scope a read to an existing handle. A matching handle alone says nothing about success. */
+export declare function readActionRun(api: ReceiptReader, bot: string, id: string, signal?: AbortSignal): Promise<ActionRunResponse>;
+/** Wait only for an existing, intent-verified run. No submission or cancellation. */
+export declare function recoverAction(prayer: Prayer, bot: string, key: string, actions: ActionInput, options: {
+    signal: AbortSignal;
+    expectedId?: string;
+    /** Synchronously revalidate a checkpoint after lookup, including on a miss. */
+    validate?: () => void;
+    /** A journal owner must recheck its slot and only join an existing dispatch. */
+    join?: (id: string) => Promise<ActionRunResponse>;
+}): Promise<{
+    botId: string;
+    outcome: import("./generated/types.js").ActionRunOutcome;
+    prayerlang: string;
+    progress?: import("./generated/types.js").RunProgress | null;
+    runId: string;
+    runVersion: number;
+    status: "succeeded";
+} | {
+    botId: string;
+    outcome: import("./generated/types.js").ActionRunOutcome;
+    prayerlang: string;
+    progress?: import("./generated/types.js").RunProgress | null;
+    runId: string;
+    runVersion: number;
+    status: "failed";
+} | {
+    botId: string;
+    outcome: import("./generated/types.js").ActionRunOutcome;
+    prayerlang: string;
+    progress?: import("./generated/types.js").RunProgress | null;
+    runId: string;
+    runVersion: number;
+    status: "cancelled";
+} | {
+    botId: string;
+    outcome: import("./generated/types.js").ActionRunOutcome;
+    prayerlang: string;
+    progress?: import("./generated/types.js").RunProgress | null;
+    runId: string;
+    runVersion: number;
+    status: "halted";
+} | null>;
+/** Read consecutive pages, stopping at the caller's proof boundary.
+ * Returns undefined on a gap, rejected page or exhausted bound. Never returns a partial prefix. */
+export declare function readHistory<T>(read: (page: number) => Promise<{
+    entries: readonly T[];
+    has_more?: boolean;
+}>, options: {
+    maxPages: number;
+    signal?: AbortSignal;
+    complete: (rows: readonly T[], more: boolean | undefined) => boolean;
+    accept?: (page: readonly T[], previous: readonly T[]) => boolean;
+}): Promise<T[] | undefined>;
+/** Save a reservation before any later transition. Caller supplies the original key
+ * and owns recovery after a failed checkpoint. No automatic start, release or retry. */
+export declare function reserveMovement(api: Pick<PrayerApi, "reserveMarketMovement">, request: MarketMovementReserveRequest, key: string, persist: (id: string) => Promise<void>, unavailable: string): Promise<string>;
+/** Validate contiguous history for a closed time interval. The newest page is first.
+ * Require an older boundary or explicit exhaustion. Equal timestamps may cross pages. */
+export declare function historyBetween<T extends {
+    id: number;
+    created_at: string;
+}>(read: (page: number) => Promise<{
+    entries: readonly T[];
+    has_more?: boolean;
+}>, from: number, until: number, maxPages: number, signal?: AbortSignal): Promise<T[] | undefined>;
+/** Check terminal identity and disposition before interpreting a failure.
+ * Legacy records can lack progress. This predicate is never authority to retry. */
+export declare function stoppedFailure(r: {
+    runId: string;
+    botId: string;
+    status: string;
+    outcome?: {
+        status?: string;
+    } | null;
+    progress?: ActionRunResponse["progress"];
+}, bot: string, id: string): boolean;
+export {};
+
 // actions.d.ts
 import type { Action } from "./generated/types.js";
 import type { GoTarget } from "./conveniences.js";
@@ -449,6 +541,7 @@ export * from "./client.js";
 export type * from "./conveniences.js";
 export * from "./errors.js";
 export type * from "./transport.js";
+export * from "./jobs.js";
 
 // api.d.ts
 /** Advanced, generated HTTP client. Prefer the high-level root package API. */

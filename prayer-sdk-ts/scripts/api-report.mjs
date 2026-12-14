@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const declarations = [
-  "actions.d.ts", "client.d.ts", "conveniences.d.ts", "errors.d.ts",
+  "jobs.d.ts", "actions.d.ts", "client.d.ts", "conveniences.d.ts", "errors.d.ts",
   "transport.d.ts", "index.d.ts", "api.d.ts",
   "types.d.ts", "generated/api.d.ts", "generated/types.d.ts",
 ];
