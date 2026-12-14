@@ -219,7 +219,9 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
         | Action::PayBounty { .. }
         | Action::InteractPoi
         | Action::InsureShip { ticks: None } => {
-            return Err(ActionBridgeError::Invalid("unsupported archived action".into()));
+            return Err(ActionBridgeError::Invalid(
+                "unsupported archived action".into(),
+            ));
         }
         Action::CitizenshipApply { empire_id } => one("citizenship_apply", empire_id),
         Action::CitizenshipWithdraw { empire_id } => one("citizenship_withdraw", empire_id),
@@ -622,5 +624,19 @@ mod tests {
                 deliver_to: None,
             })
         );
+    }
+}
+
+#[test]
+fn unsupported_archived_actions_roundtrip_without_dispatch() {
+    for value in [
+        serde_json::json!({"type":"direct_go","request":{"poi":"home","systems":["east"],"reserve":5,"round_trip":true,"dock":true}}),
+        serde_json::json!({"type":"interact_poi"}),
+        serde_json::json!({"type":"pay_bounty","request":{"empire_id":"example"}}),
+        serde_json::json!({"type":"insure_ship","request":{}}),
+    ] {
+        let action: Action = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&action).unwrap(), value);
+        assert!(resolve_action(action).is_err());
     }
 }

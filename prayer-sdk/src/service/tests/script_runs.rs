@@ -1727,3 +1727,44 @@ async fn crossing_buy_validates_withdrawal_without_completing_parent() {
         );
     }
 }
+
+#[tokio::test]
+async fn imported_marker_survives_restart_and_fences_only_its_own_lane() {
+    let first = isolated_sdk();
+    let service = first.service();
+    let id = service.create_session();
+    let marker = serde_json::json!({"action":"example/write","payload":{"amount":4}});
+    let handle = service.get_session(id).await.unwrap();
+    let mut session = handle.lock().await;
+    session.pending_write = Some(marker.clone());
+    service.session_store.commit(id, &session).unwrap();
+    drop(session);
+    let path = service
+        .options
+        .session_state_path
+        .with_extension("lanes")
+        .join(format!("{id}.json"));
+    let record = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let second = isolated_sdk();
+    let restored = second.service();
+    restored.restore_persisted_session(record).await.unwrap();
+    let blocked = restored
+        .session_store
+        .fence(id, &None, "example/write", None, false)
+        .await;
+    assert!(blocked.is_err());
+    let lane = restored.get_session(id).await.unwrap();
+    let saved = lane.lock().await;
+    assert_eq!(saved.pending_write.as_ref(), Some(&marker));
+    assert!(saved.dispatch.is_none());
+    assert!(saved.restored_runner.is_none());
+    let other = restored.create_session();
+    assert!(restored
+        .get_session(other)
+        .await
+        .unwrap()
+        .lock()
+        .await
+        .pending_write
+        .is_none());
+}

@@ -1284,7 +1284,9 @@ impl RuntimeService {
                         runtime: &runtime,
                     });
             self.session_store.reconcile(id, &mut session)?;
-            if (session.hold.is_some() || session.pending_write.is_some()) || session.dispatch.is_some() {
+            if (session.hold.is_some() || session.pending_write.is_some())
+                || session.dispatch.is_some()
+            {
                 return Err(SdkError::UnresolvedEffect);
             }
             self.archive_terminal(id, &session)?;
@@ -1795,7 +1797,8 @@ impl RuntimeService {
             });
         }
         self.session_store.reconcile(id, &mut session)?;
-        if (session.hold.is_some() || session.pending_write.is_some()) || session.dispatch.is_some() {
+        if (session.hold.is_some() || session.pending_write.is_some()) || session.dispatch.is_some()
+        {
             return Err(SdkError::UnresolvedEffect);
         }
         self.archive_terminal(id, &session)?;

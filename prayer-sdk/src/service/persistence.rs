@@ -1555,7 +1555,8 @@ impl SessionStore {
             return Ok(());
         };
         if session.pending_write.as_ref().is_some_and(|marker| {
-            marker["action"] != effect.operation || marker.get("payload") != effect.arguments.as_ref()
+            marker["action"] != effect.operation
+                || marker.get("payload") != effect.arguments.as_ref()
         }) {
             return Ok(());
         }
@@ -1654,7 +1655,10 @@ impl RuntimeService {
         let refused: Option<Dispatch> = self.session_store.read(id, "refused", &run.0)?;
         let unknown: Option<Dispatch> = self.session_store.read(id, "uncertain", &run.0)?;
         let mut progress = crate::RunProgress::new(
-            if hold.is_some() || (session.pending_write.is_some() && session.engine.action_run(run).is_some()) || (unknown.is_some() && confirmed.is_none() && refused.is_none()) {
+            if hold.is_some()
+                || (session.pending_write.is_some() && session.engine.action_run(run).is_some())
+                || (unknown.is_some() && confirmed.is_none() && refused.is_none())
+            {
                 crate::ReceiptReason::UnknownEffect
             } else {
                 reason
