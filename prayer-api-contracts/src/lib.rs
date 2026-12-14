@@ -755,6 +755,8 @@ pub struct RuntimeGalaxyPoiInfoDto {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeGalaxyKnownPoiInfoDto {
+    /// Destination system ID observed on this entrance, if known.
+    pub wormhole_destination_id: Option<String>,
     /// POI id.
     pub id: String,
     /// System id.

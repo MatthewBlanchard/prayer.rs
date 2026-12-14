@@ -334,12 +334,24 @@ pub fn project_get_map_galaxy(
 pub fn project_get_poi_galaxy(
     response: spacemolt_lib_rs::schema::GetPoiResponse,
 ) -> Option<GalaxyData> {
-    let value = serde_json::to_value(response).ok()?;
-    project_get_poi_json(&value)
+    let value = serde_json::to_value(&response).ok()?;
+    project_inspected_poi(&value, response.wormhole_destination_id.as_deref())
 }
 
 pub(crate) fn project_get_poi_json(value: &serde_json::Value) -> Option<GalaxyData> {
     let payload = value.get("result").unwrap_or(value);
+    project_inspected_poi(
+        payload,
+        payload
+            .get("wormhole_destination_id")
+            .and_then(|v| v.as_str()),
+    )
+}
+
+fn project_inspected_poi(
+    payload: &serde_json::Value,
+    destination: Option<&str>,
+) -> Option<GalaxyData> {
     let poi = payload.get("poi").unwrap_or(payload);
     let system_id = poi
         .get("system_id")
@@ -347,6 +359,13 @@ pub(crate) fn project_get_poi_json(value: &serde_json::Value) -> Option<GalaxyDa
         .as_str()?;
     let observed_at = observation_unix();
     let mut record = poi_record_from_json(system_id, poi, observed_at, false)?;
+    if record.info.poi_type == "wormhole_entrance" {
+        record.wormhole_inspected_unix = Some(observed_at);
+        record.wormhole_destination_id = destination
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && *id != system_id)
+            .map(str::to_owned);
+    }
     if let Some(base) = payload.get("base").filter(|base| base.is_object()) {
         if let Some(base_id) = base
             .get("id")

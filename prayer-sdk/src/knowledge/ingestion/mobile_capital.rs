@@ -46,6 +46,7 @@ pub fn apply_mobile_capital_location(galaxy: &mut GalaxyData, system_id: &str) -
             last_observed_unix: existing.last_observed_unix,
             first_visited_unix: existing.first_visited_unix,
             last_visited_unix: existing.last_visited_unix,
+            ..Default::default()
         },
     );
     galaxy.invalidate_routes();

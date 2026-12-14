@@ -48,7 +48,9 @@ pub fn merge_knowledge_state_with_metadata(
                         .map(|poi| poi.id.as_str())
                         .collect::<HashSet<_>>();
                     galaxy.poi_records.retain(|id, poi| {
-                        poi.system_id != *system_id || incoming_ids.contains(id.as_str())
+                        poi.system_id != *system_id
+                            || incoming_ids.contains(id.as_str())
+                            || poi.last_observed_unix.is_some_and(|t| t > incoming_stamp)
                     });
                 }
             }
@@ -61,7 +63,7 @@ pub fn merge_knowledge_state_with_metadata(
             );
         }
         for (id, incoming) in &fetched_galaxy.poi_records {
-            merge_poi_record(galaxy.poi_records.entry(id.clone()).or_default(), incoming);
+            merge_observed_poi(&mut galaxy, id, incoming);
         }
 
         if galaxy != *knowledge.galaxy {
@@ -378,7 +380,7 @@ fn canonical_records_change(current: &GalaxyData, incoming: &GalaxyData) -> bool
         merge_system_record(probe.system_records.entry(id.clone()).or_default(), value);
     }
     for (id, value) in &incoming.poi_records {
-        merge_poi_record(probe.poi_records.entry(id.clone()).or_default(), value);
+        merge_observed_poi(&mut probe, id, value);
     }
     probe.system_records != current.system_records || probe.poi_records != current.poi_records
 }
@@ -462,6 +464,24 @@ fn merge_system_record(
     current.last_surveyed_unix = latest(current.last_surveyed_unix, incoming.last_surveyed_unix);
 }
 
+fn merge_observed_poi(galaxy: &mut GalaxyData, id: &str, incoming: &prayer_state::PoiKnowledge) {
+    // A complete scan may have removed this entrance entirely. An older
+    // inspection must not recreate it once its record has been pruned.
+    if incoming.info.poi_type == "wormhole_entrance"
+        && galaxy
+            .system_records
+            .get(&incoming.system_id)
+            .and_then(|s| s.last_scanned_unix)
+            > incoming.last_observed_unix
+    {
+        return;
+    }
+    merge_poi_record(
+        galaxy.poi_records.entry(id.to_owned()).or_default(),
+        incoming,
+    );
+}
+
 fn merge_poi_record(
     current: &mut prayer_state::PoiKnowledge,
     incoming: &prayer_state::PoiKnowledge,
@@ -475,6 +495,35 @@ fn merge_poi_record(
         return;
     }
     let newer = incoming.last_observed_unix >= current.last_observed_unix;
+    let kind = incoming.info.poi_type.as_str();
+    // A collapse wins a same-second tie. Only a strictly newer observation
+    // may establish a replacement entrance.
+    if current.info.poi_type == "wormhole_collapsed"
+        && incoming.last_observed_unix <= current.last_observed_unix
+        && kind == "wormhole_entrance"
+    {
+        return;
+    }
+    if newer && !kind.is_empty() {
+        if kind != "wormhole_entrance"
+            && (current.info.poi_type == "wormhole_entrance" || kind == "wormhole_collapsed")
+        {
+            current.wormhole_destination_id = None;
+            current.wormhole_inspected_unix = None;
+            current.last_observed_unix = incoming.last_observed_unix;
+        } else if kind == "wormhole_entrance" {
+            if incoming.wormhole_inspected_unix.is_some()
+                || incoming.wormhole_destination_id.is_some()
+            {
+                current.wormhole_destination_id = incoming
+                    .wormhole_destination_id
+                    .clone()
+                    .filter(|_| incoming.is_routable_entrance());
+                current.wormhole_inspected_unix = incoming.wormhole_inspected_unix;
+            }
+            current.last_observed_unix = incoming.last_observed_unix;
+        }
+    }
     if newer
         && (incoming.info != current.info
             || (incoming.info_complete && !current.info_complete)
@@ -626,6 +675,121 @@ mod canonical_merge_tests {
             },
             ..Default::default()
         }
+    }
+
+    fn portal(at: i64, kind: &str, exit: Option<&str>) -> StateObservation {
+        let response = serde_json::from_value(serde_json::json!({
+            "kind":"normal", "poi":{"id":"entry","name":"Entrance","system_id":"a","type":kind},
+            "wormhole_destination":"Display name", "wormhole_prediction_hint":"c",
+            "wormhole_destination_id":exit
+        }))
+        .unwrap();
+        let mut galaxy = crate::spacemolt_projection::project_get_poi_galaxy(response).unwrap();
+        let mut poi = galaxy.poi_records.remove("entry").unwrap();
+        poi.last_observed_unix = Some(at);
+        poi.wormhole_inspected_unix = poi.wormhole_inspected_unix.map(|_| at);
+        observation(
+            prayer_state::SystemKnowledge {
+                id: "a".into(),
+                observed_at_unix: at,
+                ..Default::default()
+            },
+            poi,
+        )
+    }
+
+    #[test]
+    fn wormhole_projection_uses_only_observed_system_ids_and_roundtrips() {
+        for (kind, exit, expected) in [
+            ("wormhole_entrance", Some("b"), Some("b")),
+            ("wormhole_entrance", None, None),
+            ("wormhole_entrance", Some(" "), None),
+            ("wormhole_entrance", Some("a"), None),
+            ("wormhole_collapsed", Some("b"), None),
+            ("station", Some("b"), None),
+        ] {
+            let source = portal(1, kind, exit);
+            let value = serde_json::to_value(source.world.galaxy.as_ref()).unwrap();
+            let galaxy: GalaxyData = serde_json::from_value(value).unwrap();
+            let poi = &galaxy.poi_records["entry"];
+            assert_eq!(poi.wormhole_destination_id.as_deref(), expected);
+            assert_eq!(poi.is_routable_entrance(), expected.is_some());
+            let map = crate::state_mapping::map_shared_galaxy_map(&galaxy).unwrap();
+            let json = serde_json::to_value(map).unwrap();
+            let row = &json["knownPois"][0];
+            assert_eq!(row["type"], kind);
+            assert_eq!(
+                row.get("wormholeDestinationId"),
+                Some(&serde_json::json!(expected))
+            );
+        }
+        let legacy: prayer_state::PoiKnowledge =
+            serde_json::from_value(serde_json::json!({"id":"entry","system_id":"a"})).unwrap();
+        assert!(!legacy.is_routable_entrance());
+    }
+
+    #[test]
+    fn wormhole_changes_and_collapses_cannot_be_undone_by_stale_reads() {
+        let mut world = WorldState::default();
+        let entrance = |at, exit| portal(at, "wormhole_entrance", exit);
+        let merge = |w: &mut WorldState, o: &StateObservation| {
+            merge_knowledge_state_if_changed(w, o);
+        };
+        merge(&mut world, &entrance(1, Some("b")));
+        merge(&mut world, &entrance(2, Some("c")));
+        merge(&mut world, &entrance(1, Some("b")));
+        assert_eq!(
+            world.galaxy.poi_records["entry"]
+                .wormhole_destination_id
+                .as_deref(),
+            Some("c")
+        );
+        let mut list = entrance(3, None);
+        Arc::make_mut(&mut list.world.galaxy)
+            .poi_records
+            .get_mut("entry")
+            .unwrap()
+            .wormhole_inspected_unix = None;
+        merge(&mut world, &list);
+        assert!(world.galaxy.poi_records["entry"].is_routable_entrance());
+        merge(&mut world, &entrance(4, None));
+        assert!(!world.galaxy.poi_records["entry"].is_routable_entrance());
+        merge(&mut world, &entrance(5, Some("b")));
+        merge(&mut world, &portal(6, "wormhole_collapsed", None));
+        merge(&mut world, &entrance(5, Some("b")));
+        merge(&mut world, &entrance(6, Some("b")));
+        let poi = &world.galaxy.poi_records["entry"];
+        assert_eq!(poi.info.poi_type, "wormhole_collapsed");
+        assert!(poi.wormhole_destination_id.is_none());
+        merge(&mut world, &entrance(7, Some("b")));
+        merge(&mut world, &portal(8, "station", None));
+        assert!(world.galaxy.poi_records["entry"]
+            .wormhole_destination_id
+            .is_none());
+    }
+
+    #[test]
+    fn wormhole_missing_from_newer_scan_stays_removed() {
+        let mut world = WorldState::default();
+        let entry = portal(10, "wormhole_entrance", Some("b"));
+        merge_knowledge_state_if_changed(&mut world, &entry);
+        for stamp in [9, 11] {
+            let mut scan = StateObservation::default();
+            Arc::make_mut(&mut scan.world.galaxy).system_records.insert(
+                "a".into(),
+                prayer_state::SystemKnowledge {
+                    id: "a".into(),
+                    pois_complete: true,
+                    last_scanned_unix: Some(stamp),
+                    observed_at_unix: stamp,
+                    ..Default::default()
+                },
+            );
+            merge_knowledge_state_if_changed(&mut world, &scan);
+            assert_eq!(world.galaxy.poi_records.contains_key("entry"), stamp < 10);
+        }
+        merge_knowledge_state_if_changed(&mut world, &entry);
+        assert!(!world.galaxy.poi_records.contains_key("entry"));
     }
 
     #[test]

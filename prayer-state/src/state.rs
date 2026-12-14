@@ -230,6 +230,12 @@ pub struct SystemKnowledge {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PoiKnowledge {
+    /// Explicit destination system from an entrance inspection, never a name or hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wormhole_destination_id: Option<String>,
+    /// A direct read can report an unknown destination. A system list cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wormhole_inspected_unix: Option<i64>,
     pub id: String,
     pub system_id: String,
     #[serde(default)]
@@ -249,6 +255,18 @@ pub struct PoiKnowledge {
     pub first_visited_unix: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_visited_unix: Option<i64>,
+}
+
+impl PoiKnowledge {
+    pub fn is_routable_entrance(&self) -> bool {
+        self.info.poi_type == "wormhole_entrance"
+            && !self.id.trim().is_empty()
+            && !self.system_id.trim().is_empty()
+            && self
+                .wormhole_destination_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && id.trim() == id && id != self.system_id)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

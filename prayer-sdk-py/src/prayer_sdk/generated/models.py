@@ -2595,6 +2595,7 @@ class RuntimeGalaxyKnownPoiInfoDto(WireModel):
     resources: tuple[RuntimePoiResourceInfoDto, ...] = Field(...)
     system_id: str = Field(..., alias='systemId')
     type: str = Field(...)
+    wormhole_destination_id: str | None = Field(None, alias='wormholeDestinationId')
     x: float | None = Field(None)
     y: float | None = Field(None)
 
