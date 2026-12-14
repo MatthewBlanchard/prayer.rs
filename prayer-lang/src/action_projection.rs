@@ -269,6 +269,7 @@ pub fn render_action(action: &Action) -> String {
         Action::ScrapWreck => statement("scrap_wreck", vec![]),
         Action::SellWreck => statement("sell_wreck", vec![]),
         Action::ReleaseWreck => statement("release_wreck", vec![]),
+        Action::PayBounty { empire_id } => statement("pay_bounty", vec![empire_id.clone()]),
         Action::InsureShip { ticks } => statement(
             "insure_ship",
             ticks.iter().map(ToString::to_string).collect(),
