@@ -467,6 +467,7 @@ pub enum V1Error {
     Sdk(SdkError),
     Validation(String),
     MarketRateLimited(Option<u64>),
+    Fresh(prayer_sdk::FreshError),
     IdempotencyConflict,
     Internal(String),
     Unauthorized,
@@ -489,6 +490,16 @@ impl IntoResponse for V1Error {
                 false,
                 None,
             ),
+            Self::Fresh(error) => {
+                use prayer_sdk::FreshError::*;
+                let (status, code) = match error {
+                    Conflict => (StatusCode::CONFLICT, "lane_busy"),
+                    Throttled => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+                    Timeout => (StatusCode::GATEWAY_TIMEOUT, "refresh_timeout"),
+                    Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "refresh_unavailable"),
+                };
+                (status, code, error.to_string(), true, None)
+            }
             Self::MarketRateLimited(delay) => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
@@ -695,6 +706,7 @@ fn router_with_store(
         .route("/api/v1/bots", get(list_bots))
         .route("/api/v1/bots/register", post(register_bot))
         .route("/api/v1/bots/:bot_id", get(get_bot))
+        .route("/api/v1/bots/:bot_id/fresh-state", get(fresh_state))
         .route("/api/v1/bots/:bot_id/queue", get(get_queue))
         .route("/api/v1/bots/:bot_id/queue/normal", get(get_normal_queue))
         .route(
@@ -1288,6 +1300,33 @@ async fn get_bot(
     )))
 }
 
+async fn fresh_state(
+    State(state): State<V1State>,
+    Path(id): Path<String>,
+    method: axum::http::Method,
+) -> Response {
+    let mut response = if method != axum::http::Method::GET {
+        StatusCode::METHOD_NOT_ALLOWED.into_response()
+    } else {
+        match state.sdk.bot(id.clone()).await {
+            Ok(bot) if bot.id() == id => match bot.fresh_state().await {
+                Ok(read) => Json(read).into_response(),
+                Err(error) => V1Error::Fresh(error).into_response(),
+            },
+            _ => V1Error::Sdk(SdkError::BotNotFound { selector: id }).into_response(),
+        }
+    };
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        response
+            .headers_mut()
+            .insert("retry-after", HeaderValue::from_static("10"));
+    }
+    response
+        .headers_mut()
+        .insert("cache-control", HeaderValue::from_static("no-store"));
+    response
+}
+
 fn bot_summary(bot_id: String, snapshot: prayer_state::FleetEntry) -> V1BotSummary {
     V1BotSummary {
         bot_id,
@@ -1852,6 +1891,31 @@ mod tests {
         let sdk = Arc::new(prayer_sdk::sdk_from_options(options));
         sdk.inject_test_bot("bot-1", "Miner").await.expect("bot");
         sdk
+    }
+
+    #[tokio::test]
+    async fn fresh_state_requires_an_exact_id_and_never_returns_cached_fallbacks() {
+        let app = build_v1_router(test_sdk().await);
+        for (method, id, status) in [
+            ("GET", "Miner", 404),
+            ("GET", "missing", 404),
+            ("HEAD", "bot-1", 405),
+            ("GET", "bot-1", 409),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("/api/v1/bots/{id}/fresh-state"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
     }
 
     async fn json(response: Response) -> Value {

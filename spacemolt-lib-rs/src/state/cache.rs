@@ -139,6 +139,31 @@ impl StateCache {
         }
         true
     }
+    /// Construct a candidate without marking any other section fresh.
+    pub(crate) fn with_idle_core(&self, raw: &Value, at: SystemTime) -> Option<Self> {
+        use StateSection::{Cargo, Location, Player, Queue, Ship};
+        let mut next = self.clone();
+        let tick = raw.get("tick").and_then(Value::as_u64);
+        for section in [Player, Ship, Location, Cargo, Queue] {
+            if !next.accept_tick(section, tick)
+                || self
+                    .freshness(section)
+                    .and_then(|s| s.fresh_at)
+                    .is_some_and(|t| t > at)
+            {
+                return None;
+            }
+            next.insert_section(section, raw.get(section.as_str())?.clone());
+            next.mark_fresh(section, "spacemolt/get_status", at);
+        }
+        next.player().ok()??;
+        next.ship().ok()??;
+        next.location().ok()??;
+        next.cargo().ok()??;
+        next.queue().ok()??;
+        Some(next)
+    }
+
     /// A full response can refresh unaffected scopes even if a push overtook it.
     pub(crate) fn seed_since(
         &mut self,

@@ -615,6 +615,24 @@ impl RuntimeService {
             let current = crate::spacemolt_projection::project_account_state(&latest);
             observation = current.into_observation();
         }
+        let projection = Self::source_projection(&latest);
+        let is_halted = session.engine.snapshot().is_halted;
+        self.apply_refreshed_state(id, &mut session, observation, is_halted);
+        session.actor.observation.observed_at_utc = projection
+            .sections
+            .values()
+            .filter_map(|s| s.observed_at)
+            .max();
+        session.actor.observation.projection = projection;
+        let summary = Self::summary_from_session(id, &session);
+        self.cache_session_summary(id, &summary);
+        drop(session);
+        self.bot_snapshot(id).await
+    }
+
+    pub(crate) fn source_projection(
+        latest: &spacemolt_lib_rs::state::StateCache,
+    ) -> prayer_state::Projection {
         let mut projection = prayer_state::Projection {
             revision: latest.revision(),
             tick: latest.tick(),
@@ -634,17 +652,6 @@ impl RuntimeService {
                 );
             }
         }
-        let is_halted = session.engine.snapshot().is_halted;
-        self.apply_refreshed_state(id, &mut session, observation, is_halted);
-        session.actor.observation.observed_at_utc = projection
-            .sections
-            .values()
-            .filter_map(|s| s.observed_at)
-            .max();
-        session.actor.observation.projection = projection;
-        let summary = Self::summary_from_session(id, &session);
-        self.cache_session_summary(id, &summary);
-        drop(session);
-        self.bot_snapshot(id).await
+        projection
     }
 }

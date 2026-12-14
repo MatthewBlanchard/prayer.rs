@@ -3,7 +3,8 @@ use super::persistence::*;
 use super::*;
 
 pub struct SessionHandle {
-    admission: Arc<Mutex<()>>,
+    pub(super) admission: Arc<Mutex<()>>,
+    pub(super) fresh_read: Arc<Mutex<Option<super::fresh_idle::IdleRead>>>,
     pub(super) restored_runner: Option<serde_json::Value>,
     pub(super) script_key: Option<(String, String, prayer_actions::RunId)>,
     pub(super) dispatch: Option<Dispatch>,
@@ -202,6 +203,7 @@ impl SessionHandle {
         Self {
             intel: Default::default(),
             admission: Default::default(),
+            fresh_read: Default::default(),
             restored_runner: None,
             script_key: None,
             dispatch: Default::default(),

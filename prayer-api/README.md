@@ -92,3 +92,17 @@ For a fixed itinerary, submit a `direct_go` action with the destination
 remaining route and fuel before every move. The return flag reserves fuel
 for the reverse route without starting a return trip. Use `mine_at` or
 `transfer_at` to require a specific resource location or dock.
+
+## Refresh an idle bot
+
+Use `GET /api/v1/bots/{botId}/fresh-state` with an exact bot ID to request one
+live status read. A successful response contains `botId`, `observedAt` and
+`stateVersion`. Compare the version to the bot snapshot before relying on it.
+Only player, ship, cargo, location and queue receive a new observation time.
+The read never submits an action or waits for a busy lane to drain.
+
+A busy lane or an intervening change returns 409. Read attempts have a
+four-second deadline and a ten-second cooldown per session. Overlapping
+requests can share a successful result. Respect `Retry-After` on 429.
+Unavailable and timed-out reads return 503 and 504 respectively. No error
+response supplies cached state as a substitute for a successful read.
