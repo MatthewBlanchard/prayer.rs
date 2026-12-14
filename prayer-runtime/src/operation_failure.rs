@@ -44,6 +44,7 @@ impl OperationFailure {
             ) => true,
             OperationFailure::Client(
                 ClientError::UnknownAction(_)
+                | ClientError::MutationBusy
                 | ClientError::NotImplemented(_)
                 | ClientError::CredentialStore(_)
                 | ClientError::PostRegistration { .. },
@@ -75,6 +76,7 @@ impl OperationFailure {
             OperationFailure::Client(ClientError::ConnectionClosed(err)) => Some(&err.message),
             OperationFailure::Client(ClientError::Timeout(message)) => Some(message),
             OperationFailure::Client(ClientError::UnknownAction(message)) => Some(message),
+            OperationFailure::Client(ClientError::MutationBusy) => Some("mutation lane busy"),
             OperationFailure::Client(ClientError::NotImplemented(message)) => Some(message),
             OperationFailure::Client(ClientError::CredentialStore(message)) => Some(message),
             OperationFailure::Client(ClientError::PostRegistration { message, .. }) => {
@@ -111,6 +113,7 @@ impl OperationFailure {
             OperationFailure::Client(
                 ClientError::Timeout(_)
                 | ClientError::UnknownAction(_)
+                | ClientError::MutationBusy
                 | ClientError::NotImplemented(_)
                 | ClientError::CredentialStore(_)
                 | ClientError::PostRegistration { .. },
