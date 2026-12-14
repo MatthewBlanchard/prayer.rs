@@ -3,13 +3,133 @@
 use super::*;
 
 impl CommandPlanner {
+    // The explicit itinerary has no edges to the fuel-stop or alternate-route planners.
+    // Each tick validates the remaining path and fuel before emitting a single operation.
+    pub(super) fn direct_go(
+        &mut self,
+        state: &PlanningState,
+    ) -> Result<RuntimeOperation, OperationFailure> {
+        let invalid = || {
+            OperationFailure::InvalidIntent("unapproved route or insufficient onboard fuel".into())
+        };
+        let [ActionArg::PoiId(poi), ActionArg::Integer(reserve), ActionArg::Integer(round_trip), ActionArg::Integer(dock), path @ ..] =
+            self.command.args.as_slice()
+        else {
+            return Err(invalid());
+        };
+        let route = path
+            .iter()
+            .map(ActionArg::as_str)
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(invalid)?;
+        let current = state.system.as_deref().ok_or_else(invalid)?;
+        let i = route
+            .iter()
+            .position(|s| *s == current)
+            .ok_or_else(invalid)?;
+        let destination = state.galaxy.poi_records.get(poi).ok_or_else(invalid)?;
+        let linked = |from: &str, to: &str| {
+            state
+                .galaxy
+                .system_records
+                .get(from)
+                .is_some_and(|s| s.connections.iter().any(|c| c == to))
+        };
+        if route.last().copied() != Some(destination.system_id.as_str())
+            || route.windows(2).any(|pair| {
+                !linked(pair[0], pair[1]) || (*round_trip == 1 && !linked(pair[1], pair[0]))
+            })
+        {
+            return Err(invalid());
+        }
+        let arrived = state.current_poi.as_ref() == Some(poi) && current == destination.system_id;
+        let legs = if arrived { 0 } else { route.len() - i };
+        let legs = legs + if *round_trip == 1 { route.len() } else { 0 };
+        let burn = state.jump_burn.filter(|n| *n > 0).ok_or_else(invalid)?;
+        let required = burn
+            .checked_mul(legs as i64)
+            .and_then(|n| n.checked_add(*reserve))
+            .ok_or_else(invalid)?;
+        if state.tank < required || state.tank > state.tank_capacity {
+            return Err(invalid());
+        }
+        if arrived && (*dock == 0 || state.docked) {
+            return Ok(complete(completed_with_message(
+                "Approved destination reached.",
+            )));
+        }
+        if arrived || state.docked {
+            self.phase = Phase::AwaitPositioning {
+                message: "Positioning at approved POI".into(),
+            };
+            return Ok(RuntimeOperation::SpaceMoltAction {
+                action: if arrived {
+                    "spacemolt/dock"
+                } else {
+                    "spacemolt/undock"
+                }
+                .into(),
+                payload: None,
+            });
+        }
+        if let Some(next) = route.get(i + 1) {
+            let id = next.to_string();
+            return Ok(self.transit_call(
+                "jump",
+                &id,
+                format!("Jumping to {id}"),
+            ));
+        }
+        let id = poi.clone();
+        Ok(self.transit_call(
+            "travel",
+            &id,
+            format!("Traveling to {id}"),
+        ))
+    }
+
     pub(super) fn start_go(
         &mut self,
         state: &PlanningState,
     ) -> Result<RuntimeOperation, OperationFailure> {
         let target_token = required_text_arg(&self.command, 0, "go")?.to_string();
-        let target =
-            resolve_go_target(state, &target_token).map_err(OperationFailure::InvalidIntent)?;
+        // A restricted tow can leave less than the ordinary exploration reserve.
+        // Bind a rescue step to its origin. Never reroute or chain another jump.
+        if let Some(step) = target_token.strip_prefix("rescue:") {
+            let (origin, dest) = step.split_once(':').ok_or_else(|| {
+                OperationFailure::InvalidIntent("Expected rescue:origin:destination".into())
+            })?;
+            let target = resolve_go_target(state, dest).map_err(OperationFailure::InvalidIntent)?;
+            let here = state.system.as_deref();
+            let local = target.poi.as_deref();
+            if here == Some(target.system.as_str())
+                && (local.is_none() || local == state.current_poi.as_deref())
+            {
+                return Ok(complete(completed_with_message("Rescue leg complete.")));
+            }
+            let direct = match local {
+                None => state
+                    .galaxy
+                    .system_records
+                    .get(origin)
+                    .is_some_and(|s| s.connections.iter().any(|id| id == dest)),
+                Some(id) => state.galaxy.poi_records.get(id).is_some_and(|p| {
+                    p.system_id == origin && p.info.poi_type == "wormhole_entrance"
+                }),
+            };
+            let funded = state.jump_burn.is_some_and(|burn| {
+                burn > 0 && state.tank / burn >= 5 && state.tank <= state.tank_capacity
+            });
+            if here != Some(origin) || !direct || !funded || state.in_transit {
+                return Err(OperationFailure::InvalidIntent(
+                    "Rescue needs a direct lane or local entrance and four burns in reserve".into(),
+                ));
+            }
+            return self.step_toward_target(state, dest, &target.system, local);
+        }
+        let exploration = target_token.strip_prefix("explore:");
+        let target = resolve_go_target(state, exploration.unwrap_or(&target_token))
+            .map_err(OperationFailure::InvalidIntent)?;
 
         let mut go = match self.continuation.take() {
             Some(ActiveCommandState::Go(go)) if go.target == target_token => go,
@@ -37,6 +157,19 @@ impl CommandPlanner {
             ))));
         }
 
+        if exploration.is_some() {
+            let enough = state.system.as_deref().zip(state.jump_burn).is_some_and(|(here, burn)| {
+                let mut network = crate::navigation::fuel::FuelNetwork::new(state, burn, state.tank_capacity);
+                network.exploration_funded(
+                    here, state.current_poi.as_deref(), state.tank, &target.system, target.poi.as_deref()
+                )
+            });
+            if !enough {
+                return Err(OperationFailure::InvalidIntent(
+                    "Exploration needs fuel for the outbound leg and a safe return".into(),
+                ));
+            }
+        }
         go.did_move = true;
         self.continuation = Some(ActiveCommandState::Go(go));
         self.step_toward_target(state, &target.label, &target.system, target.poi.as_deref())
@@ -269,7 +402,6 @@ impl CommandPlanner {
             if let Some(poi_id) = target_poi {
                 return Ok(self.transit_call(
                     "travel",
-                    "target_poi",
                     poi_id,
                     format!("Traveling to {target_label}..."),
                 ));
@@ -290,7 +422,6 @@ impl CommandPlanner {
         };
         Ok(self.transit_call(
             "jump",
-            "target_system",
             &next_hop,
             format!("Jumping toward {target_label}..."),
         ))
@@ -299,7 +430,6 @@ impl CommandPlanner {
     pub(super) fn transit_call(
         &mut self,
         api_action: &str,
-        payload_key: &str,
         destination: &str,
         message: String,
     ) -> RuntimeOperation {
@@ -309,7 +439,11 @@ impl CommandPlanner {
         };
         RuntimeOperation::SpaceMoltAction {
             action: format!("spacemolt/{api_action}"),
-            payload: Some(serde_json::json!({ payload_key: destination })),
+            payload: Some(match api_action {
+                "jump" => serde_json::json!(spacemolt_lib_rs::commands::SpacemoltJumpParams { id: destination.into() }),
+                "travel" => serde_json::json!(spacemolt_lib_rs::commands::SpacemoltTravelParams { id: destination.into() }),
+                _ => unreachable!("only jump and travel are transit actions"),
+            }),
         }
     }
 

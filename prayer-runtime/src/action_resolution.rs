@@ -20,6 +20,44 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
             "go".to_owned(),
             vec![ActionArg::GoTarget(go_text(destination))],
         ),
+        Action::DirectGo {
+            poi,
+            systems,
+            reserve,
+            round_trip,
+            dock,
+        } => {
+            if poi.trim().is_empty()
+                || systems.is_empty()
+                || systems.iter().any(|s| s.trim().is_empty())
+                || systems
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    != systems.len()
+            {
+                return Err(ActionBridgeError::Invalid(
+                    "expected a nonempty simple route".into(),
+                ));
+            }
+            let mut args = vec![
+                ActionArg::PoiId(poi),
+                integer(reserve)?,
+                ActionArg::Integer(i64::from(round_trip)),
+                ActionArg::Integer(i64::from(dock)),
+            ];
+            args.extend(systems.into_iter().map(ActionArg::SystemId));
+            ("direct_go".into(), args)
+        }
+        Action::MineAt { poi, resource } => (
+            "mine_at".into(),
+            vec![ActionArg::ItemId(resource.0), ActionArg::PoiId(poi)],
+        ),
+        Action::TransferAt { poi, transfer } => {
+            let mut args = transfer_args(transfer)?;
+            args.push(ActionArg::PoiId(poi));
+            ("transfer_at".into(), args)
+        }
         Action::Dock => ("dock".to_owned(), vec![]),
         Action::Undock => plain("undock"),
         Action::Mine { resource } => (
@@ -212,17 +250,14 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
         Action::ScrapWreck => plain("scrap_wreck"),
         Action::SellWreck => plain("sell_wreck"),
         Action::ReleaseWreck => plain("release_wreck"),
-        Action::InsureShip { ticks: Some(ticks) } => ("insure_ship".into(), vec![integer(ticks)?]),
-        Action::DirectGo { .. }
-        | Action::MineAt { .. }
-        | Action::TransferAt { .. }
-        | Action::PayBounty { .. }
-        | Action::InteractPoi
-        | Action::InsureShip { ticks: None } => {
+        Action::InsureShip { ticks: None } => plain("insure_ship"),
+        Action::InsureShip { .. } => {
             return Err(ActionBridgeError::Invalid(
-                "unsupported archived action".into(),
-            ));
+                "SpaceMolt sets the insurance term. Omit ticks to purchase insurance.".into(),
+            ))
         }
+        Action::PayBounty { empire_id } => one("pay_bounty", empire_id),
+        Action::InteractPoi => plain("interact_poi"),
         Action::CitizenshipApply { empire_id } => one("citizenship_apply", empire_id),
         Action::CitizenshipWithdraw { empire_id } => one("citizenship_withdraw", empire_id),
         Action::CitizenshipRenounce { empire_id } => one("citizenship_renounce", empire_id),
@@ -628,7 +663,7 @@ mod tests {
 }
 
 #[test]
-fn unsupported_archived_actions_roundtrip_without_dispatch() {
+fn typed_navigation_and_service_actions_roundtrip() {
     for value in [
         serde_json::json!({"type":"direct_go","request":{"poi":"home","systems":["east"],"reserve":5,"round_trip":true,"dock":true}}),
         serde_json::json!({"type":"interact_poi"}),
@@ -637,6 +672,6 @@ fn unsupported_archived_actions_roundtrip_without_dispatch() {
     ] {
         let action: Action = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&action).unwrap(), value);
-        assert!(resolve_action(action).is_err());
+        assert!(resolve_action(action).is_ok());
     }
 }

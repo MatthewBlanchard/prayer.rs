@@ -112,6 +112,15 @@ class Prayer:
         values = await self.routes(({"from": from_, "to": to},), safe=safe, options=options)
         return values[0] if values else None
 
+    async def fleet_fuel(self, *, options: RequestOptions | None = None) -> tuple[Any, ...]:
+        raw = await self.advanced.api.get_fleet_fuel(options=options)
+        return tuple(_freeze(item) for item in raw)
+
+    async def quote_fuel_routes(self, pilot: str, lanes: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
+                                *, options: RequestOptions | None = None) -> tuple[Any, ...]:
+        raw = await self.advanced.api.quote_fuel_routes({"pilot": pilot, "lanes": list(lanes)}, options=options)
+        return tuple(_freeze(item) if item is not None else None for item in raw)
+
     async def state(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
         async with self._state_lock:
             versions = self._state_cache.get("versions") if self._state_cache else None

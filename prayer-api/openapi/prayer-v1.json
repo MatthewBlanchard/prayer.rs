@@ -50,6 +50,113 @@
             "properties": {
               "request": {
                 "properties": {
+                  "dock": {
+                    "type": "boolean"
+                  },
+                  "poi": {
+                    "type": "string"
+                  },
+                  "reserve": {
+                    "format": "uint64",
+                    "minimum": 0.0,
+                    "type": "integer"
+                  },
+                  "round_trip": {
+                    "type": "boolean"
+                  },
+                  "systems": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "dock",
+                  "poi",
+                  "reserve",
+                  "round_trip",
+                  "systems"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "direct_go"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
+                "properties": {
+                  "poi": {
+                    "type": "string"
+                  },
+                  "resource": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "poi",
+                  "resource"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "mine_at"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
+                "properties": {
+                  "poi": {
+                    "type": "string"
+                  },
+                  "transfer": {
+                    "$ref": "#/components/schemas/TransferRequest"
+                  }
+                },
+                "required": [
+                  "poi",
+                  "transfer"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "transfer_at"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
+                "properties": {
                   "destination": {
                     "$ref": "#/components/schemas/GoTarget"
                   }
@@ -181,6 +288,20 @@
               "type": {
                 "enum": [
                   "survey"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "enum": [
+                  "interact_poi"
                 ],
                 "type": "string"
               }
@@ -1685,17 +1806,43 @@
                   "ticks": {
                     "format": "uint64",
                     "minimum": 0.0,
-                    "type": "integer"
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
                   }
                 },
-                "required": [
-                  "ticks"
-                ],
                 "type": "object"
               },
               "type": {
                 "enum": [
                   "insure_ship"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
+                "properties": {
+                  "empire_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "empire_id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "pay_bounty"
                 ],
                 "type": "string"
               }
@@ -8467,6 +8614,34 @@
         ],
         "type": "object"
       },
+      "FleetFuelReading": {
+        "description": "Lightweight fleet observation.",
+        "properties": {
+          "botId": {
+            "type": "string"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "fuelPct": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "botId",
+          "connected",
+          "fuelPct"
+        ],
+        "type": "object"
+      },
+      "FleetFuelReadings": {
+        "items": {
+          "$ref": "#/components/schemas/FleetFuelReading"
+        },
+        "title": "Array_of_FleetFuelReading",
+        "type": "array"
+      },
       "FleetSnapshot": {
         "properties": {
           "bots": {
@@ -8479,6 +8654,79 @@
         "required": [
           "bots"
         ],
+        "type": "object"
+      },
+      "FuelLeg": {
+        "properties": {
+          "arrivalFuel": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jumps": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "stops": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "arrivalFuel",
+          "jumps",
+          "stops"
+        ],
+        "type": "object"
+      },
+      "FuelQuote": {
+        "properties": {
+          "approach": {
+            "$ref": "#/components/schemas/FuelLeg"
+          },
+          "loaded": {
+            "$ref": "#/components/schemas/FuelLeg"
+          }
+        },
+        "required": [
+          "approach",
+          "loaded"
+        ],
+        "type": "object"
+      },
+      "FuelQuoteList": {
+        "items": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/FuelQuote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": "Array_of_Nullable_FuelQuote",
+        "type": "array"
+      },
+      "FuelQuoteRequest": {
+        "properties": {
+          "lanes": {
+            "items": {
+              "$ref": "#/components/schemas/RouteQuery"
+            },
+            "type": "array"
+          },
+          "pilot": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lanes",
+          "pilot"
+        ],
+        "title": "FuelQuoteRequest",
         "type": "object"
       },
       "GalaxyCatalog": {
@@ -19776,6 +20024,24 @@
         "summary": "Cancel PrayerLang run"
       }
     },
+    "/api/v1/fleet/fuel": {
+      "get": {
+        "operationId": "getFleetFuel",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetFuelReadings"
+                }
+              }
+            },
+            "description": "Success"
+          }
+        },
+        "summary": "Read cached fleet fuel levels"
+      }
+    },
     "/api/v1/markets/book": {
       "post": {
         "operationId": "getWatchedMarketBook",
@@ -19990,6 +20256,95 @@
           }
         },
         "summary": "Select authoritative cached galaxy routes"
+      }
+    },
+    "/api/v1/routes/fuel": {
+      "post": {
+        "operationId": "quoteFuelRoutes",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FuelQuoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FuelQuoteList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
+          }
+        },
+        "summary": "Quote approach and loaded fuel stops for one pilot"
       }
     },
     "/api/v1/state": {

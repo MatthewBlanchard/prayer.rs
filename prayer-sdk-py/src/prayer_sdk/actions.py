@@ -38,7 +38,7 @@ def go(*, poi: str | None = None, system: str | None = None,
     return action("go", {"destination": destination})
 
 
-_UNIT = {"halt", "set_home", "survey", "self_destruct", "refit_ship", "scrap_wreck",
+_UNIT = {"interact_poi", "halt", "set_home", "survey", "self_destruct", "refit_ship", "scrap_wreck",
          "sell_wreck", "release_wreck", "faction_leave", "espionage"}
 _NULLABLE = {
     "scan": {"target": None}, "repair": {"target": None, "quantity": None, "item": None},
@@ -56,6 +56,7 @@ def _named_helper(type: str):
 
 
 ACTION_TYPES = (
+    "direct_go mine_at transfer_at interact_poi pay_bounty "
     "undock dock wait mine go halt transfer set_home find survey attack scan cloak hunt prepay_tax "
     "accept_mission abandon_mission decline_mission complete_mission load_passenger unload_passenger buy sell "
     "cancel_buy cancel_sell faction_create faction_invite faction_accept_invite faction_kick faction_set_role found_station "

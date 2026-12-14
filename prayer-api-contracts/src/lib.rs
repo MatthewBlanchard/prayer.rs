@@ -686,6 +686,15 @@ pub struct RuntimeWildlifeCreatureDto {
     pub observed_at_unix: i64,
 }
 
+/// Lightweight fleet observation.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetFuelReading {
+    pub bot_id: String,
+    pub connected: bool,
+    pub fuel_pct: i64,
+}
+
 /// Galaxy map snapshot DTO.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

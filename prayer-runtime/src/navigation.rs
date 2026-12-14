@@ -1,5 +1,7 @@
 //! Shared navigation target selection helpers.
 
+pub mod fuel;
+
 use crate::engine::ActiveCommandState;
 use crate::read_context::{ExecutionReadContext, PlanningState};
 use crate::state::GalaxyData;

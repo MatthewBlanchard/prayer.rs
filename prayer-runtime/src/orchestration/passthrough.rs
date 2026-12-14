@@ -60,7 +60,8 @@ impl CommandPlanner {
         self.phase = Phase::AwaitFinalCall;
         Ok(RuntimeOperation::SpaceMoltAction {
             action: spec.key.to_string(),
-            payload: Some(payload),
+            payload: (!matches!(self.command.action.as_str(), "interact_poi" | "insure_ship"))
+                .then_some(payload),
         })
     }
 }

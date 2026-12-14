@@ -276,3 +276,18 @@ async def test_maintenance_startup_and_cancel() -> None:
         with pytest.raises(asyncio.CancelledError):
             await task
         assert calls == 1
+
+@pytest.mark.asyncio
+async def test_fuel_quote_keeps_missing_lanes() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/meta"): return response(META)
+        if request.url.path.endswith("/fleet/fuel"):
+            return response([{"botId": "sample", "connected": True, "fuelPct": 90}])
+        assert request.url.path == "/api/v1/routes/fuel"
+        assert json.loads(request.content) == {"pilot": "sample", "lanes": [{"from": "a", "to": "b"}]}
+        return response([None])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        prayer = await Prayer.connect("http://test", client=client)
+        assert (await prayer.fleet_fuel())[0]["fuelPct"] == 90
+        assert await prayer.quote_fuel_routes("sample", [{"from": "a", "to": "b"}]) == (None,)
