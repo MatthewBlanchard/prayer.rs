@@ -543,6 +543,7 @@ impl RuntimeService {
             if let Some(claim) = effect
                 .claim
                 .filter(|claim| session.engine.normal_lane_claim().as_ref() == Some(claim))
+                .filter(|_| self.session_store.arrived_jump(record.id, &session).is_none())
             {
                 let message = "Unconfirmed mutation after restart. Reconcile before resubmitting";
                 if let Some(token) = session.script_execution.as_ref().filter(|e| matches!(&claim.owner, QueueOwner::PrayerLang{run_id} if e.run_id.as_ref()==Some(run_id))).map(|e| e.id) {
@@ -573,7 +574,11 @@ impl RuntimeService {
             "startup session hydration: checkpoint restored"
         );
 
-        if should_kick && session.hold.is_none() && session.pending_write.is_none() {
+        if should_kick
+            && session.pending_write.is_none()
+            && (session.hold.is_none()
+                || self.session_store.arrived_jump(record.id, &session).is_some())
+        {
             session.restored_runner = Some(
                 serde_json::to_value(session.engine.execution_checkpoint()?)
                     .map_err(|e| SdkError::InvalidRuntimeState(e.to_string()))?,
@@ -770,7 +775,7 @@ impl RuntimeService {
         self.begin_script_run_locked(id, origin, &session_handle, &mut session)
     }
 
-    fn begin_script_run_locked(
+    pub(super) fn begin_script_run_locked(
         &self,
         id: Uuid,
         origin: &'static str,
@@ -984,7 +989,7 @@ impl RuntimeService {
         Ok(())
     }
 
-    fn spawn_registered_runner(
+    pub(super) fn spawn_registered_runner(
         self: &Arc<Self>,
         id: Uuid,
         origin: &'static str,

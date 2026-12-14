@@ -1,3 +1,4 @@
+mod jump_arrival;
 mod intel;
 mod market_book;
 mod script_runs;

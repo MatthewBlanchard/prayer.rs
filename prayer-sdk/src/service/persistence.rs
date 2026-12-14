@@ -1,3 +1,5 @@
+#[path = "jump_arrival.rs"]
+mod jump_arrival;
 use super::knowledge::WorldState;
 use super::sessions::SessionHandle;
 use super::*;
@@ -1854,33 +1856,69 @@ impl RuntimeService {
     ) -> Result<bool, SdkError> {
         let handle = self.get_session(id).await?;
         let _guard = self.admission_guard(id).await?;
-        let origin = {
-            let mut session = handle.lock().await;
-            if session.restored_runner.is_none()
-                || (!self.options.local_auth_bypass
-                    && !session
-                        .spacemolt_account
-                        .as_ref()
-                        .is_some_and(Account::ready))
-            {
+        let (expected, account, arrival) = {
+            let s = handle.lock().await;
+            let Some(expected) = s.restored_runner.clone() else {
                 return Ok(false);
-            }
-            let current = serde_json::to_value(session.engine.execution_checkpoint()?)
-                .map_err(checkpoint_error)?;
-            if session.restored_runner.take() != Some(current)
-                || (session.hold.is_some() || session.pending_write.is_some())
+            };
+            let arrival = self.session_store.arrived_jump(id, &s);
+            if self.is_shutting_down()
+                || s.dispatch.is_some()
+                || s.pending_write.is_some()
+                || (s.hold.is_some() && arrival.is_none())
                 || self.active_script_runs.lock().contains_key(&id)
+                || ((!self.options.local_auth_bypass || arrival.is_some())
+                    && !s.spacemolt_account.as_ref().is_some_and(Account::ready))
+                || serde_json::to_value(s.engine.execution_checkpoint()?).map_err(checkpoint_error)?
+                    != expected
             {
                 return Ok(false);
             }
-            if session.engine.has_unfinished_action_run() {
-                "sdk action restore"
-            } else {
-                "startup restore"
-            }
+            (expected, s.spacemolt_account.clone(), arrival)
         };
-        self.clone().prepare_restored_session_for_resume(id).await;
-        self.spawn_script_runner(id, origin).await?;
+        if let Some(step) = &arrival {
+            let Some(account) = &account else { return Ok(false) };
+            let Ok(Ok(reply)) = tokio::time::timeout(
+                Duration::from_secs(15),
+                account.commands().spacemolt().get_status(),
+            ).await else { return Ok(false) };
+            if !reply.into_typed().is_ok_and(|status| step.observed(&status)) {
+                return Ok(false);
+            }
+        }
+        if !self.clone().prepare_restored_session_for_resume(id).await {
+            return Ok(false);
+        }
+        let mut s = handle.lock().await;
+        if self.is_shutting_down()
+            || s.restored_runner.as_ref() != Some(&expected)
+            || s.dispatch.is_some()
+            || s.pending_write.is_some()
+            || s.hold.is_some() != arrival.is_some()
+            || self.session_store.arrived_jump(id, &s) != arrival
+            || self.active_script_runs.lock().contains_key(&id)
+            || account.as_ref().is_some_and(|a| !a.ready()
+                || !s.spacemolt_account.as_ref().is_some_and(|b| a.same_handle(b)))
+            || serde_json::to_value(s.engine.execution_checkpoint()?).map_err(checkpoint_error)?
+                != expected
+        {
+            return Ok(false);
+        }
+        if let Some(step) = arrival {
+            if !step.projected(&s) {
+                return Ok(false);
+            }
+            self.session_store.finish_jump(id, &mut s, &step)?;
+        }
+        let origin = if s.engine.has_unfinished_action_run() {
+            "sdk action restore"
+        } else {
+            "startup restore"
+        };
+        let guard = self.begin_script_run_locked(id, origin, &handle, &mut s)?;
+        s.restored_runner = None;
+        drop(s);
+        self.spawn_registered_runner(id, origin, guard);
         Ok(true)
     }
 
@@ -2002,10 +2040,11 @@ impl RuntimeService {
         Ok(())
     }
 
-    pub async fn prepare_restored_session_for_resume(self: Arc<Self>, id: Uuid) {
+    pub async fn prepare_restored_session_for_resume(self: Arc<Self>, id: Uuid) -> bool {
         info!(%id, "startup session hydration: refreshing restored session state");
         if let Err(err) = self.refresh_state(id).await {
             warn!(%id, error = %err, "startup restored session refresh failed");
+            return false;
         } else {
             info!(
                 id = %id,
@@ -2014,7 +2053,9 @@ impl RuntimeService {
         }
         if let Err(err) = self.reanalyze_restored_script_with_actor_world(id).await {
             warn!(%id, error = %err, "startup restored script reanalysis failed");
+            return false;
         }
+        true
     }
 }
 
@@ -2083,6 +2124,9 @@ impl RuntimeService {
                             prayer_actions::RunId,
                         )>(&bytes)?
                         .0
+                    }
+                    Some("jump-step") => {
+                        serde_json::from_slice::<Dispatch>(&bytes)?.request_id.to_string()
                     }
                     Some("wire") => {
                         serde_json::from_slice::<spacemolt_lib_rs::protocol::RawFrame>(&bytes)?
