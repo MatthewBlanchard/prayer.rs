@@ -435,7 +435,15 @@ impl RuntimeService {
                                     .proof(id, effect)
                                     .ok()
                                     .flatten()
-                                    .and_then(|frame| effect.synchronous_storage_proof(&frame))
+                                    .and_then(|frame| {
+                                        effect.synchronous_storage_proof(&frame).or_else(|| {
+                                            self.session_store.inventory_receipt(
+                                                effect,
+                                                session.bot_id.as_ref(),
+                                                &frame,
+                                            )
+                                        })
+                                    })
                                     != Some(api_result.is_ok())
                             })
                         } else {

@@ -65,6 +65,8 @@ mod persistence;
 mod refresh;
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "storage_receipts.rs"]
+mod storage_receipts;
 
 use self::knowledge::*;
 use self::persistence::*;
