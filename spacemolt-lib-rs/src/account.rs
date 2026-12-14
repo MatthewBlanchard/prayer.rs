@@ -29,6 +29,10 @@ use crate::transport::socket::{
     SocketCallbacks, SocketFactory, SocketHandle, TokioWebSocketFactory,
 };
 
+#[path = "idle_status.rs"]
+mod idle_status;
+pub use idle_status::IdleStatus;
+
 /// Reconnect options for an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReconnectOptions {

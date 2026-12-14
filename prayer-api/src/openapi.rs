@@ -76,6 +76,19 @@ pub fn openapi_v1() -> Value {
         "/api/v1/bots/{botId}".into(),
         json!({"get":operation("getBot", "Resolve a bot", "BotSummary")}),
     );
+    let mut fresh = operation(
+        "getFreshState",
+        "Publish an idle account status by exact bot ID",
+        "FreshState",
+    );
+    fresh["responses"]["409"] = json!({"description":"Bot busy or changed during read"});
+    fresh["responses"]["429"] = json!({"description":"Refresh limited"});
+    fresh["responses"]["503"] = json!({"description":"Refresh unavailable"});
+    fresh["responses"]["504"] = json!({"description":"Refresh timed out"});
+    paths.insert(
+        "/api/v1/bots/{botId}/fresh-state".into(),
+        json!({"get":fresh}),
+    );
     paths.insert(
         "/api/v1/bots/{botId}/queue".into(),
         json!({"get":operation("getBotQueue", "Read bot queue", "QueueResponse")}),
@@ -286,6 +299,7 @@ fn schemas() -> Value {
     insert_schema::<Vec<prayer_api_contracts::FleetFuelReading>>(&mut schemas, "FleetFuelReadings");
     insert_schema::<crate::contracts::RouteBatchRequest>(&mut schemas, "RouteBatchRequest");
     insert_schema::<crate::contracts::RouteBatchResponse>(&mut schemas, "RouteBatchResponse");
+    insert_schema::<prayer_sdk::FreshState>(&mut schemas, "FreshState");
     insert_schema::<crate::contracts::V1BotSummary>(&mut schemas, "BotSummary");
     insert_schema::<Vec<crate::contracts::V1BotSummary>>(&mut schemas, "BotList");
     insert_schema::<crate::contracts::RegisterBotRequest>(&mut schemas, "RegisterBotRequest");
@@ -488,9 +502,10 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 39);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 40);
         assert_eq!(schema["paths"]["/api/v1/routes/fuel"]["post"]["operationId"], "quoteFuelRoutes");
         assert_eq!(schema["paths"]["/api/v1/fleet/fuel"]["get"]["operationId"], "getFleetFuel");
+        assert_eq!(schema["paths"]["/api/v1/bots/{botId}/fresh-state"]["get"]["operationId"], "getFreshState");
         assert_eq!(
             schema["paths"]["/api/v1/bots/{botId}/action-run-receipt"]["get"]["operationId"],
             "getActionRunReceipt"
