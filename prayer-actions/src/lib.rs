@@ -3,6 +3,35 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Exact listing terms authorized for a personal carrier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShipmentAcceptance {
+    pub shipment_id: String,
+    pub package_id: String,
+    pub origin_base_id: String,
+    pub destination_base_id: String,
+    pub shipper_id: String,
+    pub shipper_kind: String,
+    pub base_reward: i64,
+    pub failure_debt: i64,
+    pub requires_hazmat: bool,
+    pub minimum_deadline_ticks: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShipmentDelivery {
+    pub shipment_id: String,
+    pub package_id: String,
+}
+
+impl Action {
+    pub fn is_shipment(&self) -> bool {
+        matches!(self, Self::AcceptShipment(_) | Self::DeliverShipment(_))
+    }
+}
+
 /// Queue one forward production run. Quantity and direction are fixed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -551,6 +580,8 @@ pub enum Action {
         distress_type: Option<String>,
     },
     Say(SayRequest),
+    AcceptShipment(ShipmentAcceptance),
+    DeliverShipment(ShipmentDelivery),
     FacilityJobAdd(FacilityJobAddRequest),
 }
 

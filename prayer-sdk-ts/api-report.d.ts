@@ -226,6 +226,8 @@ export declare const actions: {
     readonly factionFacilityDismantle: (request: {
         facility_id: string;
     }) => Action;
+    readonly acceptShipment: (request: import("./generated/types.js").ShipmentAcceptance) => Action;
+    readonly deliverShipment: (request: import("./generated/types.js").ShipmentDelivery) => Action;
     readonly facilityJobAdd: (request: import("./generated/types.js").FacilityJobAddRequest) => Action;
     readonly facilitySetAccess: (request: import("./generated/types.js").FacilityAccessRequest) => Action;
     readonly facilitySetOutputPrice: (request: import("./generated/types.js").FacilityOutputPriceRequest) => Action;
@@ -1032,6 +1034,12 @@ export type Action = {
 } | {
     "request": SayRequest;
     "type": "say";
+} | {
+    "request": ShipmentAcceptance;
+    "type": "accept_shipment";
+} | {
+    "request": ShipmentDelivery;
+    "type": "deliver_shipment";
 } | {
     "request": FacilityJobAddRequest;
     "type": "facility_job_add";
@@ -2881,6 +2889,7 @@ export interface RunProgress {
     "operation"?: string | null;
     "reason": ReceiptReason;
     "requestId"?: string | null;
+    "shipmentDetails"?: ShipmentReceipt | null;
     "tick"?: number | null;
     "transfer"?: TransferRequest | null;
     "upstreamCode"?: string | null;
@@ -3148,6 +3157,105 @@ export interface ShipCargoItem {
     "quantity": number;
     "size"?: number | null;
 }
+export interface ShipmentAcceptance {
+    "base_reward": number;
+    "destination_base_id": string;
+    "failure_debt": number;
+    "minimum_deadline_ticks": number;
+    "origin_base_id": string;
+    "package_id": string;
+    "requires_hazmat": boolean;
+    "shipment_id": string;
+    "shipper_id": string;
+    "shipper_kind": string;
+}
+export interface ShipmentActor {
+    "id": string;
+    "kind": ShipmentActorKind;
+    "name"?: string | null;
+}
+export type ShipmentActorKind = "player" | "faction" | "station";
+export interface ShipmentContract {
+    "accepted_at"?: string | null;
+    "accepted_tick"?: number | null;
+    "appraised_value"?: number | null;
+    "base_reward": number;
+    "breached_at"?: string | null;
+    "carrier_payout"?: number | null;
+    "claim_paid"?: number | null;
+    "claim_station_paid"?: number | null;
+    "contractor"?: ShipmentActor | null;
+    "covered_value"?: number | null;
+    "deadline_tick"?: number | null;
+    "delivered_at"?: string | null;
+    "destination_base_id": string;
+    "failure_debt": number;
+    "id": string;
+    "insurable": boolean;
+    "insurer"?: ShipmentActor | null;
+    "invited_carrier"?: ShipmentActor | null;
+    "latest_beacon_at"?: string | null;
+    "latest_beacon_fingerprint"?: string | null;
+    "listing_expires_at": string;
+    "max_recent_defaults"?: number | null;
+    "max_speed_bonus": number;
+    "origin_base_id": string;
+    "package_id": string;
+    "package_recovered_at"?: string | null;
+    "package_recovery"?: ShipmentContractPackageRecovery | null;
+    "policy_status": ShipmentContractPolicyStatus;
+    "posted_at": string;
+    "premium"?: number | null;
+    "recipient": ShipmentActor;
+    "recovery_deadline_tick"?: number | null;
+    "reputation_eligible"?: boolean | null;
+    "requires_hazmat"?: boolean | null;
+    "reserved_exposure": number;
+    "reward_escrow": number;
+    "risk_band": ShipmentContractRiskBand;
+    "route_hops"?: number | null;
+    "salvage_owner"?: ShipmentActor | null;
+    "service_fee": number;
+    "service_level": ShipmentContractServiceLevel;
+    "settled_at"?: string | null;
+    "shipper": ShipmentActor;
+    "shipping_house_id": string;
+    "speed_bonus_escrow": number;
+    "status": ShipmentContractStatus;
+    "target_tick"?: number | null;
+    "terminal_reason"?: string | null;
+    "uninsurable_reason"?: string | null;
+    "visibility": ShipmentContractVisibility;
+}
+export type ShipmentContractPackageRecovery = "reclaimed" | "returned";
+export type ShipmentContractPolicyStatus = "none" | "pending" | "active" | "expired" | "claimed" | "released";
+export type ShipmentContractRiskBand = "probationary" | "licensed" | "trusted" | "prime" | "unpriced";
+export type ShipmentContractServiceLevel = "standard" | "priority";
+export type ShipmentContractStatus = "posted" | "in_transit" | "delivered" | "returned" | "breached" | "defaulted" | "canceled";
+export type ShipmentContractVisibility = "public" | "faction" | "allies" | "invited";
+export interface ShipmentDelivery {
+    "package_id": string;
+    "shipment_id": string;
+}
+export type ShipmentReceipt = ShippingContractResponse | ShippingSettlementResponse;
+export interface ShippingContractResponse {
+    "action": ShippingContractResponseAction;
+    "contract": ShipmentContract;
+}
+export type ShippingContractResponseAction = "post" | "get" | "accept";
+export interface ShippingSettlementResponse {
+    "action": ShippingSettlementResponseAction;
+    "carrier_payout"?: number | null;
+    "claim_debt"?: number | null;
+    "claim_repaid"?: number | null;
+    "contract": ShipmentContract;
+    "debt_cleared"?: number | null;
+    "debt_created"?: number | null;
+    "late"?: boolean | null;
+    "piloting_xp"?: number | null;
+    "shipper_refund"?: number | null;
+}
+export type ShippingSettlementResponseAction = "deliver" | "return" | "cancel" | "reclaim";
 export interface SkillDefinition {
     "bonus_per_level"?: Record<string, number>;
     "category": string;

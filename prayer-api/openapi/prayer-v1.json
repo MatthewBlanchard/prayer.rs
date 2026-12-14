@@ -2156,6 +2156,42 @@
           {
             "properties": {
               "request": {
+                "$ref": "#/components/schemas/ShipmentAcceptance"
+              },
+              "type": {
+                "enum": [
+                  "accept_shipment"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
+                "$ref": "#/components/schemas/ShipmentDelivery"
+              },
+              "type": {
+                "enum": [
+                  "deliver_shipment"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
                 "$ref": "#/components/schemas/FacilityJobAddRequest"
               },
               "type": {
@@ -12840,6 +12876,17 @@
               "null"
             ]
           },
+          "shipmentDetails": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original contract or settlement details from a verified shipment receipt."
+          },
           "tick": {
             "format": "uint64",
             "minimum": 0.0,
@@ -14367,6 +14414,712 @@
           "quantity"
         ],
         "type": "object"
+      },
+      "ShipmentAcceptance": {
+        "additionalProperties": false,
+        "description": "Exact listing terms authorized for a personal carrier.",
+        "properties": {
+          "base_reward": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "destination_base_id": {
+            "type": "string"
+          },
+          "failure_debt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "minimum_deadline_ticks": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "origin_base_id": {
+            "type": "string"
+          },
+          "package_id": {
+            "type": "string"
+          },
+          "requires_hazmat": {
+            "type": "boolean"
+          },
+          "shipment_id": {
+            "type": "string"
+          },
+          "shipper_id": {
+            "type": "string"
+          },
+          "shipper_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_reward",
+          "destination_base_id",
+          "failure_debt",
+          "minimum_deadline_ticks",
+          "origin_base_id",
+          "package_id",
+          "requires_hazmat",
+          "shipment_id",
+          "shipper_id",
+          "shipper_kind"
+        ],
+        "type": "object"
+      },
+      "ShipmentActor": {
+        "additionalProperties": false,
+        "description": "`ShipmentActor`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"ShipmentActor\", \"type\": \"object\", \"required\": [ \"id\", \"kind\" ], \"properties\": { \"id\": { \"description\": \"Actor ID for kind: a player ID, a faction ID, or a station base ID.\", \"type\": \"string\" }, \"kind\": { \"description\": \"Actor type. player and faction can ship, receive and carry freight. station can ship and receive freight but never carry it.\", \"type\": \"string\", \"enum\": [ \"player\", \"faction\", \"station\" ] }, \"name\": { \"description\": \"Display name for the actor: the player's username, the faction's name or the station's name. Omitted when the actor no longer exists.\", \"type\": \"string\" } }, \"additionalProperties\": false } ``` </details>",
+        "properties": {
+          "id": {
+            "description": "Actor ID for kind: a player ID, a faction ID, or a station base ID.",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentActorKind"
+              }
+            ],
+            "description": "Actor type. player and faction can ship, receive and carry freight. station can ship and receive freight but never carry it."
+          },
+          "name": {
+            "description": "Display name for the actor: the player's username, the faction's name or the station's name. Omitted when the actor no longer exists.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ShipmentActorKind": {
+        "description": "Actor type. player and faction can ship, receive and carry freight. station can ship and receive freight but never carry it.\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"Actor type. player and faction can ship, receive and carry freight. station can ship and receive freight but never carry it.\", \"type\": \"string\", \"enum\": [ \"player\", \"faction\", \"station\" ] } ``` </details>",
+        "enum": [
+          "player",
+          "faction",
+          "station"
+        ],
+        "type": "string"
+      },
+      "ShipmentContract": {
+        "additionalProperties": false,
+        "description": "`ShipmentContract`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"ShipmentContract\", \"type\": \"object\", \"required\": [ \"base_reward\", \"destination_base_id\", \"failure_debt\", \"id\", \"insurable\", \"listing_expires_at\", \"max_speed_bonus\", \"origin_base_id\", \"package_id\", \"policy_status\", \"posted_at\", \"recipient\", \"reserved_exposure\", \"reward_escrow\", \"risk_band\", \"service_fee\", \"service_level\", \"shipper\", \"shipping_house_id\", \"speed_bonus_escrow\", \"status\", \"visibility\" ], \"properties\": { \"accepted_at\": { \"description\": \"Time a carrier accepted the contract. Absent while posted and on a listing canceled before acceptance.\", \"type\": \"string\", \"format\": \"date-time\" }, \"accepted_tick\": { \"description\": \"Game tick of acceptance. Absent while posted and on a listing canceled before acceptance.\", \"type\": \"integer\" }, \"appraised_value\": { \"description\": \"Market value of the package contents in credits at posting: the sum of each line's quantity x completed-fill VWAP. Absent (0) when insurable is false.\", \"type\": \"integer\" }, \"base_reward\": { \"description\": \"Credits the shipper offers for an on-time delivery. Always positive. A station supply run prices it from the route and the market.\", \"type\": \"integer\" }, \"breached_at\": { \"description\": \"Time of the breach. Equal to settled_at. Absent unless status is breached.\", \"type\": \"string\", \"format\": \"date-time\" }, \"carrier_payout\": { \"description\": \"Credits paid to the carrier for an on-time delivery: reward_escrow + the speed bonus earned at the delivery tick. Absent before settlement and on every other outcome, including a late delivery.\", \"type\": \"integer\" }, \"claim_paid\": { \"description\": \"Credits the insurance paid the shipper. Equal to covered_value when policy_status is claimed. Absent otherwise.\", \"type\": \"integer\" }, \"claim_station_paid\": { \"description\": \"Credits of claim_paid the insurer station paid from its own wallet. The rest of claim_paid was created by the game because the station could not cover it. Absent (0) when no claim was paid or the station paid none of it.\", \"type\": \"integer\" }, \"contractor\": { \"description\": \"Player or faction carrier that accepted the contract. Absent while the listing is still posted and on a listing canceled or expired before anyone accepted it.\", \"$ref\": \"#/definitions/ShipmentActor\" }, \"covered_value\": { \"description\": \"Credits the insurance pays the shipper on a breach or default. Equal to appraised_value when insured. Absent when uninsured.\", \"type\": \"integer\" }, \"deadline_tick\": { \"description\": \"Last tick for an on-time delivery: accepted_tick + the deadline allowance. The deadline allowance is 540 + 180 x max(route hops, 1) ticks for standard service and two-thirds of that (rounded down) for priority. After it the reward is forfeit. Absent while the listing is posted: acceptance sets it. The board shows the allowance as target_ticks and deadline_ticks.\", \"type\": \"integer\" }, \"delivered_at\": { \"description\": \"Time of the hand-over at the destination, on time or late. Equal to settled_at. Absent unless status is delivered.\", \"type\": \"string\", \"format\": \"date-time\" }, \"destination_base_id\": { \"description\": \"Station where the package must be delivered. Always different from origin_base_id.\", \"type\": \"string\" }, \"failure_debt\": { \"description\": \"Freight debt the carrier owes if the contract is breached or defaults. 500 credits when uninsured (and on every station supply run). When insured: covered_value + max(100, covered_value / 10) rounded down. A late delivery or return owes a smaller late fee instead: 10% of (base_reward + max_speed_bonus) held between 100 and 2500 credits and never above failure_debt / 2.\", \"type\": \"integer\" }, \"id\": { \"description\": \"Shipment contract ID. Pass it to the shipping get, track, accept, deliver, return, reclaim and cancel actions.\", \"type\": \"string\" }, \"insurable\": { \"description\": \"True when every content line had enough public completed-fill market evidence to appraise. Always true on station supply runs. It says the package can be insured, not that it is: see policy_status.\", \"type\": \"boolean\" }, \"insurer\": { \"description\": \"Station that insures the cargo: the origin station. It keeps the premium and pays any claim. Absent when the shipment is uninsured.\", \"$ref\": \"#/definitions/ShipmentActor\" }, \"invited_carrier\": { \"description\": \"The only player or faction carrier allowed to see and accept this listing. Present only when visibility is invited; absent for public, faction and allies listings.\", \"$ref\": \"#/definitions/ShipmentActor\" }, \"latest_beacon_at\": { \"description\": \"observed_at of the newest tracking event for this contract. Absent until the first event is recorded.\", \"type\": \"string\", \"format\": \"date-time\" }, \"latest_beacon_fingerprint\": { \"description\": \"fingerprint of the newest tracking event for this contract. Absent until the first event is recorded.\", \"type\": \"string\" }, \"listing_expires_at\": { \"description\": \"posted_at plus 24 hours. A listing that nobody accepts by then becomes canceled with terminal_reason listing_expired and the shipper gets reward_escrow, speed_bonus_escrow and premium back.\", \"type\": \"string\", \"format\": \"date-time\" }, \"max_recent_defaults\": { \"description\": \"Most breaches, defaults and claimed packages opened in the last 7 days (the carrier's recent_failures) a carrier can have and still accept this listing. Set by the shipper at posting. Absent means no limit.\", \"type\": \"integer\" }, \"max_speed_bonus\": { \"description\": \"Extra credits the shipper offers for speed. The carrier earns all of it through target_tick. It then falls linearly (rounded down) to 0 at deadline_tick. 0 on station supply runs.\", \"type\": \"integer\" }, \"origin_base_id\": { \"description\": \"Station where the contract was posted and where the carrier accepts the package.\", \"type\": \"string\" }, \"package_id\": { \"description\": \"Sealed package this contract moves. The package travels as the item package_<package_id>.\", \"type\": \"string\" }, \"package_recovered_at\": { \"description\": \"Time package_recovery was set. Absent when package_recovery is absent.\", \"type\": \"string\", \"format\": \"date-time\" }, \"package_recovery\": { \"description\": \"How the shipper got a defaulted contract's sealed package back. reclaimed: the shipper took it from station storage. returned: whoever held it handed it back at the origin, which cleared the carrier's freight debt for this contract. Either way an insured shipper repaid claim_paid to the insurer, and any shortfall became the shipper's freight debt. Absent while the claim is open and on every status except defaulted.\", \"type\": \"string\", \"enum\": [ \"reclaimed\", \"returned\" ] }, \"policy_status\": { \"description\": \"Insurance policy state. none: uninsured (every station supply run). pending: insured and posted. active: insured and in transit. released: delivered. expired: returned, or canceled before acceptance. claimed: breached or defaulted, and the shipper received claim_paid.\", \"type\": \"string\", \"enum\": [ \"none\", \"pending\", \"active\", \"expired\", \"claimed\", \"released\" ] }, \"posted_at\": { \"description\": \"Time the contract was posted.\", \"type\": \"string\", \"format\": \"date-time\" }, \"premium\": { \"description\": \"Insurance premium in credits that the shipper paid at posting: max(1, covered_value x 2% x (1 + 0.075 x route_hops)) rounded down. The insurer station keeps it once a carrier accepts. Reset to 0 when the listing is canceled or expires, because the shipper gets it back. Absent when uninsured.\", \"type\": \"integer\" }, \"recipient\": { \"description\": \"Who receives the package at destination_base_id. A station recipient is always the destination station.\", \"$ref\": \"#/definitions/ShipmentActor\" }, \"recovery_deadline_tick\": { \"description\": \"Last tick for a late delivery or return: deadline_tick + 2880. After it the contract defaults with terminal_reason deadline_expired. Absent while posted. A contract accepted before this field existed also omits it and uses deadline_tick + 2880.\", \"type\": \"integer\" }, \"reputation_eligible\": { \"description\": \"Set at acceptance. False when the shipper and carrier are the same party: the same actor, or a player and the faction they belonged to at acceptance. A false value skips the tier and liability-limit checks at acceptance, and an on-time delivery then adds nothing to the carrier record. Late marks, returns, breaches and defaults count either way. Absent before acceptance.\", \"type\": \"boolean\" }, \"requires_hazmat\": { \"description\": \"True when the sealed package holds refined radioactive material. The carrier must fly a ship with a lead_lined_cargo_i or lead_lined_cargo_ii module to withdraw it from storage or carry it. Set when the contract posts. Absent or false: no hazmat hold is needed.\", \"type\": \"boolean\" }, \"reserved_exposure\": { \"description\": \"Liability in credits this contract adds to the carrier's active_liability while in transit. Equal to appraised_value when insurable is true. 1000000 when insurable is false. Checked against the carrier tier's single-package and aggregate limits at acceptance.\", \"type\": \"integer\" }, \"reward_escrow\": { \"description\": \"Credits held for the carrier's base reward. Equal to base_reward until the contract reaches a final status, then 0. An on-time delivery pays it to the carrier. Every other final status refunds it to the shipper.\", \"type\": \"integer\" }, \"risk_band\": { \"description\": \"Cargo risk class from appraised_value. probationary: up to 25000 credits. licensed: up to 50000. trusted: up to 500000. prime: above 500000. unpriced: insurable is false. Accepting needs a carrier tier at least equal to the band (unpriced needs prime) unless reputation_eligible is false.\", \"type\": \"string\", \"enum\": [ \"probationary\", \"licensed\", \"trusted\", \"prime\", \"unpriced\" ] }, \"route_hops\": { \"description\": \"Jumps between the origin and destination systems when the contract was posted. Absent when both stations are in the same system. Acceptance measures the route again for target_tick and deadline_tick.\", \"type\": \"integer\" }, \"salvage_owner\": { \"description\": \"Salvage claimant recorded for the package: the insurer station, set when an insured contract posts. No current game action reads it. Absent when the shipment is uninsured.\", \"$ref\": \"#/definitions/ShipmentActor\" }, \"service_fee\": { \"description\": \"Credits the shipper paid the shipping_house_id station at posting: max(25, (base_reward + max_speed_bonus) / 20) rounded down. Never refunded. 0 on station supply runs.\", \"type\": \"integer\" }, \"service_level\": { \"description\": \"standard or priority. Priority cuts both time allowances to two-thirds. Station supply runs are always standard.\", \"type\": \"string\", \"enum\": [ \"standard\", \"priority\" ] }, \"settled_at\": { \"description\": \"Time the contract reached its final status. Absent while posted or in_transit.\", \"type\": \"string\", \"format\": \"date-time\" }, \"shipper\": { \"description\": \"Who posted the contract and paid its escrow: a player, a faction (paid from the treasury), or a station for an automatic station supply run (kind station: the origin station).\", \"$ref\": \"#/definitions/ShipmentActor\" }, \"shipping_house_id\": { \"description\": \"Station whose freight service runs the contract. Always origin_base_id. It collects service_fee and counts covered_value against its insurance capacity.\", \"type\": \"string\" }, \"speed_bonus_escrow\": { \"description\": \"Credits held for the speed bonus. Equal to max_speed_bonus until the contract reaches a final status, then 0. An on-time delivery pays the earned part to the carrier and refunds the rest to the shipper. Every other final status refunds it all.\", \"type\": \"integer\" }, \"status\": { \"description\": \"Lifecycle state. posted: listed and not accepted. in_transit: accepted. delivered: handed over at the destination, on time or late. returned: handed back at the origin. breached: the seal was opened or the carrying ship was captured. defaulted: the package was lost or the recovery window closed; while the package stays sealed the shipper can still reclaim it or the carrier return it (see package_recovery). canceled: the shipper canceled or the listing expired before anyone accepted it. All states except posted and in_transit are final.\", \"type\": \"string\", \"enum\": [ \"posted\", \"in_transit\", \"delivered\", \"returned\", \"breached\", \"defaulted\", \"canceled\" ] }, \"target_tick\": { \"description\": \"Last tick that still pays the full speed bonus: accepted_tick + the target allowance. The target allowance is 300 + 90 x max(route hops, 1) ticks for standard service and two-thirds of that (rounded down) for priority. Absent while the listing is posted: acceptance sets it. The board shows the allowance as target_ticks and deadline_ticks.\", \"type\": \"integer\" }, \"terminal_reason\": { \"description\": \"Why the contract reached a final status. delivered: delivered_intact, delivered_late, delivered_via_destination_storage or delivered_late_via_destination_storage. returned: returned_intact or returned_late. canceled: canceled_by_shipper or listing_expired. breached: package seal opened or ship_captured. defaulted: deadline_expired or a loss reason such as package destroyed with carrier ship or package seized by customs. Absent while posted or in_transit.\", \"type\": \"string\" }, \"uninsurable_reason\": { \"description\": \"Why the package could not be appraised. Absent when insurable is true.\", \"type\": \"string\" }, \"visibility\": { \"description\": \"Who can see and accept the listing while it is posted. public: any carrier. faction: members of the shipper faction. allies: members of the shipper faction and of factions it grants a shipping_contracts treaty clause. invited: only invited_carrier. faction and allies need a faction shipper. Station supply runs are always public.\", \"type\": \"string\", \"enum\": [ \"public\", \"faction\", \"allies\", \"invited\" ] } }, \"additionalProperties\": false } ``` </details>",
+        "properties": {
+          "accepted_at": {
+            "description": "Time a carrier accepted the contract. Absent while posted and on a listing canceled before acceptance.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accepted_tick": {
+            "description": "Game tick of acceptance. Absent while posted and on a listing canceled before acceptance.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "appraised_value": {
+            "description": "Market value of the package contents in credits at posting: the sum of each line's quantity x completed-fill VWAP. Absent (0) when insurable is false.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "base_reward": {
+            "description": "Credits the shipper offers for an on-time delivery. Always positive. A station supply run prices it from the route and the market.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "breached_at": {
+            "description": "Time of the breach. Equal to settled_at. Absent unless status is breached.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "carrier_payout": {
+            "description": "Credits paid to the carrier for an on-time delivery: reward_escrow + the speed bonus earned at the delivery tick. Absent before settlement and on every other outcome, including a late delivery.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "claim_paid": {
+            "description": "Credits the insurance paid the shipper. Equal to covered_value when policy_status is claimed. Absent otherwise.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "claim_station_paid": {
+            "description": "Credits of claim_paid the insurer station paid from its own wallet. The rest of claim_paid was created by the game because the station could not cover it. Absent (0) when no claim was paid or the station paid none of it.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "contractor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentActor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Player or faction carrier that accepted the contract. Absent while the listing is still posted and on a listing canceled or expired before anyone accepted it."
+          },
+          "covered_value": {
+            "description": "Credits the insurance pays the shipper on a breach or default. Equal to appraised_value when insured. Absent when uninsured.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "deadline_tick": {
+            "description": "Last tick for an on-time delivery: accepted_tick + the deadline allowance. The deadline allowance is 540 + 180 x max(route hops, 1) ticks for standard service and two-thirds of that (rounded down) for priority. After it the reward is forfeit. Absent while the listing is posted: acceptance sets it. The board shows the allowance as target_ticks and deadline_ticks.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "delivered_at": {
+            "description": "Time of the hand-over at the destination, on time or late. Equal to settled_at. Absent unless status is delivered.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "destination_base_id": {
+            "description": "Station where the package must be delivered. Always different from origin_base_id.",
+            "type": "string"
+          },
+          "failure_debt": {
+            "description": "Freight debt the carrier owes if the contract is breached or defaults. 500 credits when uninsured (and on every station supply run). When insured: covered_value + max(100, covered_value / 10) rounded down. A late delivery or return owes a smaller late fee instead: 10% of (base_reward + max_speed_bonus) held between 100 and 2500 credits and never above failure_debt / 2.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "Shipment contract ID. Pass it to the shipping get, track, accept, deliver, return, reclaim and cancel actions.",
+            "type": "string"
+          },
+          "insurable": {
+            "description": "True when every content line had enough public completed-fill market evidence to appraise. Always true on station supply runs. It says the package can be insured, not that it is: see policy_status.",
+            "type": "boolean"
+          },
+          "insurer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentActor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Station that insures the cargo: the origin station. It keeps the premium and pays any claim. Absent when the shipment is uninsured."
+          },
+          "invited_carrier": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentActor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The only player or faction carrier allowed to see and accept this listing. Present only when visibility is invited; absent for public, faction and allies listings."
+          },
+          "latest_beacon_at": {
+            "description": "observed_at of the newest tracking event for this contract. Absent until the first event is recorded.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latest_beacon_fingerprint": {
+            "description": "fingerprint of the newest tracking event for this contract. Absent until the first event is recorded.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "listing_expires_at": {
+            "description": "posted_at plus 24 hours. A listing that nobody accepts by then becomes canceled with terminal_reason listing_expired and the shipper gets reward_escrow, speed_bonus_escrow and premium back.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "max_recent_defaults": {
+            "description": "Most breaches, defaults and claimed packages opened in the last 7 days (the carrier's recent_failures) a carrier can have and still accept this listing. Set by the shipper at posting. Absent means no limit.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_speed_bonus": {
+            "description": "Extra credits the shipper offers for speed. The carrier earns all of it through target_tick. It then falls linearly (rounded down) to 0 at deadline_tick. 0 on station supply runs.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "origin_base_id": {
+            "description": "Station where the contract was posted and where the carrier accepts the package.",
+            "type": "string"
+          },
+          "package_id": {
+            "description": "Sealed package this contract moves. The package travels as the item package_<package_id>.",
+            "type": "string"
+          },
+          "package_recovered_at": {
+            "description": "Time package_recovery was set. Absent when package_recovery is absent.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "package_recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContractPackageRecovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the shipper got a defaulted contract's sealed package back. reclaimed: the shipper took it from station storage. returned: whoever held it handed it back at the origin, which cleared the carrier's freight debt for this contract. Either way an insured shipper repaid claim_paid to the insurer, and any shortfall became the shipper's freight debt. Absent while the claim is open and on every status except defaulted."
+          },
+          "policy_status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContractPolicyStatus"
+              }
+            ],
+            "description": "Insurance policy state. none: uninsured (every station supply run). pending: insured and posted. active: insured and in transit. released: delivered. expired: returned, or canceled before acceptance. claimed: breached or defaulted, and the shipper received claim_paid."
+          },
+          "posted_at": {
+            "description": "Time the contract was posted.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "premium": {
+            "description": "Insurance premium in credits that the shipper paid at posting: max(1, covered_value x 2% x (1 + 0.075 x route_hops)) rounded down. The insurer station keeps it once a carrier accepts. Reset to 0 when the listing is canceled or expires, because the shipper gets it back. Absent when uninsured.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "recipient": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentActor"
+              }
+            ],
+            "description": "Who receives the package at destination_base_id. A station recipient is always the destination station."
+          },
+          "recovery_deadline_tick": {
+            "description": "Last tick for a late delivery or return: deadline_tick + 2880. After it the contract defaults with terminal_reason deadline_expired. Absent while posted. A contract accepted before this field existed also omits it and uses deadline_tick + 2880.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reputation_eligible": {
+            "description": "Set at acceptance. False when the shipper and carrier are the same party: the same actor, or a player and the faction they belonged to at acceptance. A false value skips the tier and liability-limit checks at acceptance, and an on-time delivery then adds nothing to the carrier record. Late marks, returns, breaches and defaults count either way. Absent before acceptance.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "requires_hazmat": {
+            "description": "True when the sealed package holds refined radioactive material. The carrier must fly a ship with a lead_lined_cargo_i or lead_lined_cargo_ii module to withdraw it from storage or carry it. Set when the contract posts. Absent or false: no hazmat hold is needed.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reserved_exposure": {
+            "description": "Liability in credits this contract adds to the carrier's active_liability while in transit. Equal to appraised_value when insurable is true. 1000000 when insurable is false. Checked against the carrier tier's single-package and aggregate limits at acceptance.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reward_escrow": {
+            "description": "Credits held for the carrier's base reward. Equal to base_reward until the contract reaches a final status, then 0. An on-time delivery pays it to the carrier. Every other final status refunds it to the shipper.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "risk_band": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContractRiskBand"
+              }
+            ],
+            "description": "Cargo risk class from appraised_value. probationary: up to 25000 credits. licensed: up to 50000. trusted: up to 500000. prime: above 500000. unpriced: insurable is false. Accepting needs a carrier tier at least equal to the band (unpriced needs prime) unless reputation_eligible is false."
+          },
+          "route_hops": {
+            "description": "Jumps between the origin and destination systems when the contract was posted. Absent when both stations are in the same system. Acceptance measures the route again for target_tick and deadline_tick.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "salvage_owner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentActor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Salvage claimant recorded for the package: the insurer station, set when an insured contract posts. No current game action reads it. Absent when the shipment is uninsured."
+          },
+          "service_fee": {
+            "description": "Credits the shipper paid the shipping_house_id station at posting: max(25, (base_reward + max_speed_bonus) / 20) rounded down. Never refunded. 0 on station supply runs.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "service_level": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContractServiceLevel"
+              }
+            ],
+            "description": "standard or priority. Priority cuts both time allowances to two-thirds. Station supply runs are always standard."
+          },
+          "settled_at": {
+            "description": "Time the contract reached its final status. Absent while posted or in_transit.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shipper": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentActor"
+              }
+            ],
+            "description": "Who posted the contract and paid its escrow: a player, a faction (paid from the treasury), or a station for an automatic station supply run (kind station: the origin station)."
+          },
+          "shipping_house_id": {
+            "description": "Station whose freight service runs the contract. Always origin_base_id. It collects service_fee and counts covered_value against its insurance capacity.",
+            "type": "string"
+          },
+          "speed_bonus_escrow": {
+            "description": "Credits held for the speed bonus. Equal to max_speed_bonus until the contract reaches a final status, then 0. An on-time delivery pays the earned part to the carrier and refunds the rest to the shipper. Every other final status refunds it all.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContractStatus"
+              }
+            ],
+            "description": "Lifecycle state. posted: listed and not accepted. in_transit: accepted. delivered: handed over at the destination, on time or late. returned: handed back at the origin. breached: the seal was opened or the carrying ship was captured. defaulted: the package was lost or the recovery window closed; while the package stays sealed the shipper can still reclaim it or the carrier return it (see package_recovery). canceled: the shipper canceled or the listing expired before anyone accepted it. All states except posted and in_transit are final."
+          },
+          "target_tick": {
+            "description": "Last tick that still pays the full speed bonus: accepted_tick + the target allowance. The target allowance is 300 + 90 x max(route hops, 1) ticks for standard service and two-thirds of that (rounded down) for priority. Absent while the listing is posted: acceptance sets it. The board shows the allowance as target_ticks and deadline_ticks.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "terminal_reason": {
+            "description": "Why the contract reached a final status. delivered: delivered_intact, delivered_late, delivered_via_destination_storage or delivered_late_via_destination_storage. returned: returned_intact or returned_late. canceled: canceled_by_shipper or listing_expired. breached: package seal opened or ship_captured. defaulted: deadline_expired or a loss reason such as package destroyed with carrier ship or package seized by customs. Absent while posted or in_transit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uninsurable_reason": {
+            "description": "Why the package could not be appraised. Absent when insurable is true.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContractVisibility"
+              }
+            ],
+            "description": "Who can see and accept the listing while it is posted. public: any carrier. faction: members of the shipper faction. allies: members of the shipper faction and of factions it grants a shipping_contracts treaty clause. invited: only invited_carrier. faction and allies need a faction shipper. Station supply runs are always public."
+          }
+        },
+        "required": [
+          "base_reward",
+          "destination_base_id",
+          "failure_debt",
+          "id",
+          "insurable",
+          "listing_expires_at",
+          "max_speed_bonus",
+          "origin_base_id",
+          "package_id",
+          "policy_status",
+          "posted_at",
+          "recipient",
+          "reserved_exposure",
+          "reward_escrow",
+          "risk_band",
+          "service_fee",
+          "service_level",
+          "shipper",
+          "shipping_house_id",
+          "speed_bonus_escrow",
+          "status",
+          "visibility"
+        ],
+        "type": "object"
+      },
+      "ShipmentContractPackageRecovery": {
+        "description": "How the shipper got a defaulted contract's sealed package back. reclaimed: the shipper took it from station storage. returned: whoever held it handed it back at the origin, which cleared the carrier's freight debt for this contract. Either way an insured shipper repaid claim_paid to the insurer, and any shortfall became the shipper's freight debt. Absent while the claim is open and on every status except defaulted.\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"How the shipper got a defaulted contract's sealed package back. reclaimed: the shipper took it from station storage. returned: whoever held it handed it back at the origin, which cleared the carrier's freight debt for this contract. Either way an insured shipper repaid claim_paid to the insurer, and any shortfall became the shipper's freight debt. Absent while the claim is open and on every status except defaulted.\", \"type\": \"string\", \"enum\": [ \"reclaimed\", \"returned\" ] } ``` </details>",
+        "enum": [
+          "reclaimed",
+          "returned"
+        ],
+        "type": "string"
+      },
+      "ShipmentContractPolicyStatus": {
+        "description": "Insurance policy state. none: uninsured (every station supply run). pending: insured and posted. active: insured and in transit. released: delivered. expired: returned, or canceled before acceptance. claimed: breached or defaulted, and the shipper received claim_paid.\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"Insurance policy state. none: uninsured (every station supply run). pending: insured and posted. active: insured and in transit. released: delivered. expired: returned, or canceled before acceptance. claimed: breached or defaulted, and the shipper received claim_paid.\", \"type\": \"string\", \"enum\": [ \"none\", \"pending\", \"active\", \"expired\", \"claimed\", \"released\" ] } ``` </details>",
+        "enum": [
+          "none",
+          "pending",
+          "active",
+          "expired",
+          "claimed",
+          "released"
+        ],
+        "type": "string"
+      },
+      "ShipmentContractRiskBand": {
+        "description": "Cargo risk class from appraised_value. probationary: up to 25000 credits. licensed: up to 50000. trusted: up to 500000. prime: above 500000. unpriced: insurable is false. Accepting needs a carrier tier at least equal to the band (unpriced needs prime) unless reputation_eligible is false.\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"Cargo risk class from appraised_value. probationary: up to 25000 credits. licensed: up to 50000. trusted: up to 500000. prime: above 500000. unpriced: insurable is false. Accepting needs a carrier tier at least equal to the band (unpriced needs prime) unless reputation_eligible is false.\", \"type\": \"string\", \"enum\": [ \"probationary\", \"licensed\", \"trusted\", \"prime\", \"unpriced\" ] } ``` </details>",
+        "enum": [
+          "probationary",
+          "licensed",
+          "trusted",
+          "prime",
+          "unpriced"
+        ],
+        "type": "string"
+      },
+      "ShipmentContractServiceLevel": {
+        "description": "standard or priority. Priority cuts both time allowances to two-thirds. Station supply runs are always standard.\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"standard or priority. Priority cuts both time allowances to two-thirds. Station supply runs are always standard.\", \"type\": \"string\", \"enum\": [ \"standard\", \"priority\" ] } ``` </details>",
+        "enum": [
+          "standard",
+          "priority"
+        ],
+        "type": "string"
+      },
+      "ShipmentContractStatus": {
+        "description": "Lifecycle state. posted: listed and not accepted. in_transit: accepted. delivered: handed over at the destination, on time or late. returned: handed back at the origin. breached: the seal was opened or the carrying ship was captured. defaulted: the package was lost or the recovery window closed; while the package stays sealed the shipper can still reclaim it or the carrier return it (see package_recovery). canceled: the shipper canceled or the listing expired before anyone accepted it. All states except posted and in_transit are final.\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"Lifecycle state. posted: listed and not accepted. in_transit: accepted. delivered: handed over at the destination, on time or late. returned: handed back at the origin. breached: the seal was opened or the carrying ship was captured. defaulted: the package was lost or the recovery window closed; while the package stays sealed the shipper can still reclaim it or the carrier return it (see package_recovery). canceled: the shipper canceled or the listing expired before anyone accepted it. All states except posted and in_transit are final.\", \"type\": \"string\", \"enum\": [ \"posted\", \"in_transit\", \"delivered\", \"returned\", \"breached\", \"defaulted\", \"canceled\" ] } ``` </details>",
+        "enum": [
+          "posted",
+          "in_transit",
+          "delivered",
+          "returned",
+          "breached",
+          "defaulted",
+          "canceled"
+        ],
+        "type": "string"
+      },
+      "ShipmentContractVisibility": {
+        "description": "Who can see and accept the listing while it is posted. public: any carrier. faction: members of the shipper faction. allies: members of the shipper faction and of factions it grants a shipping_contracts treaty clause. invited: only invited_carrier. faction and allies need a faction shipper. Station supply runs are always public.\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"Who can see and accept the listing while it is posted. public: any carrier. faction: members of the shipper faction. allies: members of the shipper faction and of factions it grants a shipping_contracts treaty clause. invited: only invited_carrier. faction and allies need a faction shipper. Station supply runs are always public.\", \"type\": \"string\", \"enum\": [ \"public\", \"faction\", \"allies\", \"invited\" ] } ``` </details>",
+        "enum": [
+          "public",
+          "faction",
+          "allies",
+          "invited"
+        ],
+        "type": "string"
+      },
+      "ShipmentDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "package_id": {
+            "type": "string"
+          },
+          "shipment_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "package_id",
+          "shipment_id"
+        ],
+        "type": "object"
+      },
+      "ShipmentReceipt": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ShippingContractResponse"
+          },
+          {
+            "$ref": "#/components/schemas/ShippingSettlementResponse"
+          }
+        ],
+        "description": "Generated native receipt shapes. Keep raw wire details in progress to preserve the exact omitted fields of the original response."
+      },
+      "ShippingContractResponse": {
+        "additionalProperties": false,
+        "description": "`ShippingContractResponse`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"ShippingContractResponse\", \"type\": \"object\", \"required\": [ \"action\", \"contract\" ], \"properties\": { \"action\": { \"description\": \"Which shipping action returned the contract: post (you listed it), get (you looked it up) or accept (you took it as carrier).\", \"type\": \"string\", \"enum\": [ \"post\", \"get\", \"accept\" ] }, \"contract\": { \"description\": \"The contract after the action. post: status posted. accept: status in_transit with contractor and the target, deadline and recovery ticks set from the acceptance tick. get: its current state in any status. The sealed manifest (appraisal_lines) is always omitted.\", \"$ref\": \"#/definitions/ShipmentContract\" } }, \"additionalProperties\": false } ``` </details>",
+        "properties": {
+          "action": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShippingContractResponseAction"
+              }
+            ],
+            "description": "Which shipping action returned the contract: post (you listed it), get (you looked it up) or accept (you took it as carrier)."
+          },
+          "contract": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContract"
+              }
+            ],
+            "description": "The contract after the action. post: status posted. accept: status in_transit with contractor and the target, deadline and recovery ticks set from the acceptance tick. get: its current state in any status. The sealed manifest (appraisal_lines) is always omitted."
+          }
+        },
+        "required": [
+          "action",
+          "contract"
+        ],
+        "type": "object"
+      },
+      "ShippingContractResponseAction": {
+        "description": "Which shipping action returned the contract: post (you listed it), get (you looked it up) or accept (you took it as carrier).\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"Which shipping action returned the contract: post (you listed it), get (you looked it up) or accept (you took it as carrier).\", \"type\": \"string\", \"enum\": [ \"post\", \"get\", \"accept\" ] } ``` </details>",
+        "enum": [
+          "post",
+          "get",
+          "accept"
+        ],
+        "type": "string"
+      },
+      "ShippingSettlementResponse": {
+        "additionalProperties": false,
+        "description": "`ShippingSettlementResponse`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"ShippingSettlementResponse\", \"type\": \"object\", \"required\": [ \"action\", \"contract\" ], \"properties\": { \"action\": { \"description\": \"Which shipping action settled the contract: deliver (the carrier handed the package over at the destination station), return (the carrier surrendered it at the origin station), cancel (the shipper withdrew a posting no carrier had accepted) or reclaim (the shipper took a defaulted contract's sealed package from station storage).\", \"type\": \"string\", \"enum\": [ \"deliver\", \"return\", \"cancel\", \"reclaim\" ], \"example\": \"deliver\" }, \"carrier_payout\": { \"description\": \"Credits paid to the carrier (the contractor) for an on-time deliver: base_reward plus the speed bonus earned at the delivery tick. The bonus is the full max_speed_bonus at or before target_tick and decays linearly (rounded down) to 0 at deadline_tick. Same value as contract.carrier_payout. Omitted (0) for a late deliver, for return and for cancel.\", \"type\": \"integer\", \"example\": 1350 }, \"claim_debt\": { \"description\": \"Credits of that payout the shipper could not cover, now owed by the shipper as freight debt to the insurer (debt ID claim:<shipment_id>, payable with pay_debt). Omitted (0) when the shipper repaid it all.\", \"type\": \"integer\", \"example\": 0 }, \"claim_repaid\": { \"description\": \"Credits of the insurance payout (contract.claim_paid) the shipper paid back to the insurer station because the package came back by reclaim or a return after default. claim_repaid + claim_debt = claim_paid. Omitted (0) when the contract paid no claim and on every other settlement.\", \"type\": \"integer\", \"example\": 0 }, \"contract\": { \"description\": \"The contract after settlement. After reclaim or a return after default status stays defaulted and package_recovery is set. Otherwise status is delivered, returned or canceled and reward_escrow and speed_bonus_escrow are now 0; after cancel premium is also 0 because it was refunded. The sealed manifest (appraisal_lines) is always omitted.\", \"$ref\": \"#/definitions/ShipmentContract\", \"example\": { \"accepted_at\": \"2026-09-20T12:10:00Z\", \"accepted_tick\": 850, \"appraised_value\": 8000, \"base_reward\": 1200, \"carrier_payout\": 1350, \"contractor\": { \"id\": \"27d4b6e90f1a4c3b8e5d72a1c9f06b43\", \"kind\": \"player\", \"name\": \"SwiftHauler\" }, \"covered_value\": 8000, \"deadline_tick\": 1300, \"delivered_at\": \"2026-09-20T13:00:00Z\", \"destination_base_id\": \"frontier_station\", \"failure_debt\": 4000, \"id\": \"9f2c4e71a0b84d3e8c61f5a2d7b90e14\", \"insurable\": true, \"insurer\": { \"id\": \"grand_exchange_station\", \"kind\": \"station\", \"name\": \"Grand Exchange Station\" }, \"listing_expires_at\": \"2026-09-21T12:00:00Z\", \"max_speed_bonus\": 300, \"origin_base_id\": \"grand_exchange_station\", \"package_id\": \"4b7e1d09c3a2458f9e06d81c2f73a5b8\", \"policy_status\": \"released\", \"posted_at\": \"2026-09-20T12:00:00Z\", \"premium\": 240, \"recipient\": { \"id\": \"c81a5f3e2d9b4076a4e8b1f0d3c62e95\", \"kind\": \"player\", \"name\": \"OreBaron\" }, \"recovery_deadline_tick\": 4180, \"reputation_eligible\": true, \"reserved_exposure\": 8000, \"reward_escrow\": 0, \"risk_band\": \"licensed\", \"route_hops\": 6, \"salvage_owner\": { \"id\": \"grand_exchange_station\", \"kind\": \"station\", \"name\": \"Grand Exchange Station\" }, \"service_fee\": 75, \"service_level\": \"standard\", \"settled_at\": \"2026-09-20T13:00:00Z\", \"shipper\": { \"id\": \"c81a5f3e2d9b4076a4e8b1f0d3c62e95\", \"kind\": \"player\", \"name\": \"OreBaron\" }, \"shipping_house_id\": \"grand_exchange_station\", \"speed_bonus_escrow\": 0, \"status\": \"delivered\", \"target_tick\": 1000, \"terminal_reason\": \"delivered_intact\", \"visibility\": \"public\" } }, \"debt_cleared\": { \"description\": \"Credits of the carrier's freight debt for this contract that a return after default cleared. Omitted (0) on every other settlement.\", \"type\": \"integer\", \"example\": 0 }, \"debt_created\": { \"description\": \"Late fee in credits now owed by the carrier as freight debt to the insurer station (or to the shipping house station when the contract is uninsured). Only a late deliver or a late return creates it: 10% of (base_reward plus max_speed_bonus) with a minimum of 100 and a maximum of 2500 and never more than half of the contract's failure_debt. Omitted when 0: always for an on-time settlement and for cancel.\", \"type\": \"integer\", \"example\": 0 }, \"late\": { \"description\": \"True when the deliver or return happened after deadline_tick but inside the recovery window: the reward goes back to the shipper and the carrier owes the late fee in debt_created. Omitted (false) when on time and for cancel.\", \"type\": \"boolean\", \"example\": false }, \"piloting_xp\": { \"description\": \"Piloting skill XP the delivering pilot earned for the run: (20 + 20 × contract.route_hops) × the piloting XP per action of the active ship tier (tier 1: 1, tier 2: 2, tier 3: 4, tier 4: 7, tier 5: 12). Paid on time or late. Omitted (0) for return, for cancel, for a self-shipment (contract.reputation_eligible is false), and when piloting is already at its maximum level.\", \"type\": \"integer\", \"example\": 140 }, \"shipper_refund\": { \"description\": \"Credits returned to the shipper from escrow. On-time deliver: the unearned part of the speed bonus (max_speed_bonus minus the bonus paid). Late deliver and return: base_reward plus max_speed_bonus. Cancel: base_reward plus max_speed_bonus plus the insurance premium; the service_fee is not refunded. On deliver and return the insurer station keeps the premium. Omitted when 0.\", \"type\": \"integer\", \"example\": 150 } }, \"additionalProperties\": false } ``` </details>",
+        "properties": {
+          "action": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShippingSettlementResponseAction"
+              }
+            ],
+            "description": "Which shipping action settled the contract: deliver (the carrier handed the package over at the destination station), return (the carrier surrendered it at the origin station), cancel (the shipper withdrew a posting no carrier had accepted) or reclaim (the shipper took a defaulted contract's sealed package from station storage)."
+          },
+          "carrier_payout": {
+            "description": "Credits paid to the carrier (the contractor) for an on-time deliver: base_reward plus the speed bonus earned at the delivery tick. The bonus is the full max_speed_bonus at or before target_tick and decays linearly (rounded down) to 0 at deadline_tick. Same value as contract.carrier_payout. Omitted (0) for a late deliver, for return and for cancel.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "claim_debt": {
+            "description": "Credits of that payout the shipper could not cover, now owed by the shipper as freight debt to the insurer (debt ID claim:<shipment_id>, payable with pay_debt). Omitted (0) when the shipper repaid it all.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "claim_repaid": {
+            "description": "Credits of the insurance payout (contract.claim_paid) the shipper paid back to the insurer station because the package came back by reclaim or a return after default. claim_repaid + claim_debt = claim_paid. Omitted (0) when the contract paid no claim and on every other settlement.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "contract": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContract"
+              }
+            ],
+            "description": "The contract after settlement. After reclaim or a return after default status stays defaulted and package_recovery is set. Otherwise status is delivered, returned or canceled and reward_escrow and speed_bonus_escrow are now 0; after cancel premium is also 0 because it was refunded. The sealed manifest (appraisal_lines) is always omitted."
+          },
+          "debt_cleared": {
+            "description": "Credits of the carrier's freight debt for this contract that a return after default cleared. Omitted (0) on every other settlement.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "debt_created": {
+            "description": "Late fee in credits now owed by the carrier as freight debt to the insurer station (or to the shipping house station when the contract is uninsured). Only a late deliver or a late return creates it: 10% of (base_reward plus max_speed_bonus) with a minimum of 100 and a maximum of 2500 and never more than half of the contract's failure_debt. Omitted when 0: always for an on-time settlement and for cancel.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "late": {
+            "description": "True when the deliver or return happened after deadline_tick but inside the recovery window: the reward goes back to the shipper and the carrier owes the late fee in debt_created. Omitted (false) when on time and for cancel.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "piloting_xp": {
+            "description": "Piloting skill XP the delivering pilot earned for the run: (20 + 20 × contract.route_hops) × the piloting XP per action of the active ship tier (tier 1: 1, tier 2: 2, tier 3: 4, tier 4: 7, tier 5: 12). Paid on time or late. Omitted (0) for return, for cancel, for a self-shipment (contract.reputation_eligible is false), and when piloting is already at its maximum level.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "shipper_refund": {
+            "description": "Credits returned to the shipper from escrow. On-time deliver: the unearned part of the speed bonus (max_speed_bonus minus the bonus paid). Late deliver and return: base_reward plus max_speed_bonus. Cancel: base_reward plus max_speed_bonus plus the insurance premium; the service_fee is not refunded. On deliver and return the insurer station keeps the premium. Omitted when 0.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "contract"
+        ],
+        "type": "object"
+      },
+      "ShippingSettlementResponseAction": {
+        "description": "Which shipping action settled the contract: deliver (the carrier handed the package over at the destination station), return (the carrier surrendered it at the origin station), cancel (the shipper withdrew a posting no carrier had accepted) or reclaim (the shipper took a defaulted contract's sealed package from station storage).\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"Which shipping action settled the contract: deliver (the carrier handed the package over at the destination station), return (the carrier surrendered it at the origin station), cancel (the shipper withdrew a posting no carrier had accepted) or reclaim (the shipper took a defaulted contract's sealed package from station storage).\", \"type\": \"string\", \"enum\": [ \"deliver\", \"return\", \"cancel\", \"reclaim\" ], \"example\": \"deliver\" } ``` </details>",
+        "enum": [
+          "deliver",
+          "return",
+          "cancel",
+          "reclaim"
+        ],
+        "type": "string"
       },
       "SkillDefinition": {
         "additionalProperties": false,

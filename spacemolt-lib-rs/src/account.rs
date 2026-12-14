@@ -2881,8 +2881,13 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, epoch: u64, frame: RawFrame) {
                     resolve_pending_auth(&mut inner, pending, payload.clone());
                     return;
                 }
-                inner.seed_snapshot(payload);
+                let changed = inner.seed_snapshot(payload);
                 inner.authenticated = true;
+                let listeners = inner.state_listeners.clone();
+                drop(inner);
+                if !changed.is_empty() {
+                    emit_state_change(&listeners, &changed);
+                }
             }
             return;
         }

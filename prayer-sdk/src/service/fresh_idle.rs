@@ -34,6 +34,7 @@ impl RuntimeService {
             || s.restored_runner.is_some()
             || s.actor.observed.location.in_transit == Some(true)
             || s.actor.observed.in_battle
+            || s.combat.status.battle.is_some()
             || self.active_script_runs.lock().contains_key(&id)
             || queue.halted
             || queue.claim.is_some()
@@ -110,7 +111,7 @@ impl RuntimeService {
             .and_then(|info| info.fresh_at)
             .ok_or(Conflict)?
             .into();
-        self.publish_idle_core(id, &mut s, &core, observed_at);
+        self.publish_cached_core(id, &mut s, &core);
         let receipt = FreshState {
             bot_id: bot.to_owned(),
             observed_at,
@@ -128,13 +129,41 @@ impl RuntimeService {
 
     // Updating core state must not erase local accounting or imply that the
     // station, passenger and ship lists have been fetched again.
-    fn publish_idle_core(
-        &self,
-        id: Uuid,
-        s: &mut SessionHandle,
-        core: &StateCache,
-        at: DateTime<Utc>,
-    ) {
+    pub(super) async fn publish_cached_actor(&self, id: Uuid) {
+        let Ok(slot) = self.get_session(id).await else {
+            return;
+        };
+        let mut session = slot.lock().await;
+        let Some(account) = session.spacemolt_account.as_ref().filter(|a| a.ready()) else {
+            return;
+        };
+        let core = account.state();
+        if !Self::usable_core(&core) {
+            return;
+        }
+        self.publish_cached_core(id, &mut session, &core);
+    }
+
+    pub(crate) fn usable_core(state: &StateCache) -> bool {
+        matches!(state.player(), Ok(Some(_)))
+            && matches!(state.ship(), Ok(Some(_)))
+            && matches!(state.location(), Ok(Some(_)))
+            && state.cargo().is_ok()
+            && state.modules().is_ok()
+            && state.missions().is_ok()
+            && state.skills().is_ok()
+    }
+
+    pub(crate) fn core_time(state: &StateCache) -> Option<DateTime<Utc>> {
+        use spacemolt_lib_rs::protocol::StateSection::*;
+        [Player, Ship, Location, Cargo]
+            .into_iter()
+            .filter_map(|k| state.freshness(k)?.fresh_at)
+            .max()
+            .map(Into::into)
+    }
+
+    fn publish_cached_core(&self, id: Uuid, s: &mut SessionHandle, core: &StateCache) {
         let mut bot = crate::spacemolt_projection::project_account_state(core).bot;
         let previous = &s.actor.observed;
         bot.last_mined = previous.last_mined.clone();
@@ -149,17 +178,24 @@ impl RuntimeService {
         {
             bot.observation_nearby = previous.observation_nearby.clone();
         }
+        let changed_ship = previous.ship.id != bot.ship.id;
+        if !changed_ship {
+            bot.passengers = previous.passengers.clone();
+        }
+        if s.bot_id.is_none() {
+            s.bot_id = bot.player.id.as_deref().map(BotId::from);
+        }
         knowledge::apply_live_state_inner(
             s,
             bot,
             &self.knowledge_state.snapshot(),
             false,
             false,
-            false,
+            changed_ship,
             false,
             false,
         );
-        s.actor.observation.observed_at_utc = Some(at);
+        s.actor.observation.observed_at_utc = Self::core_time(core);
         s.actor.observation.projection = Self::source_projection(core);
         s.touch_state();
         self.cache_session_summary(id, &Self::summary_from_session(id, s));

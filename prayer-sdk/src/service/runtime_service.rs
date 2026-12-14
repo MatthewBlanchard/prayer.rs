@@ -66,6 +66,8 @@ mod persistence;
 mod refresh;
 #[path = "sessions.rs"]
 mod sessions;
+#[path = "shipments.rs"]
+mod shipments;
 #[path = "storage_receipts.rs"]
 mod storage_receipts;
 
@@ -723,6 +725,12 @@ impl RuntimeService {
         self.shutdown_notify.notify_waiters();
     }
 
+    pub(crate) fn combat_weapon_readiness(
+        &self,
+        bot: &prayer_state::BotState,
+    ) -> crate::combat::WeaponReadiness {
+        crate::combat::weapon_readiness(bot, &self.knowledge_state.read().catalog)
+    }
     pub fn is_shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::Acquire)
     }

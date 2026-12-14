@@ -1,3 +1,4 @@
+mod cache_updates;
 mod fresh_idle;
 mod jump_arrival;
 mod intel;

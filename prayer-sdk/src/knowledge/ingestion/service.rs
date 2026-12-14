@@ -184,7 +184,7 @@ impl RuntimeService {
         };
         let _refresh_guard = refresh_lock.lock().await;
 
-        let (account, cached, had_state, had_owned_ship_details, previous_docked_at) = {
+        let (account, cached, had_state, had_owned_ship_details, scope) = {
             let session = self.get_session(id).await?;
             let session = session.lock().await;
             if !force
@@ -207,7 +207,7 @@ impl RuntimeService {
                 .then_some(()),
                 session.has_state,
                 !session.actor.observed.owned_ship_details.is_empty(),
-                session.actor.observed.location.docked_at.clone(),
+                session.hydrated_scope.clone(),
             )
         };
         if cached.is_some() {
@@ -216,6 +216,13 @@ impl RuntimeService {
         let account = account.ok_or_else(|| {
             SdkError::BadRequest("SpaceMolt account is not connected".to_string())
         })?;
+
+        let identity = account.authenticated_player().map(|(_, v)| v);
+        let scope = scope.filter(|s| s.0 == identity);
+        let previous_docked_at = scope.as_ref().and_then(|s| s.1.clone());
+        if scope.is_none() || force {
+            self.publish_cached_actor(id).await;
+        }
 
         // Missing cash deltas must not fail or repeat a successful mutation.
         if let Err(error) = account.reconcile_wallet().await {
@@ -394,6 +401,30 @@ impl RuntimeService {
         let commands = account.commands().spacemolt();
         let current_system = projected.bot.location.system_id.clone();
         let current_poi = projected.bot.location.poi_id.clone();
+        // get_system lacks coordinates for personal frontier discoveries.
+        let first_chart = scope.is_none()
+            && account_state
+                .player()
+                .ok()
+                .flatten()
+                .and_then(|p| p.stats)
+                .and_then(|s| s["frontier_systems_explored"].as_u64())
+                .is_some_and(|n| n > 0);
+        let missing_chart = location.frontier_tier.is_some()
+            && scope.as_ref().is_none_or(|s| s.2 != current_poi)
+            && current_system.as_ref().is_some_and(|system| {
+                self.knowledge_state
+                    .read()
+                    .galaxy
+                    .system_records
+                    .get(system)
+                    .is_none_or(|record| record.coordinates.is_none())
+            });
+        if first_chart || missing_chart {
+            if let Err(err) = self.load_account_map(&account, true).await {
+                warn!(%id, error = %err, "frontier chart refresh failed");
+            }
+        }
         let needs_poi_hydration = current_poi.as_deref().is_some_and(|poi_id| {
             !self
                 .knowledge_state
@@ -605,24 +636,46 @@ impl RuntimeService {
             .as_ref()
             .is_some_and(|active| active.same_handle(&account))
         {
-            drop(session);
-            return self.bot_snapshot(id).await;
+            return Err(SdkError::BadRequest(
+                "account changed during refresh".into(),
+            ));
         }
-        // Ancillary queries can span multiple pushes. Reproject the complete
-        // core from one cache clone, never splice a wallet into an older ship.
         let latest = account.state();
-        if latest.revision() != account_state.revision() {
-            let current = crate::spacemolt_projection::project_account_state(&latest);
-            observation = current.into_observation();
+        if account.authenticated_player().map(|(_, v)| v) != identity {
+            return Err(SdkError::BadRequest("login changed during refresh".into()));
         }
+        if latest.revision() != account_state.revision() {
+            if !Self::usable_core(&latest) {
+                return Err(SdkError::BadRequest(
+                    "incomplete account during refresh".into(),
+                ));
+            }
+            let mut current = crate::spacemolt_projection::project_account_state(&latest).bot;
+            let old = &observation.bot.state;
+            if current.location.system_id != old.location.system_id
+                || current.location.poi_id != old.location.poi_id
+                || current.location.docked_at != old.location.docked_at
+                || current.ship.id != old.ship.id
+                || current.player.id != old.player.id
+            {
+                drop(session);
+                self.publish_cached_actor(id).await;
+                return self.bot_snapshot(id).await;
+            }
+            current.observation_nearby = old.observation_nearby.clone();
+            current.owned_ship_details = old.owned_ship_details.clone();
+            current.passengers = old.passengers.clone();
+            observation.bot.state = current;
+        }
+        session.hydrated_scope = Some((
+            identity,
+            observation.bot.state.location.docked_at.clone(),
+            observation.bot.state.location.poi_id.clone(),
+        ));
         let projection = Self::source_projection(&latest);
         let is_halted = session.engine.snapshot().is_halted;
         self.apply_refreshed_state(id, &mut session, observation, is_halted);
-        session.actor.observation.observed_at_utc = projection
-            .sections
-            .values()
-            .filter_map(|s| s.observed_at)
-            .max();
+        session.actor.observation.observed_at_utc = Self::core_time(&latest);
         session.actor.observation.projection = projection;
         let summary = Self::summary_from_session(id, &session);
         self.cache_session_summary(id, &summary);

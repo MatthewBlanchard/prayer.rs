@@ -35,6 +35,9 @@ impl RuntimeService {
                 .unwrap_or_else(|| selector.clone())
         };
         session.intel = Default::default();
+        session.hydrated_scope = None;
+        session.last_halted_state_refresh = None;
+        session.last_state_refresh_completed_at = None;
         session.bot_id = Some(BotId::from(player_id));
         session.spacemolt_account = Some(account);
         session.spacemolt_account_selector = Some(selector);
@@ -190,6 +193,16 @@ impl RuntimeService {
                     "canonical map hydration requires a connected SpaceMolt account".to_string(),
                 )
             })?;
+        self.load_account_map(&account, false).await?;
+        self.canonical_map_loaded.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub(super) async fn load_account_map(
+        &self,
+        account: &Account,
+        frontier: bool,
+    ) -> Result<(), SdkError> {
         let response = account
             .commands()
             .spacemolt()
@@ -197,12 +210,19 @@ impl RuntimeService {
             .await
             .map_err(SdkError::from)?
             .into_typed()?;
-        let spacemolt_lib_rs::schema::GetMapCommandResponse::GetMapResponse(response) = response
+        let spacemolt_lib_rs::schema::GetMapCommandResponse::GetMapResponse(mut response) =
+            response
         else {
             return Err(SdkError::InvalidRuntimeState(
                 "full v2 get_map request returned a single-system response".to_string(),
             ));
         };
+        if frontier {
+            response.systems.retain(|s| s.frontier_tier.is_some());
+            if response.systems.is_empty() {
+                return Ok(());
+            }
+        }
         let mut galaxy =
             crate::spacemolt_projection::project_get_map_galaxy(response).ok_or_else(|| {
                 SdkError::InvalidRuntimeState(
@@ -227,7 +247,6 @@ impl RuntimeService {
             }],
             "canonical map hydration",
         );
-        self.canonical_map_loaded.store(true, Ordering::Release);
         Ok(())
     }
 
