@@ -34,6 +34,7 @@ impl RuntimeService {
             || s.restored_runner.is_some()
             || s.actor.observed.location.in_transit == Some(true)
             || s.actor.observed.in_battle
+            || s.combat.status.battle.is_some()
             || self.active_script_runs.lock().contains_key(&id)
             || queue.halted
             || queue.claim.is_some()

@@ -1,6 +1,20 @@
 //! Step and script execution against the runtime planner facade.
 
 use super::*;
+fn combat_pause() -> StepResponse {
+    StepResponse {
+        executed: true,
+        command_action: None,
+        command_args: None,
+        result_message: Some("Normal job waiting for combat to end".into()),
+        halted: false,
+        paused: true,
+        resume_after_ms: Some(10_000),
+        error: None,
+    }
+}
+
+
 
 #[derive(Clone)]
 struct StepReadState {
@@ -160,6 +174,11 @@ impl RuntimeService {
         let should_prefetch = {
             let session = self.get_session(id).await?;
             let session = session.lock().await;
+            if session.combat.status.config.mode == crate::combat::CombatMode::Live
+                && session.combat.status.battle.is_some()
+            {
+                return Ok(combat_pause());
+            }
             let is_halted = session.engine.snapshot().is_halted;
             !session.has_state || !is_halted || {
                 let now = Instant::now();

@@ -36,6 +36,7 @@ use uuid::Uuid;
 #[doc(hidden)]
 pub mod fuel_routes;
 pub mod administration;
+pub mod combat;
 pub mod observations;
 pub mod intel;
 #[doc(hidden)]
