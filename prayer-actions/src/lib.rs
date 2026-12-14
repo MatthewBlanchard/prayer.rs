@@ -285,8 +285,6 @@ pub enum Action {
     Wait {
         ticks: u64,
     },
-    // Preserve historical envelopes without advertising unsupported commands.
-    #[schemars(skip)]
     DirectGo {
         poi: String,
         systems: Vec<String>,
@@ -294,12 +292,10 @@ pub enum Action {
         round_trip: bool,
         dock: bool,
     },
-    #[schemars(skip)]
     MineAt {
         poi: String,
         resource: ItemId,
     },
-    #[schemars(skip)]
     TransferAt {
         poi: String,
         transfer: TransferRequest,
@@ -316,7 +312,6 @@ pub enum Action {
     SetHome,
     Find(FindRequest),
     Survey,
-    #[schemars(skip)]
     InteractPoi,
     Attack {
         target_id: String,
@@ -484,11 +479,9 @@ pub enum Action {
     SellWreck,
     ReleaseWreck,
     InsureShip {
-        #[schemars(with = "u64")]
         #[serde(skip_serializing_if = "Option::is_none")]
         ticks: Option<u64>,
     },
-    #[schemars(skip)]
     PayBounty {
         empire_id: String,
     },

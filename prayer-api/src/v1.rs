@@ -689,6 +689,8 @@ fn router_with_store(
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/state", get(get_state))
         .route("/api/v1/markets/book", post(get_watched_market_book))
+        .route("/api/v1/routes/fuel", post(fuel_quotes))
+        .route("/api/v1/fleet/fuel", get(fleet_fuel))
         .route("/api/v1/routes", post(select_routes))
         .route("/api/v1/bots", get(list_bots))
         .route("/api/v1/bots/register", post(register_bot))
@@ -1193,6 +1195,27 @@ async fn get_watched_market_book(
         ),
         result => Ok(Json(result?)),
     }
+}
+
+async fn fuel_quotes(
+    State(state): State<V1State>,
+    Json(request): Json<prayer_sdk::fuel_routes::FuelQuoteRequest>,
+) -> Result<Json<Vec<Option<prayer_sdk::fuel_routes::FuelQuote>>>, V1Error> {
+    if request.lanes.len() > 2048 {
+        return Err(V1Error::Validation("at most 2048 lanes per pilot".into()));
+    }
+    let snapshot = state.sdk.state().await;
+    let quotes =
+        tokio::task::spawn_blocking(move || prayer_sdk::fuel_routes::quote(&snapshot, request))
+            .await
+            .map_err(|e| V1Error::Internal(e.to_string()))?;
+    Ok(Json(quotes))
+}
+
+async fn fleet_fuel(
+    State(state): State<V1State>,
+) -> Json<Vec<prayer_api_contracts::FleetFuelReading>> {
+    Json(state.sdk.fleet_fuel().await)
 }
 
 async fn select_routes(
@@ -2030,6 +2053,24 @@ mod tests {
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert!(missing.headers().contains_key("x-request-id"));
         assert_eq!(json(missing).await["error"]["code"], "bot_not_found");
+    }
+
+    #[tokio::test]
+    async fn fuel_reads_preserve_unavailable_quotes_and_never_create_pilots() {
+        let app = build_v1_router(test_sdk().await);
+        let response = app.clone().oneshot(
+            Request::post("/api/v1/routes/fuel")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"pilot":"missing","lanes":[{"from":"a","to":"b"},{"from":"b","to":"c"}]}"#))
+                .unwrap(),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json(response).await, json!([null, null]));
+        let response = app.oneshot(
+            Request::get("/api/v1/fleet/fuel").body(Body::empty()).unwrap()
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(json(response).await.as_array().unwrap().iter().all(|r| r["botId"] != "missing"));
     }
 
     #[tokio::test]

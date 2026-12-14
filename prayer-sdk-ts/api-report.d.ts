@@ -125,6 +125,25 @@ export declare const actions: {
     } | {
         system: string;
     } | GoTarget) => Action;
+    readonly directGo: (request: {
+        dock: boolean;
+        poi: string;
+        reserve: number;
+        round_trip: boolean;
+        systems: Array<string>;
+    }) => Action;
+    readonly mineAt: (request: {
+        poi: string;
+        resource: string;
+    }) => Action;
+    readonly transferAt: (request: {
+        poi: string;
+        transfer: import("./generated/types.js").TransferRequest;
+    }) => Action;
+    readonly interactPoi: () => Action;
+    readonly payBounty: (request: {
+        empire_id: string;
+    }) => Action;
     readonly halt: () => Action;
     readonly transfer: (request: import("./generated/types.js").TransferRequest) => Action;
     readonly setHome: () => Action;
@@ -291,9 +310,7 @@ export declare const actions: {
     readonly scrapWreck: () => Action;
     readonly sellWreck: () => Action;
     readonly releaseWreck: () => Action;
-    readonly insureShip: (request: {
-        ticks: number;
-    }) => Action;
+    readonly insureShip: (request?: RequestFor<"insure_ship">) => Action;
     readonly citizenshipApply: (request: {
         empire_id: string;
     }) => Action;
@@ -329,7 +346,7 @@ export declare const actions: {
 export {};
 
 // client.d.ts
-import type { Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse } from "./generated/types.js";
+import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse } from "./generated/types.js";
 import type { StateSnapshot } from "./conveniences.js";
 import { type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
@@ -378,6 +395,8 @@ export declare class Prayer {
     bots(options?: RequestOptions): Promise<BotSummary[]>;
     route(from: string, to: string, options?: RouteOptions, requestOptions?: RequestOptions): Promise<AuthoritativeRoute | null>;
     routes(routes: readonly RouteRequest[], options?: RouteOptions, requestOptions?: RequestOptions): Promise<Array<AuthoritativeRoute | null>>;
+    fleetFuel(options?: RequestOptions): Promise<FleetFuelReadings>;
+    quoteFuelRoutes(pilot: string, lanes: readonly RouteRequest[], options?: RequestOptions): Promise<FuelQuoteList>;
     private stateTail;
     state(options?: RequestOptions): Promise<StateSnapshot>;
     private loadState;
@@ -555,7 +574,7 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
+import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
@@ -594,9 +613,11 @@ export declare class PrayerApi {
     startScriptRun(botId: string, body: ScriptRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
     getScriptRun(botId: string, runId: string, options?: RequestOptions): Promise<ScriptRunResponse>;
     cancelScriptRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ScriptRunResponse>;
+    getFleetFuel(options?: RequestOptions): Promise<FleetFuelReadings>;
     getWatchedMarketBook(body: MarketBookRequest, options?: RequestOptions): Promise<WatchedMarketBook>;
     getMeta(options?: RequestOptions): Promise<Meta>;
     selectRoutes(body: RouteBatchRequest, options?: RequestOptions): Promise<RouteBatchResponse>;
+    quoteFuelRoutes(body: FuelQuoteRequest, options?: RequestOptions): Promise<FuelQuoteList>;
     getState(query?: {
         fleetVersion?: number;
         worldVersion?: number;
@@ -623,6 +644,27 @@ export type Action = {
     "type": "wait";
 } | {
     "request": {
+        "dock": boolean;
+        "poi": string;
+        "reserve": number;
+        "round_trip": boolean;
+        "systems": Array<string>;
+    };
+    "type": "direct_go";
+} | {
+    "request": {
+        "poi": string;
+        "resource": string;
+    };
+    "type": "mine_at";
+} | {
+    "request": {
+        "poi": string;
+        "transfer": TransferRequest;
+    };
+    "type": "transfer_at";
+} | {
+    "request": {
         "destination": GoTarget;
     };
     "type": "go";
@@ -645,6 +687,8 @@ export type Action = {
     "type": "find";
 } | {
     "type": "survey";
+} | {
+    "type": "interact_poi";
 } | {
     "request": {
         "target_id": string;
@@ -924,9 +968,14 @@ export type Action = {
     "type": "release_wreck";
 } | {
     "request": {
-        "ticks": number;
+        "ticks"?: number | null;
     };
     "type": "insure_ship";
+} | {
+    "request": {
+        "empire_id": string;
+    };
+    "type": "pay_bounty";
 } | {
     "request": {
         "empire_id": string;
@@ -2085,8 +2134,28 @@ export interface FleetEntry {
     "username"?: string | null;
     "version": number;
 }
+export interface FleetFuelReading {
+    "botId": string;
+    "connected": boolean;
+    "fuelPct": number;
+}
+export type FleetFuelReadings = Array<FleetFuelReading>;
 export interface FleetSnapshot {
     "bots": Record<string, FleetEntry>;
+}
+export interface FuelLeg {
+    "arrivalFuel": number;
+    "jumps": number;
+    "stops": Array<string>;
+}
+export interface FuelQuote {
+    "approach": FuelLeg;
+    "loaded": FuelLeg;
+}
+export type FuelQuoteList = Array<FuelQuote | null>;
+export interface FuelQuoteRequest {
+    "lanes": Array<RouteQuery>;
+    "pilot": string;
 }
 export interface GalaxyCatalog {
     "facilitiesById": Record<string, FacilityDefinition>;

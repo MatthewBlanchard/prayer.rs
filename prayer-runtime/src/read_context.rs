@@ -87,6 +87,9 @@ pub(crate) struct PlanningState {
     pub transit_type: Option<String>,
     pub transit_dest_system: Option<String>,
     pub transit_dest_poi: Option<String>,
+    pub tank_capacity: i64,
+    pub tank: i64,
+    pub jump_burn: Option<i64>,
     pub fuel_pct: i64,
     pub cargo_pct: i64,
     pub cargo_used: i64,
@@ -116,6 +119,9 @@ impl PlanningState {
             transit_type: context.bot.location.transit_type.clone(),
             transit_dest_system: context.bot.location.transit_dest_system_id.clone(),
             transit_dest_poi: context.bot.location.transit_dest_poi_id.clone(),
+            tank_capacity: context.bot.max_fuel,
+            tank: context.bot.fuel,
+            jump_burn: crate::navigation::fuel::estimated_burn(context.bot, &context.world.catalog),
             fuel_pct: context.bot.fuel_pct,
             cargo_pct: context.bot.cargo_pct,
             cargo_used: context.bot.cargo_used,
@@ -190,9 +196,9 @@ impl RuntimeReadContext {
 pub fn capabilities_for_action(action: &str) -> Vec<RuntimeCapability> {
     use RuntimeCapability::*;
     match action.trim().to_ascii_lowercase().as_str() {
-        "go" | "find" | "refuel" | "dock" | "set_home" => vec![Actor, Navigation],
+        "direct_go" | "go" | "find" | "refuel" | "dock" | "set_home" => vec![Actor, Navigation],
         "buy" | "sell" | "cancel_buy" | "cancel_sell" => vec![Actor, Inventory, Market],
-        "transfer" | "mine" => vec![Actor, Navigation, Inventory],
+        "transfer_at" | "mine_at" | "transfer" | "mine" => vec![Actor, Navigation, Inventory],
         "say" => vec![Actor, Nearby],
         "craft" | "commission_ship" => vec![Actor, Inventory, Facility],
         _ => vec![Actor],

@@ -235,6 +235,48 @@ impl CommandPlanner {
                     .map_err(|e| OperationFailure::InvalidIntent(e.to_string()))
             }
             "wait" => Ok(self.start_wait()),
+            "direct_go" => self.direct_go(state),
+            "mine_at" => {
+                let poi = required_text_arg(&self.command, 1, "mine_at")?;
+                let resource = required_text_arg(&self.command, 0, "mine_at")?;
+                if state.current_poi.as_deref() != Some(poi)
+                    || state.docked
+                    || !state.galaxy.poi_records.get(poi).is_some_and(|p| {
+                        Some(p.system_id.as_str()) == state.system.as_deref()
+                            && p.resources.iter().any(|r| r.resource_id == resource)
+                    })
+                {
+                    return Err(OperationFailure::InvalidIntent(
+                        "approved mining POI or resource changed".into(),
+                    ));
+                }
+                if state.cargo_pct >= 100 {
+                    return Ok(complete(completed_with_message("Cargo is full.")));
+                }
+                self.phase = Phase::AwaitMineStrike {
+                    target_poi: poi.to_owned(),
+                };
+                Ok(RuntimeOperation::SpaceMoltAction {
+                    action: "spacemolt/mine".into(),
+                    payload: None,
+                })
+            }
+            "transfer_at" => {
+                let Some(ActionArg::PoiId(poi)) = self.command.args.pop() else {
+                    return Err(OperationFailure::InvalidIntent(
+                        "missing transfer POI".into(),
+                    ));
+                };
+                if !state.docked
+                    || state.current_poi.as_ref() != Some(&poi)
+                    || !matches!(plan_ensure_docked(state, false), DockPlan::Ready)
+                {
+                    return Err(OperationFailure::InvalidIntent(
+                        "wrong transfer dock".into(),
+                    ));
+                }
+                self.start_transfer(state)
+            }
             "go" => self.start_go(state),
             "refuel" if self.command.args.is_empty() => self.start_refuel(state),
             "refuel" => self.start_passthrough(state),
@@ -509,7 +551,7 @@ fn plan_ensure_docked(state: &PlanningState, requires_station: bool) -> DockPlan
         }
         return DockPlan::Issue {
             action: "travel",
-            payload: Some(serde_json::json!({ "target_poi": target_poi })),
+            payload: Some(serde_json::json!(spacemolt_lib_rs::commands::SpacemoltTravelParams { id: target_poi.clone() })),
             message: format!("Traveling to {target_poi}..."),
         };
     }

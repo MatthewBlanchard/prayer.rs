@@ -34,6 +34,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 #[doc(hidden)]
+pub mod fuel_routes;
 pub mod administration;
 pub mod observations;
 pub mod intel;
@@ -1114,6 +1115,11 @@ impl PrayerSdk {
             bots.push(self.bot(id).await?);
         }
         Ok(bots)
+    }
+
+    /// Return fuel percentages for cached pilots without refreshing the fleet.
+    pub async fn fleet_fuel(&self) -> Vec<prayer_api_contracts::FleetFuelReading> {
+        self.service.fleet_fuel().await
     }
 
     #[doc(hidden)]
