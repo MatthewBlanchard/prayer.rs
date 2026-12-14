@@ -1229,6 +1229,27 @@ impl PrayerSdk {
     }
 }
 
+/// Receipt for one idle status publication. Compare the version with the bot snapshot.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FreshState {
+    pub bot_id: String,
+    pub observed_at: chrono::DateTime<chrono::Utc>,
+    pub state_version: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum FreshError {
+    #[error("bot is busy or changed during refresh")]
+    Conflict,
+    #[error("status refresh limit reached")]
+    Throttled,
+    #[error("status refresh timed out")]
+    Timeout,
+    #[error("status refresh unavailable")]
+    Unavailable,
+}
+
 impl BotHandle {
     pub fn id(&self) -> &str {
         self.bot_id.as_str()
@@ -1243,6 +1264,19 @@ impl BotHandle {
             .service
             .faction_intel(self.inner.id.into_uuid(), self.id())
             .await
+    }
+
+    /// Read the current player, ship, cargo, location and queue once. Refuse
+    /// active or changed lanes instead of falling back to cached state.
+    pub async fn fresh_state(&self) -> Result<FreshState, FreshError> {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            self.inner
+                .service
+                .fresh_idle(self.inner.id.into_uuid(), self.id()),
+        )
+        .await
+        .map_err(|_| FreshError::Timeout)?
     }
 
     /// Returns the latest canonical cached bot snapshot without upstream I/O.

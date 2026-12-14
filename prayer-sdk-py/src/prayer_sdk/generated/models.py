@@ -1792,6 +1792,11 @@ class FleetFuelReadings(RootModel['tuple[FleetFuelReading, ...]']):
 class FleetSnapshot(WireModel):
     bots: FrozenDict[str, FleetEntry] = Field(...)
 
+class FreshState(WireModel):
+    bot_id: str = Field(..., alias='botId')
+    observed_at: datetime = Field(..., alias='observedAt')
+    state_version: int = Field(..., alias='stateVersion')
+
 class FuelLeg(WireModel):
     arrival_fuel: int = Field(..., alias='arrivalFuel')
     jumps: int = Field(...)
@@ -3550,6 +3555,7 @@ FleetEntry.model_rebuild()
 FleetFuelReading.model_rebuild()
 FleetFuelReadings.model_rebuild()
 FleetSnapshot.model_rebuild()
+FreshState.model_rebuild()
 FuelLeg.model_rebuild()
 FuelQuote.model_rebuild()
 FuelQuoteList.model_rebuild()

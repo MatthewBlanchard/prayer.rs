@@ -133,6 +133,7 @@ export interface FleetEntry { "active_route"?: ActiveRoute | null; "connection":
 export interface FleetFuelReading { "botId": string; "connected": boolean; "fuelPct": number; }
 export type FleetFuelReadings = Array<FleetFuelReading>;
 export interface FleetSnapshot { "bots": Record<string, FleetEntry>; }
+export interface FreshState { "botId": string; "observedAt": string; "stateVersion": number; }
 export interface FuelLeg { "arrivalFuel": number; "jumps": number; "stops": Array<string>; }
 export interface FuelQuote { "approach": FuelLeg; "loaded": FuelLeg; }
 export type FuelQuoteList = Array<FuelQuote | null>;

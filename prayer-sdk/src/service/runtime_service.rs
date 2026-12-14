@@ -56,6 +56,7 @@ use crate::{
 mod accounts;
 mod execution;
 mod facilities;
+mod fresh_idle;
 mod intel;
 #[path = "../knowledge/mod.rs"]
 mod knowledge;
