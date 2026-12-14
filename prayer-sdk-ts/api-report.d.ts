@@ -2907,6 +2907,7 @@ export interface RuntimeGalaxyKnownPoiInfoDto {
     "resources": Array<RuntimePoiResourceInfoDto>;
     "systemId": string;
     "type": string;
+    "wormholeDestinationId"?: string | null;
     "x"?: number | null;
     "y"?: number | null;
 }

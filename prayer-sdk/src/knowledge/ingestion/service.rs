@@ -425,21 +425,36 @@ impl RuntimeService {
                 warn!(%id, error = %err, "frontier chart refresh failed");
             }
         }
-        let needs_poi_hydration = current_poi.as_deref().is_some_and(|poi_id| {
-            !self
-                .knowledge_state
+        let prior_poi = current_poi.as_ref().and_then(|poi| {
+            self.knowledge_state
                 .read()
                 .galaxy
                 .poi_records
-                .get(poi_id)
-                .is_some_and(|poi| poi.info_complete && !poi.info.name.trim().is_empty())
+                .get(poi)
+                .cloned()
+        });
+        let needs_poi_hydration = current_poi.is_some() && prior_poi.as_ref().is_none_or(|poi| {
+            !poi.info_complete || poi.info.name.trim().is_empty()
+                || (poi.info.poi_type == "wormhole_entrance"
+                    && (poi.wormhole_inspected_unix.is_none()
+                        || scope.as_ref().is_none_or(|s| s.2 != current_poi)))
         });
         if needs_poi_hydration {
             match commands.get_poi().await {
                 Ok(response) => match response.into_value() {
                     Ok(value) => {
                         if let Some(galaxy) =
-                            crate::spacemolt_projection::project_get_poi_json(&value)
+                            crate::spacemolt_projection::project_get_poi_json(&value).filter(|galaxy| {
+                                let Some(poi_id) = current_poi.as_ref() else {return false};
+                                let Some(poi) = galaxy.poi_records.get(poi_id) else {return false};
+                                if current_system.as_ref() != Some(&poi.system_id) {
+                                    return false;
+                                }
+                                // A scan or collapse can arrive while get_poi is in flight.
+                                // Never replace its conclusion with the earlier inspection.
+                                poi.info.poi_type != "wormhole_entrance" ||
+                                    self.knowledge_state.read().galaxy.poi_records.get(poi_id) == prior_poi.as_ref()
+                            })
                         {
                             self.ingest_observations(
                                 [StateObservation {

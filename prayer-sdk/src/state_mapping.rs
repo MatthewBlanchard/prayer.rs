@@ -580,6 +580,10 @@ pub fn map_shared_galaxy_map(galaxy: &GalaxyData) -> Result<RuntimeGalaxyMapSnap
         .map(|poi| {
             let info = &poi.info;
             RuntimeGalaxyKnownPoiInfoDto {
+                wormhole_destination_id: poi
+                    .wormhole_destination_id
+                    .clone()
+                    .filter(|_| poi.is_routable_entrance()),
                 id: poi.id.clone(),
                 system_id: poi.system_id.clone(),
                 name: if info.name.is_empty() {

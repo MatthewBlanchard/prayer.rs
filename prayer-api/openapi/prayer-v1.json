@@ -12991,6 +12991,13 @@
             "description": "Type.",
             "type": "string"
           },
+          "wormholeDestinationId": {
+            "description": "Destination system ID observed on this entrance, if known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "x": {
             "description": "X coordinate.",
             "format": "double",
