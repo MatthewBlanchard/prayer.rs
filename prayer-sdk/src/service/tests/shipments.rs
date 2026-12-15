@@ -166,7 +166,15 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
             d.shipment_proof(Some(&crate::BotId::from("other")), &frame),
             None
         );
-        for mode in ["missing", "pending", "refused"] {
+        for mode in [
+            "missing",
+            "pending",
+            "refused",
+            "unavailable",
+            "no_tick",
+            "wrong_id",
+            "extra",
+        ] {
             let restart = isolated_sdk();
             if mode != "missing" {
                 let mut bad = frame.clone();
@@ -177,6 +185,20 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
                     bad.payload = Some(
                         json!({"command":"shipping","tick":21,"code":"not_docked","message":"dock required"}),
                     );
+                }
+                if !matches!(mode, "pending" | "refused") {
+                    let mut payload = json!({"command":"shipping","tick":21,"code":"shipment_unavailable","message":"Listing unavailable"});
+                    match mode {
+                        "no_tick" => payload["tick"] = json!(0),
+                        "wrong_id" => bad.request_id = Some("other".into()),
+                        "extra" => payload["result"] = json!({}),
+                        _ => {}
+                    }
+                    bad.payload = Some(payload);
+                    if mode == "wrong_id" {
+                        assert_eq!(d.shipment_proof(Some(&actor), &bad), None);
+                        continue;
+                    }
                 }
                 restart
                     .service()
@@ -196,7 +218,7 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
                 .await
                 .unwrap();
             assert!(progress.shipment_details.is_none());
-            if mode == "refused" {
+            if mode == "refused" || (mode == "unavailable" && verb == "accept") {
                 assert_eq!(progress.reason, crate::ReceiptReason::Refused);
                 assert_eq!(progress.native_success, Some(false));
             } else {

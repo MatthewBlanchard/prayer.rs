@@ -171,15 +171,20 @@ impl Dispatch {
             && (frame.kind == "error"
                 || payload.get("command").is_some() && payload["tick"].as_u64().is_some())
             && !payload["message"].as_str()?.trim().is_empty()
-            && matches!(
-                payload["code"].as_str()?,
-                "invalid_request"
-                    | "invalid_params"
-                    | "not_docked"
-                    | "permission_denied"
-                    | "insufficient_credits"
-                    | "rate_limited"
-            )
+            && ((verb == "accept"
+                && frame.kind == "action_error"
+                && payload["command"] == "shipping"
+                && payload["tick"].as_u64()? > 0
+                && payload["code"] == "shipment_unavailable")
+                || matches!(
+                    payload["code"].as_str()?,
+                    "invalid_request"
+                        | "invalid_params"
+                        | "not_docked"
+                        | "permission_denied"
+                        | "insufficient_credits"
+                        | "rate_limited"
+                ))
         {
             return Some(false);
         }
