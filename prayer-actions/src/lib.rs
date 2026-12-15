@@ -588,10 +588,6 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActionOrigin {
-    PrayerLang {
-        run_id: RunId,
-        source: Option<SourceRef>,
-    },
     Controller {
         run_id: RunId,
         controller: String,

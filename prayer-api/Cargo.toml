@@ -23,7 +23,6 @@ prayer-state.workspace = true
 prayer-sdk.workspace = true
 prayer-actions.workspace = true
 prayer-scheduler.workspace = true
-prayer-lang.workspace = true
 spacemolt-lib-rs = { path = "../spacemolt-lib-rs" }
 axum.workspace = true
 tokio = { workspace = true, features = ["signal"] }

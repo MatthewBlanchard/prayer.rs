@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { Module } from "@prayer/sdk/types";
+import { actions as sdkActions, go } from "@prayer/sdk";
+import type { Action, Module } from "@prayer/sdk/types";
 import { CreditAmount, formatCredits } from "./Credits.js";
 import {
   CommanderStorageRow,
@@ -1351,10 +1352,10 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
     async () => selectCommanderStorage(prayer.fleet, prayer.galaxyMap, prayer.storageByPlayer, prayer.factionStorageByFactionPoi, prayer.factionBySession),
     [prayer.factionBySession, prayer.factionStorageByFactionPoi, prayer.fleet, prayer.galaxyMap, prayer.storageByPlayer],
   );
-  const executeShipyardScript = useCallback(
-    async (handle: string, script: string, _maxSteps: number) => {
+  const executeShipyardActions = useCallback(
+    async (handle: string, actions: Action[]) => {
       const bot = await prayer.bot(handle);
-      const run = await bot.startScript(script, { idempotencyKey: crypto.randomUUID() });
+      const run = await bot.startActions(actions, { idempotencyKey: crypto.randomUUID() });
       const terminal = await run.wait();
       if (terminal.status !== "succeeded") throw new Error(`Shipyard run ${run.id} ${terminal.status}.`);
       await prayer.refresh();
@@ -1557,10 +1558,6 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
   const selectedSquad = useMemo(() => squadOptions.find((option) => option.id === selectedSquadId) ?? null, [selectedSquadId, squadOptions]);
   const selectedSquadHandles = selectedSquad?.handles ?? [];
   const selectedSquadHandlesKey = selectedSquadHandles.join("\n");
-  const runningLoadoutHandles = useMemo(
-    () => new Set(sessions.filter((session) => session.runningScript?.isRunning === true).map((session) => session.sessionHandle)),
-    [sessions],
-  );
 
   useEffect(() => {
     if (pane !== "loadout" || selectedSquadHandles.length === 0) {
@@ -2053,15 +2050,15 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
     return trimmed;
   }
 
-  function pushGoBlock(steps: string[], target: string) {
-    const dslTarget = dslGoTarget(target);
-    steps.push(`go ${dslTarget};`);
-    steps.push("refuel;");
+  function pushGoBlock(steps: Action[], target: string) {
+    const stationId = dslGoTarget(target);
+    steps.push(go({ kind: "identifier", value: stationId }));
+    steps.push(sdkActions.refuel());
   }
 
-  function pushNearestStationBlock(steps: string[], stationPoi: string) {
-    steps.push(`go ${dslGoTarget(stationPoi)};`);
-    steps.push("refuel;");
+  function pushNearestStationBlock(steps: Action[], stationPoi: string) {
+    steps.push(go({ kind: "identifier", value: dslGoTarget(stationPoi) }));
+    steps.push(sdkActions.refuel());
   }
 
   async function loadoutRouteDistancesFor(
@@ -2108,8 +2105,8 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
     handle: string,
     commanderStorage: CommanderStorageView | null,
     routeDistances: Record<string, number>,
-  ): string[] {
-    const steps: string[] = [];
+  ): Action[] {
+    const steps: Action[] = [];
     const sourcesByModule = new Map<string, LoadoutModuleSource[]>();
     const desiredCounts = new Map<string, number>();
     for (const moduleId of modules) {
@@ -2124,8 +2121,14 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
         installedToKeep.set(moduleId, kept + 1);
         continue;
       }
-      steps.push(`uninstall_mod ${JSON.stringify(moduleId)};`);
-      steps.push(`transfer ${JSON.stringify(moduleId)} 1 from cargo to storage;`);
+      steps.push(sdkActions.uninstallMod({ module: moduleId }));
+      steps.push(
+        sdkActions.transfer({
+          subject: { kind: "item", id: moduleId, quantity: 1 },
+          from: { kind: "cargo" },
+          to: { kind: "storage" },
+        }),
+      );
     }
 
     for (const moduleId of modules) {
@@ -2149,29 +2152,31 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
 
       if (source.kind !== "cargo") {
         pushGoBlock(steps, source.locationId);
-        if (source.kind === "personal") {
-          steps.push(`transfer ${JSON.stringify(moduleId)} 1 from storage to cargo;`);
-        } else {
-          steps.push(`transfer ${JSON.stringify(moduleId)} 1 from faction to cargo;`);
-        }
+        steps.push(
+          sdkActions.transfer({
+            subject: { kind: "item", id: moduleId, quantity: 1 },
+            from: source.kind === "personal" ? { kind: "storage" } : { kind: "faction" },
+            to: { kind: "cargo" },
+          }),
+        );
       }
-      steps.push(`install_mod ${JSON.stringify(moduleId)};`);
+      steps.push(sdkActions.installMod({ module: moduleId }));
     }
 
     return steps;
   }
 
-  function buildChassisLoadoutScript(option: LoadoutShipOption | null): string {
-    const steps: string[] = [];
+  function buildChassisLoadoutActions(option: LoadoutShipOption | null): Action[] {
+    const steps: Action[] = [];
     if (option && !option.ship.isActive) {
       const target = goTargetForShip(option.ship);
       pushGoBlock(steps, target);
-      steps.push(`switch_ship ${JSON.stringify(option.ship.shipId)};`);
+      steps.push(sdkActions.switchShip({ ship: option.ship.shipId }));
     }
-    return steps.join("\n");
+    return steps;
   }
 
-  function buildModuleLoadoutScript(
+  function buildModuleLoadoutActions(
     handle: string,
     modules: string[],
     storage: StorageSessionState | undefined,
@@ -2179,14 +2184,14 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
     commanderStorage: CommanderStorageView | null,
     routeDistances: Record<string, number>,
     nearestStationPoi: string | null,
-  ): string {
-    const steps: string[] = [];
+  ): Action[] {
+    const steps: Action[] = [];
     if (modules.length > 0 && yard?.docked !== true && steps.length === 0) {
       if (!nearestStationPoi) throw new Error("No reachable station POI is known for this loadout.");
       pushNearestStationBlock(steps, nearestStationPoi);
     }
     steps.push(...moduleInstallSteps(modules, storage, yard, handle, commanderStorage, routeDistances));
-    return steps.join("\n");
+    return steps;
   }
 
   async function applyLoadout() {
@@ -2194,9 +2199,7 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
       setStatus("Select a squad.");
       return;
     }
-    const skippedRunning = selectedSquad.handles.filter((handle) => runningLoadoutHandles.has(handle));
-    const activeHandles = selectedSquad.handles.filter((handle) => !runningLoadoutHandles.has(handle));
-    const skippedRunningMessage = skippedRunning.length ? ` Skipped running scripts: ${skippedRunning.join(" / ")}.` : "";
+    const activeHandles = selectedSquad.handles;
     const freshFleet = await readShipyardFleet().catch(() => fleetData);
     if (freshFleet) setFleetData(freshFleet);
     const freshLoadoutShipOptions = buildFleetLoadoutShipOptions(freshFleet);
@@ -2275,13 +2278,7 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
     );
 
     if (!assignments.length) {
-      setStatus(
-        unresolvedChassis.length
-          ? `Skipped unavailable chassis: ${unresolvedChassis.join(" / ")}.${skippedRunningMessage}`
-          : skippedRunning.length
-            ? `No available squad members to load out.${skippedRunningMessage}`
-            : "Select at least one chassis or module loadout.",
-      );
+      setStatus(unresolvedChassis.length ? `Skipped unavailable chassis: ${unresolvedChassis.join(" / ")}.` : "Select at least one chassis or module loadout.");
       return;
     }
 
@@ -2292,10 +2289,9 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
       const chassisResults = await Promise.allSettled(
         assignments.map(async (assignment) => {
           const { handle, option } = assignment;
-          const script = buildChassisLoadoutScript(option);
-          if (!script.trim()) return handle;
-          const maxSteps = Math.max(2, script.split(";").length + 2);
-          await executeShipyardScript(handle, script, maxSteps);
+          const actions = buildChassisLoadoutActions(option);
+          if (actions.length === 0) return handle;
+          await executeShipyardActions(handle, actions);
           return handle;
         }),
       );
@@ -2342,10 +2338,9 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
           const routeDistances = await loadoutRouteDistancesFor(handle, modules, freshCommanderStorage, storage);
           const origin = sessions.find((session) => sessionMatchesJobHandle(session, handle))?.location.system ?? "";
           const nearestStationPoi = yard?.docked === true ? null : await findNearestStationPoi(galaxyMap, origin);
-          const script = buildModuleLoadoutScript(handle, modules, storage ?? undefined, yard, freshCommanderStorage, routeDistances, nearestStationPoi);
-          if (!script.trim()) return handle;
-          const maxSteps = Math.max(2, script.split(";").length + 2);
-          await executeShipyardScript(handle, script, maxSteps);
+          const actions = buildModuleLoadoutActions(handle, modules, storage ?? undefined, yard, freshCommanderStorage, routeDistances, nearestStationPoi);
+          if (actions.length === 0) return handle;
+          await executeShipyardActions(handle, actions);
           return handle;
         }),
       );
@@ -2359,7 +2354,7 @@ export default function ShipyardPanel({ sessions, onChanged }: ShipyardPanelProp
         throw new Error(message);
       }
       const skipped = unresolvedChassis.length ? ` Skipped unavailable chassis: ${unresolvedChassis.join(" / ")}.` : "";
-      setStatus(`Applied loadout for ${assignments.length} squad members${saved ? " and saved it." : "."}${skipped}${skippedRunningMessage}`);
+      setStatus(`Applied loadout for ${assignments.length} squad members${saved ? " and saved it." : "."}${skipped}`);
       await Promise.all([refreshLoadoutSquad(selectedSquad.handles), refreshShipyardFleet(false), onChanged()]);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err));

@@ -13,11 +13,5 @@ export function hasEquippedSurveyScanner(entry: FleetEntry): boolean {
 }
 
 export function isAvailableForExplore(entry: FleetEntry | undefined): entry is FleetEntry {
-  return Boolean(
-    entry &&
-      entry.connection === "Connected" &&
-      !entry.in_transit &&
-      entry.script_execution?.state !== "running" &&
-      !entry.active_route,
-  );
+  return Boolean(entry && entry.connection === "Connected" && !entry.in_transit && !entry.active_route);
 }

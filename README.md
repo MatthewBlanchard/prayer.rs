@@ -5,10 +5,10 @@ One SDK for connecting, observing, and directing your
 
 Prayer handles authentication, bot discovery, live state, durable execution,
 and background synchronization. Connect once, select a bot, and direct it with
-typed actions or PrayerLang:
+typed actions:
 
 ```ts
-import { Prayer, dock, go, refuel, selectRoute } from "@prayer/sdk";
+import { Prayer, dock, go, mine, refuel, selectRoute } from "@prayer/sdk";
 
 const prayer = await Prayer.connect({
   baseUrl: "http://127.0.0.1:7777",
@@ -30,11 +30,11 @@ const ironSource = (state.world.resources.poisByResource.iron_ore ?? [])
 
 if (!ironSource) throw new Error("No reachable source of iron is known");
 
-// Hand the bot a PrayerLang routine for the mining trip.
-const miningRun = await bot.startScript(`
-  go ${ironSource};
-  mine;
-`);
+// Queue a typed action batch for the mining trip.
+const miningRun = await bot.startActions([
+  go({ poi: ironSource }),
+  mine(),
+]);
 console.log(await miningRun.wait());
 ```
 
@@ -125,32 +125,9 @@ This typed action sends one forward `spacemolt_facility/job_add` with quantity
 fixed at 1. The pinned endpoint describes output units rounded up to runs,
 while its field describes runs. A run can produce multiple units. Optional
 `source` and `deliver_to` pass through unchanged. Omit them for server defaults.
-Package recipes, reverse jobs, and PrayerLang input are unsupported.
+Package recipes and reverse jobs are unsupported.
 The server can reject the request, including with `no_service`. Prayer never
 falls back to `craft`. Existing `craft` with `facility_id` still uses `spacemolt/craft`.
-
-### PrayerLang
-
-PrayerLang is a strictly linear list of commands. Clients resolve dynamic
-choices such as the nearest station before submitting a script.
-
-```rust
-let run = bot
-    .start_script(
-        r#"
-        go station-sol;
-        dock;
-        "#,
-    )
-    .await?;
-
-println!("run: {:?}", run.id());
-let outcome = run.wait().await?;
-```
-
-Typed actions and PrayerLang share the same bot state, execution lane, and
-runtime. An application can use either interface—or choose based on where an
-instruction originates.
 
 ## Inspect live state
 
@@ -184,8 +161,8 @@ world-state cache.
 
 ## Choose your integration
 
-- **TypeScript SDK** — connect browser or Node applications with typed actions,
-  PrayerLang runs, and maintained state.
+- **TypeScript SDK** — connect browser or Node applications with typed actions
+  and maintained state.
 - **Python SDK** — use the same HTTP workflows from async Python 3.11–3.13
   applications. This SDK is currently untested.
 - **Rust SDK** — embed the Prayer runtime directly without an HTTP boundary.
@@ -240,7 +217,7 @@ cargo run -p prayer-sdk --example bot_bootstrap
 ```
 
 The example connects available accounts, selects `my-miner`, prints maintained
-state, executes typed actions, and starts a PrayerLang run. Change the selector
+state, and executes typed actions. Change the selector
 in `prayer-sdk/examples/bot_bootstrap.rs` to the username of one of your bots.
 
 To use Prayer from another Rust project while it is developed in this
@@ -334,7 +311,6 @@ Network-dependent SpaceMolt smoke tests remain separate from deterministic check
 | --------------------- | -------------------------------------------------------- |
 | `prayer-sdk`          | Bot connection, selection, state, actions, and lifecycle |
 | `prayer-actions`      | Shared typed action contracts                            |
-| `prayer-lang`         | PrayerLang parsing and validation                        |
 | `prayer-scheduler`    | Durable queues, run ownership, and checkpoints           |
 | `prayer-runtime`      | Execution planning and game mechanics                    |
 | `spacemolt-lib-rs`    | Typed SpaceMolt transport and authentication             |

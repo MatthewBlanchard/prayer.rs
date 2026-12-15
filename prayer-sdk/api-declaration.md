@@ -17,8 +17,8 @@ private.
   state, bot, bots}`.
 - State: `PrayerState`, `BotState`, `BotStateEntry`, `Catalog`, `Galaxy`,
   `StationMarket`, `BotSelector`.
-- Execution: `BotHandle`, `ActionRunHandle`, `ScriptRunHandle`, `RunStatus`,
-  `WaitOptions`, `ActionRunOutcome`, `ScriptRunOutcome`, `ScriptErrorKind`,
+- Execution: `BotHandle`, `ActionRunHandle`, `RunStatus`,
+  `WaitOptions`, `ActionRunOutcome`,
   `LaneOwner`, `QueueSnapshot`.
 - Errors: `SdkError`, `SdkClientError`, `SdkExecutionError`,
   `SdkErrorDetails`.
@@ -45,8 +45,6 @@ private.
 - `bot_snapshots` and `bot_states` were removed. Applications use
   `state().fleet.bots`; the HTTP host temporarily uses the hidden
   `host_bot_snapshots` projection bridge.
-- `script_execution` remains a hidden HTTP-host bridge. Applications recover
-  executions with `script_run` and inspect them through run handles.
 - `register_bot` remains because the HTTP onboarding endpoint is its external
   consumer. Its result is the Prayer-owned `RegistrationResult`.
 - Direct selectors, projections, and mappings remain available through hidden
@@ -62,7 +60,6 @@ private.
   removed. Observed facts live in bot/fleet state; scheduler and halt facts
   live in `QueueSnapshot`.
 - `BotHandle::{start, execute}` became `{start_actions, execute_actions}`.
-- `QueueSnapshot::prayerlang` became `rendered_prayerlang`.
 - `SdkClientError::structured_error_payload` became `details`.
 - Ordinary lifecycle and execution signatures do not expose scheduler,
   service, HTTP-host, or SpaceMolt client implementations.

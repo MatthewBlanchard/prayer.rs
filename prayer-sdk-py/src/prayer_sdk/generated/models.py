@@ -621,7 +621,6 @@ class ActionRunRequest(WireModel):
 
 class ActionRunResponseVariant1(WireModel):
     bot_id: str = Field(..., alias='botId')
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -630,7 +629,6 @@ class ActionRunResponseVariant1(WireModel):
 class ActionRunResponseVariant2(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -639,7 +637,6 @@ class ActionRunResponseVariant2(WireModel):
 class ActionRunResponseVariant3(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -648,7 +645,6 @@ class ActionRunResponseVariant3(WireModel):
 class ActionRunResponseVariant4(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -657,7 +653,6 @@ class ActionRunResponseVariant4(WireModel):
 class ActionRunResponseVariant5(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -761,8 +756,6 @@ class BotState(WireModel):
     owned_ship_details: tuple[OwnedShipDetail, ...] = Field(...)
     passengers: ActorPassengerState = Field(...)
     player: V2GameStatePlayer = Field(...)
-    script_mined_by_item: FrozenDict[str, int] = Field(...)
-    script_stored_by_item: FrozenDict[str, int] = Field(...)
     ship: V2GameStateShip = Field(...)
     skills: FrozenDict[str, V2GameStateSkillsValue] = Field(...)
 
@@ -1778,7 +1771,6 @@ class FleetEntry(WireModel):
     in_transit: bool | None = Field(None)
     observed_at: datetime | None = Field(None)
     projection: Projection | None = Field(None)
-    script_execution: ScriptExecution | None = Field(None)
     state: BotState = Field(...)
     transit_dest_poi: str | None = Field(None)
     transit_dest_system: str | None = Field(None)
@@ -1968,16 +1960,13 @@ class JobViewStatus(RootModel["Literal['queued', 'active']"]):
     model_config = ConfigDict(frozen=True)
 
 class LaneOwnerVariant1(WireModel):
-    kind: Literal['prayer_lang'] = Field(...)
-
-class LaneOwnerVariant2(WireModel):
     controller_kind: str = Field(...)
     kind: Literal['controller'] = Field(...)
 
-class LaneOwnerVariant3(WireModel):
+class LaneOwnerVariant2(WireModel):
     kind: Literal['manual'] = Field(...)
 
-class LaneOwner(RootModel['LaneOwnerVariant1 | LaneOwnerVariant2 | LaneOwnerVariant3']):
+class LaneOwner(RootModel['LaneOwnerVariant1 | LaneOwnerVariant2']):
     model_config = ConfigDict(frozen=True)
 
 class LeviathanContact(WireModel):
@@ -2424,12 +2413,9 @@ class Projection(WireModel):
 class QueueLane(WireModel):
     active: bool = Field(...)
     pending_actions: int = Field(..., alias='pendingActions')
-    prayerlang: str = Field(...)
 
 class QueueResponse(WireModel):
-    prayerlang: str = Field(...)
     scheduler: QueueSnapshot = Field(...)
-    script_execution: ScriptExecutionDto | None = Field(None, alias='scriptExecution')
 
 class QueueSnapshot(WireModel):
     generation: int = Field(...)
@@ -2693,123 +2679,6 @@ class SayRequest(WireModel):
     channel: str = Field(...)
     content: str = Field(...)
     target: str | None = Field(None)
-
-class ScriptErrorKind(RootModel["Literal['runtime', 'user_halt', 'cancelled', 'replaced', 'shutdown', 'runner_exited', 'internal']"]):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptErrorKindDto(RootModel["Literal['runtime', 'user_halt', 'cancelled', 'replaced', 'shutdown', 'runner_exited', 'internal']"]):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptExecution(WireModel):
-    current_line: int | None = Field(None, alias='currentLine')
-    id: str = Field(...)
-    last_line: int | None = Field(None, alias='lastLine')
-    outcome: ScriptExecutionOutcome | None = Field(None)
-    run_id: str | None = Field(None, alias='runId')
-    script: str | None = Field(None)
-    state: str = Field(...)
-
-class ScriptExecutionDtoVariant1(WireModel):
-    current_line: int | None = Field(None)
-    last_line: int | None = Field(None)
-    outcome: ScriptOutcomeDto | None = Field(None)
-    state: Literal['running'] = Field(...)
-
-class ScriptExecutionDtoVariant2(WireModel):
-    current_line: int | None = Field(None)
-    last_line: int | None = Field(None)
-    outcome: ScriptOutcomeDto = Field(...)
-    state: Literal['stopped'] = Field(...)
-
-class ScriptExecutionDto(RootModel['ScriptExecutionDtoVariant1 | ScriptExecutionDtoVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptExecutionOutcomeVariant1(WireModel):
-    message: str | None = Field(None)
-    status: Literal['success'] = Field(...)
-
-class ScriptExecutionOutcomeVariant2(WireModel):
-    kind: str = Field(...)
-    message: str = Field(...)
-    status: Literal['error'] = Field(...)
-
-class ScriptExecutionOutcome(RootModel['ScriptExecutionOutcomeVariant1 | ScriptExecutionOutcomeVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptOutcomeDtoVariant1(WireModel):
-    message: str | None = Field(None)
-    status: Literal['success'] = Field(...)
-
-class ScriptOutcomeDtoVariant2(WireModel):
-    kind: ScriptErrorKindDto = Field(...)
-    message: str = Field(...)
-    status: Literal['error'] = Field(...)
-
-class ScriptOutcomeDto(RootModel['ScriptOutcomeDtoVariant1 | ScriptOutcomeDtoVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptRunOutcomeVariant1(WireModel):
-    message: str | None = Field(None)
-    status: Literal['success'] = Field(...)
-
-class ScriptRunOutcomeVariant2(WireModel):
-    kind: ScriptErrorKind = Field(...)
-    message: str = Field(...)
-    status: Literal['error'] = Field(...)
-
-class ScriptRunOutcome(RootModel['ScriptRunOutcomeVariant1 | ScriptRunOutcomeVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptRunRequest(WireModel):
-    idempotency_key: str | None = Field(None, alias='idempotencyKey')
-    script: str = Field(...)
-
-class ScriptRunResponseVariant1(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['running'] = Field(...)
-
-class ScriptRunResponseVariant2(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['succeeded'] = Field(...)
-
-class ScriptRunResponseVariant3(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['failed'] = Field(...)
-
-class ScriptRunResponseVariant4(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['cancelled'] = Field(...)
-
-class ScriptRunResponseVariant5(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['halted'] = Field(...)
-
-class ScriptRunResponse(RootModel['ScriptRunResponseVariant1 | ScriptRunResponseVariant2 | ScriptRunResponseVariant3 | ScriptRunResponseVariant4 | ScriptRunResponseVariant5']):
-    model_config = ConfigDict(frozen=True)
 
 class SectionObservation(WireModel):
     dirty_since: datetime | None = Field(None)
@@ -3780,15 +3649,6 @@ RuntimeWildlifeSpeciesDto.model_rebuild()
 RuntimeWildlifeSystemDto.model_rebuild()
 SalvageData.model_rebuild()
 SayRequest.model_rebuild()
-ScriptErrorKind.model_rebuild()
-ScriptErrorKindDto.model_rebuild()
-ScriptExecution.model_rebuild()
-ScriptExecutionDto.model_rebuild()
-ScriptExecutionOutcome.model_rebuild()
-ScriptOutcomeDto.model_rebuild()
-ScriptRunOutcome.model_rebuild()
-ScriptRunRequest.model_rebuild()
-ScriptRunResponse.model_rebuild()
 SectionObservation.model_rebuild()
 SellRequest.model_rebuild()
 ServiceTransferRequest.model_rebuild()

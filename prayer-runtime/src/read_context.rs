@@ -31,12 +31,9 @@ pub struct WorldReadState {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ExecutionRuntimeState {
-    pub script_mined_by_item: Arc<HashMap<String, i64>>,
-    pub script_stored_by_item: Arc<HashMap<String, i64>>,
-}
+pub struct ExecutionRuntimeState {}
 
-/// Borrowed inputs for PrayerLang, policies, and focused planners.
+/// Borrowed inputs for action orchestration and focused planners.
 #[derive(Clone, Copy)]
 pub struct ExecutionReadContext<'a> {
     pub bot: &'a BotState,

@@ -14,8 +14,8 @@ test("reads generated fleet location fields", () => {
   assert.deepEqual(fleetLocation(entry({ location: { system_id: "sol", poi_id: "earth" }, modules: [] })), { systemId: "sol", poiId: "earth" });
 });
 
-test("a terminal script record does not leave an explorer permanently busy", () => {
+test("transit and active route mark an explorer unavailable", () => {
   const state = { location: { system_id: "sol" }, modules: [] };
-  assert.equal(isAvailableForExplore({ ...entry(state), script_execution: { id: "old", state: "stopped" } } as never), true);
-  assert.equal(isAvailableForExplore({ ...entry(state), script_execution: { id: "active", state: "running" } } as never), false);
+  assert.equal(isAvailableForExplore(entry(state)), true);
+  assert.equal(isAvailableForExplore({ ...entry(state), in_transit: true } as never), false);
 });

@@ -1,14 +1,14 @@
 import { actions as commands, go } from "@prayer/sdk";
 import { identities, restoreIdentities } from "./identities.js";
-import type { ActionRun, Prayer, ScriptRun } from "@prayer/sdk";
+import type { ActionRun, Prayer } from "@prayer/sdk";
 import { JOB_DEFINITIONS } from "./definitions.js";
-import { scriptFor } from "./scripts.js";
+import { actionsFor } from "./actions.js";
 import { JobRunStore } from "./store.js";
 import { ACTIVE_JOB_STATUSES, type JobRun, type ChildIntent } from "./types.js";
 import { parseJobConfig } from "./validation.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 
-type Turn = { pollMs?: number; name: string; render: typeof scriptFor };
+type Turn = { pollMs?: number; name: string; render: typeof actionsFor };
 const claims = (run: JobRun) => [...new Set([...run.config.botIds, ...(run.helpers ?? []), ...Object.keys(run.botStates).filter((id) => held(run, id))])];
 const held = (run: JobRun, id: string) => {
   const state = run.botStates[id];
@@ -19,18 +19,18 @@ type StopMode = "after_current" | "halt_now";
 type ActiveProcess = {
   children: Map<string, Promise<unknown>>;
   controller: AbortController;
-  handles: Map<string, ScriptRun | ActionRun>;
+  handles: Map<string, ActionRun>;
   stopSettled?: Promise<void>;
 };
 
 export class JobSupervisor {
-  private turn: Turn = { name: "initial", render: scriptFor };
+  private turn: Turn = { name: "initial", render: actionsFor };
   private generation = 1;
   get revision() {
     return { generation: this.generation, name: this.turn.name };
   }
   async selectProfile(expected: number, name: "standard" | "patient") {
-    return this.replaceTurn(expected, async () => ({ name, render: scriptFor, pollMs: name === "patient" ? 2000 : 500 }), 2000);
+    return this.replaceTurn(expected, async () => ({ name, render: actionsFor, pollMs: name === "patient" ? 2000 : 500 }), 2000);
   }
   async replaceTurn(expected: number, prepare: () => Promise<Turn>, budgetMs: number) {
     const deadline = performance.now() + budgetMs;
@@ -40,13 +40,13 @@ export class JobSupervisor {
         setTimeout(() => reject(new Error("late candidate")), budgetMs).unref();
       }),
     ]);
-    const probe = candidate.render({ kind: "script", botIds: ["sample"], script: "wait 1;" });
+    const probe = candidate.render({ kind: "navigate", botIds: ["sample"], destination: "poi-1" });
     if (
       !candidate.name ||
       !Number.isSafeInteger(candidate.pollMs ?? 500) ||
       (candidate.pollMs ?? 500) < 100 ||
       (candidate.pollMs ?? 500) > 15000 ||
-      !probe.trim() ||
+      probe.length === 0 ||
       performance.now() >= deadline ||
       this.generation !== expected
     )
@@ -169,7 +169,7 @@ export class JobSupervisor {
       pending.map(async (id) => {
         const state = run.botStates[id]!;
         const child = state.child;
-        const kind = child?.kind ?? state.prayerRunKind ?? "script";
+        const kind = "actions" as const;
         const options = { followRecovery: true };
         if (child?.submitted === false && !child.runId && !state.prayerRunId) {
           child.status = "rejected";
@@ -184,7 +184,7 @@ export class JobSupervisor {
         if (!original) throw new Error("No original receipt available");
         const bot = await this.prayer.bot(id, options);
         if (bot.id !== id) throw new Error("bot identity changed");
-        const handle = kind === "actions" ? await bot.actionRun(original, options) : await bot.scriptRun(original, options);
+        const handle = await bot.actionRun(original, options);
         if (handle.id !== original || handle.snapshot.botId !== id) throw new Error("child identity changed");
         if (run.stopMode === "halt_now" && handle.snapshot.status === "running") {
           // A lost cancellation response is followed only by reads.
@@ -305,17 +305,14 @@ export class JobSupervisor {
             if (!state || !held(run, id)) return;
             if (run.stopRequestedAt && !state.prayerRunId) throw new Error("stopped before receipt was recorded");
             if (state.child?.kind === "actions") {
-              await this.executePluginActions(run, process, id, state.child.payload as Exclude<ChildIntent["payload"], string>, {
+              await this.executePluginActions(run, process, id, state.child.payload, {
                 idempotencyKey: state.child.key,
               });
-            } else if (state.child?.kind === "script") {
-              await this.runScript(run, process, id, run.config);
             } else if (state.prayerRunId) {
               const options = { signal: process.controller.signal, followRecovery: true };
               const bot = await this.prayer.bot(id, options);
               if (bot.id !== id) throw new Error("legacy bot identity changed");
-              const child =
-                state.prayerRunKind === "actions" ? await bot.actionRun(state.prayerRunId, options) : await bot.scriptRun(state.prayerRunId, options);
+              const child = await bot.actionRun(state.prayerRunId, options);
               if (child.snapshot.botId !== id || child.id !== state.prayerRunId) throw new Error("legacy child identity changed");
               const result = await child.wait(options);
               if (result.progress?.disposition === "reconcile") throw new Error("legacy child incomplete");
@@ -371,7 +368,7 @@ export class JobSupervisor {
             return child;
           },
         });
-      else if (JOB_DEFINITIONS.some((definition) => definition.kind === run.kind)) await this.runScripts(run, process, recovering);
+      else if (JOB_DEFINITIONS.some((definition) => definition.kind === run.kind)) await this.runBuiltInActions(run, process, recovering);
       else throw new Error(`plugin for job kind '${run.kind}' is unavailable`);
       await Promise.all(process.children.values());
       await process.stopSettled;
@@ -398,7 +395,7 @@ export class JobSupervisor {
       );
     }
   }
-  private async runScripts(run: JobRun, process: ActiveProcess, recovering: boolean) {
+  private async runBuiltInActions(run: JobRun, process: ActiveProcess, recovering: boolean) {
     const previousFailure =
       recovering && run.config.botIds.some((id) => run.botStates[id]?.child?.status === "rejected" || run.botStates[id]?.status === "failed");
     const ids = recovering
@@ -412,14 +409,14 @@ export class JobSupervisor {
           run.kind === "mine"
             ? { ...run.config, quantity: Math.floor(quantity / run.config.botIds.length) + (index < quantity % run.config.botIds.length ? 1 : 0) }
             : run.config;
-        await this.runScript(run, process, botId, config);
+        await this.runBuiltInAction(run, process, botId, config);
       }),
     );
     const failed = results.find((result) => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
     if (previousFailure) throw new Error("a previous child failed");
   }
-  private async runScript(run: JobRun, process: ActiveProcess, botId: string, config: JobRun["config"]) {
+  private async runBuiltInAction(run: JobRun, process: ActiveProcess, botId: string, config: JobRun["config"]) {
     const state = run.botStates[botId]!;
     const signal = process.controller.signal;
     const bot = state.prayerRunId
@@ -428,9 +425,9 @@ export class JobSupervisor {
     if (bot.id !== botId) throw new Error("bot identity changed");
     const turn = this.turn;
     const child: ChildIntent = state.child ?? {
-      kind: "script",
+      kind: "actions",
       botId,
-      key: `${run.id}:${botId}:script`,
+      key: `${run.id}:${botId}:actions`,
       payload: turn.render(config),
       servingRevision: turn.name,
       pollMs: turn.pollMs ?? 500,
@@ -438,7 +435,7 @@ export class JobSupervisor {
       runId: state.prayerRunId,
       submitted: Boolean(state.prayerRunId),
     };
-    if (child.kind !== "script" || typeof child.payload !== "string") throw new Error("wrong child kind");
+    if (child.kind !== "actions") throw new Error("wrong child kind");
     if (!state.child) run.servingRevision = turn.name;
     if (!child.runId) {
       signal.throwIfAborted();
@@ -448,8 +445,8 @@ export class JobSupervisor {
     signal.throwIfAborted();
     if (!this.store.ownsLease) throw new Error("Job store writer lease required");
     const handle = child.runId
-      ? await bot.scriptRun(child.runId, { signal, followRecovery: true })
-      : await bot.reattachScript(child.key, child.payload, { signal, followRecovery: true });
+      ? await bot.actionRun(child.runId, { signal, followRecovery: true })
+      : await bot.reattachActions(child.key, child.payload, { signal, followRecovery: true });
     await this.settle(run, process, child, handle);
     run.summary["completed"] = Number(run.summary["completed"] ?? 0) + 1;
     await this.setBot(run, botId, { status: "succeeded" });
@@ -491,8 +488,7 @@ export class JobSupervisor {
             submitted: false,
           };
     run.servingRevision = child.servingRevision ?? run.servingRevision;
-    if (child.kind !== "actions" || typeof child.payload === "string" || JSON.stringify(child.payload) !== JSON.stringify(actions))
-      throw new Error("conflicting action intent");
+    if (child.kind !== "actions" || JSON.stringify(child.payload) !== JSON.stringify(actions)) throw new Error("conflicting action intent");
     if (child.status === "confirmed" && child.outcome) return structuredClone(child.outcome);
     if (child.status === "rejected") throw new Error("child already rejected");
     await this.setBot(run, botId, { child, prayerRunId: child.runId, prayerRunKind: "actions" });
@@ -512,7 +508,7 @@ export class JobSupervisor {
       : await bot.reattachActions(key, child.payload, { signal, followRecovery: true });
     return this.settle(run, process, child, handle);
   }
-  private async settle<H extends ActionRun | ScriptRun>(run: JobRun, process: ActiveProcess, child: ChildIntent, handle: H): Promise<H["snapshot"]> {
+  private async settle(run: JobRun, process: ActiveProcess, child: ChildIntent, handle: ActionRun): Promise<ActionRun["snapshot"]> {
     const botId = child.botId;
     if (handle.snapshot.botId !== botId || (child.runId && child.runId !== handle.id)) throw new Error("child identity changed");
     process.handles.set(botId, handle);

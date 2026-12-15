@@ -54,9 +54,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     println!("action outcome: {outcome:?}");
 
-    let run = bot.start_script("go station-sol;\ndock;").await?;
-    println!("queued PrayerLang:\n{}", run.prayerlang());
-    println!("script outcome: {:?}", run.wait().await?);
     println!("queue status: {:?}", bot.queue().await?);
 
     sdk.shutdown().await?;

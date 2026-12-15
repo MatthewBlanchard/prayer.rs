@@ -6,8 +6,6 @@ import type { ActionRunResponse, QueueResponse, MarketMovementReserveRequest } f
 export declare function queueFacts(queue: QueueResponse): {
     occupied: boolean;
     confirmedIdle: boolean;
-    scriptRunning: boolean;
-    scriptStopped: boolean;
     idle: boolean;
 };
 type ReceiptReader = Pick<PrayerApi, "getActionRun">;
@@ -24,7 +22,6 @@ export declare function recoverAction(prayer: Prayer, bot: string, key: string, 
 }): Promise<{
     botId: string;
     outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
     progress?: import("./generated/types.js").RunProgress | null;
     runId: string;
     runVersion: number;
@@ -32,7 +29,6 @@ export declare function recoverAction(prayer: Prayer, bot: string, key: string, 
 } | {
     botId: string;
     outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
     progress?: import("./generated/types.js").RunProgress | null;
     runId: string;
     runVersion: number;
@@ -40,7 +36,6 @@ export declare function recoverAction(prayer: Prayer, bot: string, key: string, 
 } | {
     botId: string;
     outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
     progress?: import("./generated/types.js").RunProgress | null;
     runId: string;
     runVersion: number;
@@ -48,7 +43,6 @@ export declare function recoverAction(prayer: Prayer, bot: string, key: string, 
 } | {
     botId: string;
     outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
     progress?: import("./generated/types.js").RunProgress | null;
     runId: string;
     runVersion: number;
@@ -375,7 +369,7 @@ export declare const actions: {
 export {};
 
 // client.d.ts
-import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse } from "./generated/types.js";
+import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection } from "./generated/types.js";
 import type { StateSnapshot } from "./conveniences.js";
 import { type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
@@ -415,7 +409,7 @@ export declare class Prayer {
     private stateCache;
     private constructor();
     static connect(options: TransportOptions): Promise<Prayer>;
-    lookupRun(botId: string, kind: "actions" | "script", key: string, payload: ActionInput | string, options?: RequestOptions): Promise<string | null>;
+    lookupRun(botId: string, kind: "actions", key: string, payload: ActionInput, options?: RequestOptions): Promise<string | null>;
     readiness(options?: RequestOptions): Promise<Readiness>;
     waitForBot(id: string, options?: RequestOptions): Promise<Bot>;
     bots(options?: RequestOptions): Promise<BotSummary[]>;
@@ -440,22 +434,17 @@ export declare class Bot {
     halt(reason?: string, options?: RequestOptions): Promise<void>;
     startActions(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
     reattachActions(key: string, actions: ActionInput, options?: RequestOptions): Promise<ActionRun>;
-    reattachScript(key: string, script: string, options?: RequestOptions): Promise<ScriptRun>;
     /** @deprecated Prefer the explicit `startActions` name. */
     start(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
     actionRun(runId: string, options?: RequestOptions): Promise<ActionRun>;
     execute(actions: ActionInput, options?: ExecuteOptions): Promise<ActionRunResponse>;
-    startScript(script: string, options?: SubmitOptions): Promise<ScriptRun>;
-    scriptRun(runId: string, options?: RequestOptions): Promise<ScriptRun>;
 }
-declare abstract class Run<T extends ActionRunResponse | ScriptRunResponse> {
+declare abstract class Run<T extends ActionRunResponse> {
     protected readonly api: PrayerApi;
     protected current: T;
-    private readonly kind;
     readonly idempotencyKey?: string | undefined;
-    constructor(api: PrayerApi, current: T, kind: "action-runs" | "script-runs", idempotencyKey?: string | undefined);
+    constructor(api: PrayerApi, current: T, idempotencyKey?: string | undefined);
     get id(): string;
-    get prayerlang(): string;
     get snapshot(): T;
     get isTerminal(): boolean;
     get succeeded(): boolean;
@@ -471,12 +460,6 @@ export declare class ActionRun extends Run<ActionRunResponse> {
     get errorMessage(): string | undefined;
     status(options?: RequestOptions): Promise<ActionRunResponse>;
     cancel(reason?: string, options?: RequestOptions): Promise<ActionRunResponse>;
-}
-export declare class ScriptRun extends Run<ScriptRunResponse> {
-    constructor(api: PrayerApi, snapshot: ScriptRunResponse, idempotencyKey?: string);
-    get errorMessage(): string | undefined;
-    status(options?: RequestOptions): Promise<ScriptRunResponse>;
-    cancel(reason?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
 }
 export {};
 
@@ -598,7 +581,7 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
+import type { ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
@@ -631,10 +614,6 @@ export declare class PrayerApi {
     haltBot(botId: string, body?: CancelRequest, options?: RequestOptions): Promise<void>;
     getBotQueue(botId: string, options?: RequestOptions): Promise<QueueResponse>;
     getBotNormalQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
-    getScriptRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
-    startScriptRun(botId: string, body: ScriptRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
-    getScriptRun(botId: string, runId: string, options?: RequestOptions): Promise<ScriptRunResponse>;
-    cancelScriptRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ScriptRunResponse>;
     getFleetFuel(options?: RequestOptions): Promise<FleetFuelReadings>;
     getWatchedMarketBook(body: MarketBookRequest, options?: RequestOptions): Promise<WatchedMarketBook>;
     getMeta(options?: RequestOptions): Promise<Meta>;
@@ -1089,7 +1068,6 @@ export interface ActionRunRequest {
 }
 export type ActionRunResponse = {
     "botId": string;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1097,7 +1075,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1105,7 +1082,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1113,7 +1089,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1121,7 +1096,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1218,8 +1192,6 @@ export interface BotState {
     "owned_ship_details": Array<OwnedShipDetail>;
     "passengers": ActorPassengerState;
     "player": V2GameStatePlayer;
-    "script_mined_by_item": Record<string, number>;
-    "script_stored_by_item": Record<string, number>;
     "ship": V2GameStateShip;
     "skills": Record<string, V2GameStateSkillsValue>;
 }
@@ -2151,7 +2123,6 @@ export interface FleetEntry {
     "in_transit"?: boolean;
     "observed_at"?: string | null;
     "projection"?: Projection;
-    "script_execution"?: ScriptExecution | null;
     "state": BotState;
     "transit_dest_poi"?: string | null;
     "transit_dest_system"?: string | null;
@@ -2318,8 +2289,6 @@ export type JobViewMode = "craft" | "recycle";
 export type JobViewPauseReason = "not_docked" | "damaged" | "under_construction" | "rent_unpaid" | "no_faction_storage" | "storage_full" | "fuel_full" | "no_fuel_bunker" | "mint_cap" | "no_workers" | "owner_unavailable" | "not_active" | "docked" | "moving" | "in_battle" | "no_crew" | "pilot_action" | "cargo_full";
 export type JobViewStatus = "queued" | "active";
 export type LaneOwner = {
-    "kind": "prayer_lang";
-} | {
     "controller_kind": string;
     "kind": "controller";
 } | {
@@ -2757,12 +2726,9 @@ export interface Projection {
 export interface QueueLane {
     "active": boolean;
     "pendingActions": number;
-    "prayerlang": string;
 }
 export interface QueueResponse {
-    "prayerlang": string;
     "scheduler": QueueSnapshot;
-    "scriptExecution"?: ScriptExecutionDto | null;
 }
 export interface QueueSnapshot {
     "generation": number;
@@ -3025,96 +2991,6 @@ export interface SayRequest {
     "content": string;
     "target"?: string | null;
 }
-export type ScriptErrorKind = "runtime" | "user_halt" | "cancelled" | "replaced" | "shutdown" | "runner_exited" | "internal";
-export type ScriptErrorKindDto = "runtime" | "user_halt" | "cancelled" | "replaced" | "shutdown" | "runner_exited" | "internal";
-export interface ScriptExecution {
-    "currentLine"?: number | null;
-    "id": string;
-    "lastLine"?: number | null;
-    "outcome"?: ScriptExecutionOutcome | null;
-    "runId"?: string | null;
-    "script"?: string | null;
-    "state": string;
-}
-export type ScriptExecutionDto = {
-    "current_line"?: number | null;
-    "last_line"?: number | null;
-    "outcome"?: ScriptOutcomeDto | null;
-    "state": "running";
-} | {
-    "current_line"?: number | null;
-    "last_line"?: number | null;
-    "outcome": ScriptOutcomeDto;
-    "state": "stopped";
-};
-export type ScriptExecutionOutcome = {
-    "message"?: string | null;
-    "status": "success";
-} | {
-    "kind": string;
-    "message": string;
-    "status": "error";
-};
-export type ScriptOutcomeDto = {
-    "message"?: string | null;
-    "status": "success";
-} | {
-    "kind": ScriptErrorKindDto;
-    "message": string;
-    "status": "error";
-};
-export type ScriptRunOutcome = {
-    "message"?: string | null;
-    "status": "success";
-} | {
-    "kind": ScriptErrorKind;
-    "message": string;
-    "status": "error";
-};
-export interface ScriptRunRequest {
-    "idempotencyKey"?: string | null;
-    "script": string;
-}
-export type ScriptRunResponse = {
-    "botId": string;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "running";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "succeeded";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "failed";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "cancelled";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "halted";
-};
 export interface SectionObservation {
     "dirty_since"?: string | null;
     "observed_at"?: string | null;

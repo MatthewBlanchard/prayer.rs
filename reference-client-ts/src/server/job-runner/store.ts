@@ -66,7 +66,8 @@ export class JobRunStore {
                 child.botId !== id ||
                 !child.payload ||
                 (state.prayerRunId && child.runId !== state.prayerRunId) ||
-                (child.kind === "script") !== (typeof child.payload === "string")))
+                child.kind !== "actions" ||
+                typeof child.payload === "string"))
           ) {
             throw new Error("conflicting child identity");
           }

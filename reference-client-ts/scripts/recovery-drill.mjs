@@ -45,10 +45,8 @@ const defaults = [
   { type: "craft", request: { recipe_id: "sample", quantity: 2, source: null } },
 ];
 assert.equal(await prayer.lookupRun("bot-1", "actions", "defaults", defaults), "defaults");
-assert.equal(await prayer.lookupRun("bot-1", "script", "script", "wait 1;"), "script");
-assert.equal(await prayer.lookupRun("bot-1", "script", "missing", "wait 1;"), null);
+assert.equal(await prayer.lookupRun("bot-1", "actions", "missing", defaults), null);
 const conflict = (error) => error.status === 409;
-await assert.rejects(prayer.lookupRun("bot-1", "script", "script", "wait 2;"), conflict);
 for (const [index, key, value] of [
   [0, "max_price", 1],
   [1, "provide_materials", true],

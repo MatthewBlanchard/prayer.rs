@@ -113,7 +113,7 @@ test("restore original children, legacy helper claims and a lost admission befor
     },
     plugins,
   );
-  const start = (id: string) => supervisor.start({ kind: "script", script: "wait 1;" }, { id: "other", name: "other", botIds: [id] });
+  const start = (id: string) => supervisor.start({ kind: "navigate", destination: "poi-1" }, { id: "other", name: "other", botIds: [id] });
   await assert.rejects(start("a"), /restored/);
   await supervisor.recover();
   await assert.rejects(start("b"), /locked/);
@@ -138,7 +138,7 @@ test("one job writer and forward-only turn rollback", async () => {
   try {
     await assert.rejects(new JobRunStore(file).claim(), /EADDRINUSE/);
     const supervisor = new JobSupervisor({} as Prayer, store, () => {});
-    const turn = (name: string) => async () => ({ name, render: () => "wait 1;" });
+    const turn = (name: string) => async () => ({ name, render: () => [{ type: "wait" as const, request: { ticks: 1 } }] });
     const results = await Promise.allSettled([supervisor.replaceTurn(1, turn("one"), 1000), supervisor.replaceTurn(1, turn("two"), 1000)]);
     assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
     await assert.rejects(
@@ -164,8 +164,8 @@ async function syntheticRun() {
     id: "active",
     squadId: "s",
     squadName: "sample",
-    kind: "script",
-    config: { kind: "script", script: "wait 1;", botIds: ["a", "b"] },
+    kind: "navigate",
+    config: { kind: "navigate", destination: "poi-1", botIds: ["a", "b"] },
     status: "running",
     phase: "running",
     createdAt: now,
@@ -174,14 +174,21 @@ async function syntheticRun() {
     events: [],
     summary: {},
     botStates: {
-      a: { botId: "a", updatedAt: now, status: "failed", prayerRunId: "prior", prayerRunKind: "script" },
+      a: { botId: "a", updatedAt: now, status: "failed", prayerRunId: "prior", prayerRunKind: "actions" },
       b: {
         botId: "b",
         updatedAt: now,
         status: "running",
         prayerRunId: "original",
-        prayerRunKind: "script",
-        child: { kind: "script", botId: "b", key: "key", payload: "wait 1;", status: "running", runId: "original" },
+        prayerRunKind: "actions",
+        child: {
+          kind: "actions",
+          botId: "b",
+          key: "key",
+          payload: [{ type: "go", request: { destination: { kind: "identifier", value: "poi-1" } } }],
+          status: "running",
+          runId: "original",
+        },
       },
     },
   };
@@ -225,7 +232,7 @@ for (const mode of ["failed sibling", "cold halt", "live halt"]) {
           throw new Error("lost cancellation reply");
         }
         if (init?.method === "POST") posts++;
-        assert.ok(path.endsWith("/script-runs/original"), path);
+        assert.ok(path.endsWith("/action-runs/original"), path);
         if (++reads === 1) throw new Error("maintenance");
         started();
         return Response.json({ botId: "b", runId: "original", status: mode === "failed sibling" ? "succeeded" : cancels ? "cancelled" : "running" });
@@ -318,13 +325,13 @@ test("stopped child with a lost reply looks up the original key without another 
       if (init?.method === "POST") posts++;
       if (path.endsWith("/meta")) return Response.json({ apiVersion: "1.0" });
       if (path.endsWith("/bots")) return Response.json([{ botId: "a" }, { botId: "b" }]);
-      if (path.endsWith("/script-run-receipt")) {
+      if (path.endsWith("/action-run-receipt")) {
         lookups++;
         assert.equal(new Headers(init?.headers).get("idempotency-key"), "key");
         return Response.json({ botId: "b", runId: "original", intentVerified: true });
       }
       if (path.endsWith("/bots/b")) return Response.json({ botId: "b", connection: "connected" });
-      assert.ok(path.endsWith("/script-runs/original"));
+      assert.ok(path.endsWith("/action-runs/original"));
       return Response.json({ botId: "b", runId: "original", status: "succeeded" });
     },
   });
@@ -336,7 +343,7 @@ test("stopped child with a lost reply looks up the original key without another 
   assert.deepEqual([lookups, posts], [1, 0]);
 });
 
-for (const kind of ["script", "actions"] as const)
+for (const kind of ["actions"] as const)
   for (const conflict of [true, false]) {
     test(kind + " stopped after lost submission checks exact intent " + (conflict ? "conflict" : "match"), { timeout: 5000 }, async () => {
       const { run, store, file, publish, done } = await syntheticRun();
@@ -351,7 +358,7 @@ for (const kind of ["script", "actions"] as const)
         botId: "b",
         key: "same",
         submitted: true,
-        payload: kind === "script" ? "wait 1;" : { type: "wait", request: { ticks: 1 } },
+        payload: { type: "wait", request: { ticks: 1 } },
         status: "reserved",
       };
       await store.put(run);
@@ -370,10 +377,7 @@ for (const kind of ["script", "actions"] as const)
           if (route.endsWith("-receipt")) {
             lookups++;
             assert.equal(init?.method, "QUERY");
-            assert.deepEqual(
-              JSON.parse(String(init?.body)),
-              kind === "script" ? { script: "wait 1;" } : { actions: [{ type: "wait", request: { ticks: 1 } }] },
-            );
+            assert.deepEqual(JSON.parse(String(init?.body)), { actions: [{ type: "wait", request: { ticks: 1 } }] });
             if (conflict) return Response.json({ error: { code: "idempotency_conflict", message: "conflict", retryable: false } }, { status: 409 });
             return Response.json({ botId: "b", runId: "existing", intentVerified: true });
           }
@@ -393,7 +397,7 @@ for (const kind of ["script", "actions"] as const)
       if (conflict) {
         assert.equal(reads, 0);
         assert.equal(final.botStates.b?.child?.status, "reserved");
-        await assert.rejects(supervisor.start({ kind: "script", script: "wait 1;" }, { id: "other", name: "other", botIds: ["b"] }), /locked/);
+        await assert.rejects(supervisor.start({ kind: "navigate", destination: "poi-1" }, { id: "other", name: "other", botIds: ["b"] }), /locked/);
       } else assert.equal(final.botStates.b?.child?.status, "rejected");
     });
   }
@@ -478,7 +482,7 @@ test("helper aliases and stable IDs share a claim across admission, cold restore
   const runner = new JobSupervisor(prayer, store, publish, plugins);
   await runner.recover();
   await ready;
-  const start = (id: string) => runner.start({ kind: "script", script: "wait 1;" }, { id: "s", name: "s", botIds: [id] });
+  const start = (id: string) => runner.start({ kind: "navigate", destination: "poi-1" }, { id: "s", name: "s", botIds: [id] });
   await Promise.all(["Helper", "b", "HELPER"].map((id) => assert.rejects(start(id), /locked/)));
   const cold = new JobRunStore(file);
   await cold.load();
@@ -617,7 +621,7 @@ test("restore legacy squad and helper names against pinned owners before admitti
     assert.deepEqual(runner.getRun(run.id)?.helpers, ["c"]);
     assert.equal(runner.canWatch("b"), false);
     assert.equal(await runner.watchFuel("b", "base"), undefined);
-    await assert.rejects(runner.start({ kind: "script", script: "wait 1;" }, { id: "group", name: "group", botIds: ["b"] }), /locked/);
+    await assert.rejects(runner.start({ kind: "navigate", destination: "poi-1" }, { id: "group", name: "group", botIds: ["b"] }), /locked/);
     assert.equal(queries, 1);
   } finally {
     await cold.close();
@@ -641,7 +645,7 @@ test("concurrent new alias and canonical starts reserve once, even when the name
           { botId: "b", name: renamed ? "Alpha" : "Beta" },
         ]);
       if (path.endsWith("/bots/a")) return Response.json({ botId: "a", connection: "connected" });
-      assert.ok(path.endsWith("/bots/a/script-runs"));
+      assert.ok(path.endsWith("/bots/a/action-runs"));
       assert.equal(init?.method, "POST");
       starts++;
       await gate;
@@ -650,7 +654,7 @@ test("concurrent new alias and canonical starts reserve once, even when the name
   });
   const runner = new JobSupervisor(prayer, store, publish);
   await runner.recover();
-  const start = (id: string) => runner.start({ kind: "script", script: "wait 1;" }, { id: "group", name: "group", botIds: [id] });
+  const start = (id: string) => runner.start({ kind: "navigate", destination: "poi-1" }, { id: "group", name: "group", botIds: [id] });
   const attempts = await Promise.allSettled([start(" alpha "), start("a")]);
   assert.equal(attempts.filter((a) => a.status === "fulfilled").length, 1);
   renamed = true;
@@ -686,7 +690,7 @@ for (const changed of [true, false])
           ]);
         if (path.endsWith("/bots/b") || path.endsWith("/bots/c")) return Response.json({ botId: changed ? "c" : "b", connection: "connected" });
         if (changed) return Response.json({ error: { message: "missing", code: "not_found", retryable: false } }, { status: 404 });
-        assert.ok(path.endsWith("/bots/b/script-runs/original"));
+        assert.ok(path.endsWith("/bots/b/action-runs/original"));
         return Response.json({ botId: "b", runId: "original", status: "succeeded" });
       },
     });
@@ -704,7 +708,7 @@ for (const changed of [true, false])
     assert.ok(requests.every((method) => method === "GET"));
   });
 
-for (const kind of ["actions", "script"] as const)
+for (const kind of ["actions"] as const)
   test(kind + " admission conflict racing halt never reaches the other run", async () => {
     const { run, store, done, publish } = await syntheticRun();
     run.config.botIds = ["b"];
@@ -712,7 +716,7 @@ for (const kind of ["actions", "script"] as const)
     const state = run.botStates.b!;
     delete state.prayerRunId;
     state.prayerRunKind = kind;
-    state.child = { kind, botId: "b", key: "shared", payload: kind === "actions" ? { type: "dock" } : "wait 1;", submitted: true, status: "reserved" };
+    state.child = { kind, botId: "b", key: "shared", payload: { type: "dock" }, submitted: true, status: "reserved" };
     if (kind === "actions") {
       run.pluginId = "original";
       run.kind = "sample";

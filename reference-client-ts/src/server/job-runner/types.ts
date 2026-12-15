@@ -20,8 +20,8 @@ export type ChildIntent = {
   outcome?: import("@prayer/sdk").ActionRun["snapshot"];
   key: string;
   botId: string;
-  kind: "actions" | "script";
-  payload: import("@prayer/sdk").ActionInput | string;
+  kind: "actions";
+  payload: import("@prayer/sdk").ActionInput;
   runId?: string;
   status: "reserved" | "running" | "confirmed" | "reconcile" | "rejected";
   progress?: import("@prayer/sdk").ActionRun["progress"];
@@ -33,7 +33,7 @@ export type JobBotRunState = {
   status: string;
   currentWork?: string;
   prayerRunId?: string;
-  prayerRunKind?: "script" | "actions";
+  prayerRunKind?: "actions";
   movementId?: string;
   lastError?: string;
   consecutiveFailures?: number;

@@ -166,8 +166,6 @@ impl RuntimeService {
         let previous = &s.actor.observed;
         bot.last_mined = previous.last_mined.clone();
         bot.last_stored = previous.last_stored.clone();
-        bot.script_mined_by_item = previous.script_mined_by_item.clone();
-        bot.script_stored_by_item = previous.script_stored_by_item.clone();
         bot.mission_complete = previous.mission_complete.clone();
         bot.own_buy_orders = previous.own_buy_orders.clone();
         bot.own_sell_orders = previous.own_sell_orders.clone();

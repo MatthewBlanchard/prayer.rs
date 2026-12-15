@@ -820,9 +820,7 @@ impl RuntimeService {
             } => (result, state_after, false, message, None),
             CommandOutcome::SoftError(err) => {
                 let err_string = err.to_string();
-                let message = session
-                    .engine
-                    .render_runtime_error(format!("error: {err_string}"));
+                let message = format!("error: {err_string}");
                 debug!(error = %err_string, "step operation error");
                 (
                     EngineExecutionResult {
@@ -992,48 +990,16 @@ impl RuntimeService {
     }
 
     /// Run script loop until completion, halt, or error, sleeping through wait ticks.
-    pub async fn execute_script(&self, id: Uuid) -> Result<ExecuteScriptResponse, SdkError> {
-        self.execute_registered_script_run(id, "api execute", true)
-            .await
-    }
-
-    /// Run script loop until completion, halt, error, or a paused tick.
-    pub async fn execute_script_until_pause(
-        &self,
-        id: Uuid,
-    ) -> Result<ExecuteScriptResponse, SdkError> {
-        self.execute_registered_script_run(id, "api execute until pause", false)
-            .await
-    }
-
-    pub async fn execute_script_with_wait_policy(
+    pub async fn execute_action_loop(
         &self,
         id: Uuid,
         poll_across_waits: bool,
-    ) -> Result<ExecuteScriptResponse, SdkError> {
+    ) -> Result<ActionLoopSummary, SdkError> {
         let mut steps_executed = 0usize;
         let mut error: Option<String> = None;
         let mut halt_message: Option<String> = None;
         let mut halt_rx = self.script_halt_receiver(id).await;
-        debug!("script run started");
-
-        let (state_before, script_claim) = {
-            let session = self.get_session(id).await?;
-            let session = session.lock().await;
-            let script_claim = session.engine.normal_lane_claim().filter(|claim| {
-                matches!(claim.owner, prayer_scheduler::QueueOwner::PrayerLang { .. })
-            });
-            let state = if session.has_state {
-                let knowledge = self.knowledge_state.read();
-                Some(ScriptDiffSnapshot::from_scopes(
-                    &session.actor.observed,
-                    &knowledge,
-                ))
-            } else {
-                None
-            };
-            (state, script_claim)
-        };
+        debug!("action run loop started");
 
         loop {
             let step = match self.execute_step_inner(id, halt_rx.as_mut()).await {
@@ -1043,7 +1009,7 @@ impl RuntimeService {
                     let session = self.get_session(id).await?;
                     session.lock().await.engine.fail_action_run(msg.clone())?;
                     self.persist_required(id).await?;
-                    debug!(step = steps_executed, error = %msg, "script loop engine error");
+                    debug!(step = steps_executed, error = %msg, "action loop engine error");
                     error = Some(msg);
                     break;
                 }
@@ -1056,7 +1022,7 @@ impl RuntimeService {
                 debug!(
                     step = steps_executed,
                     halted = step.halted,
-                    "script loop finished: no command to execute"
+                    "action loop finished: no command to execute"
                 );
                 break;
             }
@@ -1075,9 +1041,10 @@ impl RuntimeService {
                 }
                 debug!(
                     step = steps_executed,
-                    error = step.error.as_deref().unwrap_or("(none)"),
+                    halted = step.halted,
+                    error = error.as_deref().unwrap_or("(none)"),
                     message = step.result_message.as_deref().unwrap_or("(no message)"),
-                    "script loop stopped"
+                    "action loop stopped"
                 );
                 break;
             }
@@ -1086,7 +1053,7 @@ impl RuntimeService {
                     debug!(
                         step = steps_executed,
                         message = step.result_message.as_deref().unwrap_or("(no message)"),
-                        "script loop paused"
+                        "action loop paused"
                     );
                     break;
                 }
@@ -1095,7 +1062,7 @@ impl RuntimeService {
                     step = steps_executed,
                     delay_ms = delay.as_millis(),
                     message = step.result_message.as_deref().unwrap_or("(no message)"),
-                    "script loop waiting"
+                    "action loop waiting"
                 );
                 if let Some(rx) = halt_rx.as_mut() {
                     if *rx.borrow() {
@@ -1121,50 +1088,38 @@ impl RuntimeService {
             steps_executed,
             had_error = error.is_some(),
             halted = halt_message.is_some(),
-            "script run finished"
+            "action run loop finished"
         );
 
         let (snapshot, completed) = {
             let session = self.get_session(id).await?;
             let session = session.lock().await;
             let snapshot = session.engine.snapshot();
-            // A script produces work lazily. An idle scheduler or another
-            // batch's receipt says nothing about its terminal state.
-            let completed = if let Some(claim) = script_claim {
-                snapshot.is_finished && session.engine.normal_lane_claim().as_ref() != Some(&claim)
-            } else {
-                snapshot.is_finished
-                    || matches!(
-                        session.engine.action_run_outcome(),
-                        Some(
-                            prayer_runtime::execution::ActionBatchOutcome::Succeeded
-                                | prayer_runtime::execution::ActionBatchOutcome::Queued { .. }
-                        )
+            let completed = snapshot.is_finished
+                || matches!(
+                    session.engine.action_run_outcome(),
+                    Some(
+                        prayer_runtime::execution::ActionBatchOutcome::Succeeded
+                            | prayer_runtime::execution::ActionBatchOutcome::Queued { .. }
                     )
-            };
+                );
             (snapshot, completed)
         };
-        let diff = {
-            let session = self.get_session(id).await?;
-            let session = session.lock().await;
-            if session.has_state {
-                state_before.as_ref().map(|before| {
-                    let knowledge = self.knowledge_state.read();
-                    let after =
-                        ScriptDiffSnapshot::from_scopes(&session.actor.observed, &knowledge);
-                    compute_script_diff(before, &after, snapshot.is_halted)
-                })
-            } else {
-                None
-            }
-        };
-        Ok(ExecuteScriptResponse {
+        Ok(ActionLoopSummary {
             steps_executed,
             halted: snapshot.is_halted,
             completed,
             error,
             halt_message,
-            diff,
         })
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ActionLoopSummary {
+    pub steps_executed: usize,
+    pub halted: bool,
+    pub completed: bool,
+    pub error: Option<String>,
+    pub halt_message: Option<String>,
 }

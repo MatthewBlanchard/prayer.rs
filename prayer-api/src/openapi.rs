@@ -107,13 +107,6 @@ pub fn openapi_v1() -> Value {
     receipt["responses"]["401"] = errors["401"].clone();
     receipt["responses"]["422"] = errors["422"].clone();
     receipt["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1}}]);
-    let mut script_receipt = receipt.clone();
-    script_receipt["operationId"] = json!("getScriptRunReceipt");
-    script_receipt["summary"] = json!("Look up the original script run by key");
-    paths.insert(
-        "/api/v1/bots/{botId}/script-run-receipt".into(),
-        json!({"get":script_receipt}),
-    );
     paths.insert(
         "/api/v1/bots/{botId}/action-run-receipt".into(),
         json!({"get":receipt}),
@@ -129,18 +122,6 @@ pub fn openapi_v1() -> Value {
     paths.insert(
         "/api/v1/bots/{botId}/action-runs/{runId}/cancel".into(),
         json!({"post":optional_request_operation("cancelActionRun", "Cancel typed action run", "CancelRequest", "ActionRunResponse")}),
-    );
-    paths.insert(
-        "/api/v1/bots/{botId}/script-runs".into(),
-        json!({"post":run_submit("startScriptRun", "Submit PrayerLang run", "ScriptRunRequest", "ScriptRunResponse", errors.clone())}),
-    );
-    paths.insert(
-        "/api/v1/bots/{botId}/script-runs/{runId}".into(),
-        json!({"get":operation("getScriptRun", "Read PrayerLang run", "ScriptRunResponse")}),
-    );
-    paths.insert(
-        "/api/v1/bots/{botId}/script-runs/{runId}/cancel".into(),
-        json!({"post":optional_request_operation("cancelScriptRun", "Cancel PrayerLang run", "CancelRequest", "ScriptRunResponse")}),
     );
     paths.insert("/api/v1/admin/virtual-orders".into(), json!({
         "get": operation("listVirtualOrders", "List virtual market orders", "VirtualOrderList"),
@@ -284,11 +265,9 @@ fn schemas() -> Value {
     insert_schema::<crate::contracts::V1CancelRequest>(&mut schemas, "CancelRequest");
     insert_schema::<crate::contracts::V1ErrorEnvelope>(&mut schemas, "ErrorEnvelope");
     insert_schema::<crate::contracts::V1ActionRunRequest>(&mut schemas, "ActionRunRequest");
-    insert_schema::<crate::contracts::V1ScriptRunRequest>(&mut schemas, "ScriptRunRequest");
     insert_schema::<crate::contracts::ActionRunReceipt>(&mut schemas, "ActionRunReceipt");
     schemas.get_mut("ActionRunReceipt").unwrap()["required"] = json!(["botId", "runId"]);
     insert_schema::<crate::contracts::V1ActionRunResponse>(&mut schemas, "ActionRunResponse");
-    insert_schema::<crate::contracts::V1ScriptRunResponse>(&mut schemas, "ScriptRunResponse");
     insert_schema::<crate::contracts::V1QueueResponse>(&mut schemas, "QueueResponse");
     insert_schema::<prayer_sdk::QueueLaneSnapshot>(&mut schemas, "QueueLane");
     insert_schema::<crate::v1::V1StateResponse>(&mut schemas, "StateResponse");
@@ -401,8 +380,6 @@ fn public_schema_name(name: &str) -> &str {
         "RuntimeInventoryMovementDto" => "MarketMovement",
         "RuntimeInventoryMovementStatusDto" => "MarketMovementStatus",
         "FleetActiveRoute" => "ActiveRoute",
-        "FleetScriptExecution" => "ScriptExecution",
-        "FleetScriptOutcome" => "ScriptExecutionOutcome",
         "OwnedShipInfo" => "OwnedShipDetail",
         "VirtualOrderUse" => "ReservationUse",
         "RuntimeGalaxyCatalogDto" => "GalaxyCatalog",
@@ -470,7 +447,7 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 37);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 33);
         assert_eq!(schema["paths"]["/api/v1/routes/fuel"]["post"]["operationId"], "quoteFuelRoutes");
         assert_eq!(schema["paths"]["/api/v1/fleet/fuel"]["get"]["operationId"], "getFleetFuel");
         assert_eq!(schema["paths"]["/api/v1/bots/{botId}/fresh-state"]["get"]["operationId"], "getFreshState");
@@ -550,33 +527,20 @@ mod tests {
             run_id: "run-1".into(),
             bot_id: "bot-1".into(),
             run_version: 2,
-            prayerlang: "wait 1;".into(),
         };
         let action = crate::contracts::V1ActionRunResponse::Failed {
-            run: identity.clone(),
+            run: identity,
             outcome: prayer_sdk::ActionRunOutcome::Failed {
                 action_index: 0,
                 message: "boom".into(),
             },
         };
-        let script = crate::contracts::V1ScriptRunResponse::Cancelled {
-            run: identity,
-            outcome: prayer_sdk::ScriptRunOutcome::Error {
-                kind: prayer_sdk::ScriptErrorKind::Cancelled,
-                message: "stopped".into(),
-            },
-        };
         let action = serde_json::to_value(action).unwrap();
-        let script = serde_json::to_value(script).unwrap();
         assert_eq!(action["status"], "failed");
         assert_eq!(action["outcome"]["status"], "failed");
         assert_eq!(action["outcome"]["action_index"], 0);
-        assert_eq!(script["status"], "cancelled");
-        assert_eq!(script["outcome"]["status"], "error");
-        assert_eq!(script["outcome"]["kind"], "cancelled");
 
         let schemas = &openapi_v1()["components"]["schemas"];
         assert!(schemas["ActionRunResponse"]["oneOf"].is_array());
-        assert!(schemas["ScriptRunResponse"]["oneOf"].is_array());
     }
 }

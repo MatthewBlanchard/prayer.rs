@@ -39,7 +39,7 @@ export async function restoreIdentities(run: JobRun, fleet: readonly Identity[],
       const options = { signal };
       const bot = await prayer.bot(id, options);
       if (bot.id !== id) throw new Error("reassigned legacy bot identity");
-      const handle = (state.child?.kind ?? state.prayerRunKind) === "actions" ? await bot.actionRun(original, options) : await bot.scriptRun(original, options);
+      const handle = await bot.actionRun(original, options);
       if (handle.id !== original || handle.snapshot.botId !== id) throw new Error("legacy run owner changed");
       evidence.push({ botId: id, name: state.botId });
     }

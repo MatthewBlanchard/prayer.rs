@@ -183,9 +183,6 @@ class Bot:
                                options: RequestOptions | None = None) -> ActionRun:
         return await self.start_actions(actions, idempotency_key=key, options=options)
 
-    async def reattach_script(self, key: str, script: str, *, options: RequestOptions | None = None) -> ScriptRun:
-        return await self.start_script(script, idempotency_key=key, options=options)
-
     async def action_run(self, run_id: str, *, options: RequestOptions | None = None) -> ActionRun:
         raw = await _recover(lambda: self._prayer.advanced.api.get_action_run(self.id, run_id, options=options))
         return ActionRun(self._prayer.advanced.api, _freeze(raw))
@@ -196,17 +193,6 @@ class Bot:
         run = await self.start_actions(actions, idempotency_key=idempotency_key, options=options)
         return await run.wait(poll_interval=poll_interval, options=options)
 
-    async def start_script(self, script: str, *, idempotency_key: str | None = None,
-                           options: RequestOptions | None = None) -> ScriptRun:
-        key = _idempotency_key(idempotency_key)
-        raw = await _recover(lambda: self._prayer.advanced.api.start_script_run(
-            self.id, {"script": script}, idempotency_key=key, options=options))
-        return ScriptRun(self._prayer.advanced.api, _freeze(raw), key)
-
-    async def script_run(self, run_id: str, *, options: RequestOptions | None = None) -> ScriptRun:
-        raw = await _recover(lambda: self._prayer.advanced.api.get_script_run(self.id, run_id, options=options))
-        return ScriptRun(self._prayer.advanced.api, _freeze(raw))
-
 
 class Run(Generic[T]):
     def __init__(self, api: PrayerApi, snapshot: T, idempotency_key: str | None = None) -> None:
@@ -215,8 +201,6 @@ class Run(Generic[T]):
         self.idempotency_key = idempotency_key
     @property
     def id(self) -> str: return str(self._current.get("runId", self._current.get("run_id")))
-    @property
-    def prayerlang(self) -> str: return str(self._current["prayerlang"])
     @property
     def snapshot(self) -> T: return self._current
     @property
@@ -261,18 +245,6 @@ class ActionRun(Run[Mapping[str, Any]]):
         return self._current
     async def cancel(self, reason: str | None = None, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
         self._current = _freeze(await self._api.cancel_action_run(
-            self._current.get("botId", self._current.get("bot_id")), self.id,
-            {"reason": reason} if reason else None, options=options))
-        return self._current
-
-
-class ScriptRun(Run[Mapping[str, Any]]):
-    async def status(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        self._current = _freeze(await self._api.get_script_run(
-            self._current.get("botId", self._current.get("bot_id")), self.id, options=options))
-        return self._current
-    async def cancel(self, reason: str | None = None, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        self._current = _freeze(await self._api.cancel_script_run(
             self._current.get("botId", self._current.get("bot_id")), self.id,
             {"reason": reason} if reason else None, options=options))
         return self._current

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import type { GalaxyMap } from "@prayer/sdk/types";
 import type { SessionLocation, SessionState } from "../SessionsPanel.js";
 import type { BotView } from "./selectors.js";
-import { projectRunningScript, projectSessionLocation } from "./sessionProjection.js";
+import { projectSessionLocation } from "./sessionProjection.js";
 
 function emptyLocation(): SessionLocation {
   return {
@@ -38,7 +38,6 @@ function hydrateSession(bot: BotView, existing?: SessionState): SessionState {
     combatStance: null,
     combatTarget: null,
     battleStartedAt: null,
-    runningScript: null,
     location: emptyLocation(),
     observedPlayers: {},
   };
@@ -60,7 +59,6 @@ function hydrateSession(bot: BotView, existing?: SessionState): SessionState {
     inBattle: bot.inBattle,
     combatStance: bot.combatStance,
     combatTarget: bot.combatTarget,
-    runningScript: projectRunningScript(bot),
     location: projectSessionLocation(bot),
     observedPlayers: bot.observedPlayers,
   };

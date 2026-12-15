@@ -4035,16 +4035,34 @@ async fn state_snapshot_serializes_shared_facility_catalog() {
     assert_eq!(workshop.level, 1);
 }
 
+async fn submit_go_action(service: &RuntimeService, id: Uuid, target: &str) {
+    let run = prayer_actions::RunId(format!("test-go-{target}-{}", Uuid::new_v4()));
+    let claim = service
+        .try_acquire_action_lane(id, run.clone())
+        .await
+        .expect("acquire action lane");
+    service
+        .submit_action_batch(
+            id,
+            &claim,
+            crate::action_envelopes(
+                &run,
+                vec![prayer_actions::Action::Go {
+                    destination: prayer_actions::GoTarget::Identifier(target.into()),
+                }],
+            ),
+        )
+        .await
+        .expect("submit go action");
+}
+
 #[tokio::test]
 async fn script_runner_registry_rejects_duplicate_execute() {
     use crate::SdkError;
 
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
 
     let run_guard = service
         .begin_script_run(id, "startup restore")
@@ -4052,7 +4070,7 @@ async fn script_runner_registry_rejects_duplicate_execute() {
         .expect("begin runner");
 
     let err = service
-        .execute_script(id)
+        .execute_registered_script_run(id, "api execute", true)
         .await
         .expect_err("duplicate execute should fail");
     assert!(matches!(err, SdkError::BadRequest(_)));
@@ -4100,36 +4118,6 @@ async fn script_runner_guard_releases_on_drop() {
 }
 
 #[tokio::test]
-async fn set_script_rejects_active_script_runner_without_replacing_script() {
-    use crate::SdkError;
-
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set original script");
-    let run_guard = service
-        .begin_script_run(id, "startup restore")
-        .await
-        .expect("begin runner");
-
-    let err = service
-        .set_script(id, "go beta;".to_string())
-        .await
-        .expect_err("active runner should prevent replacing script");
-    assert!(matches!(err, SdkError::BadRequest(_)));
-    assert!(err.to_string().contains("startup restore"));
-
-    let session = service.get_session(id).await.expect("session");
-    let session = session.lock().await;
-    assert_eq!(session.current_control_input.as_deref(), Some("go alpha;"));
-
-    drop(session);
-    drop(run_guard);
-}
-
-#[tokio::test]
 async fn engine_snapshot_reports_active_script_runner() {
     let service = RuntimeService::new();
     let id = service.create_session();
@@ -4155,10 +4143,7 @@ async fn engine_snapshot_reports_active_script_runner() {
 async fn engine_snapshot_does_not_report_checkpoint_as_running_without_runner() {
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
     {
         let session = service.get_session(id).await.expect("session");
         let mut session = session.lock().await;
@@ -4228,25 +4213,10 @@ async fn session_summary_returns_not_found_for_unknown_id() {
 }
 
 #[tokio::test]
-async fn set_script_invalid_dsl_returns_error() {
-    use crate::SdkError;
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    let err = service
-        .set_script(id, "INVALID GARBAGE !!!".to_string())
-        .await
-        .expect_err("expected error");
-    assert!(matches!(err, SdkError::Engine(_)));
-}
-
-#[tokio::test]
 async fn halt_clears_execution_without_latching_the_scheduler() {
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
 
     service.halt(id, None).await.expect("halt");
     let snapshot = service.snapshot(id).await.expect("snapshot");
@@ -4259,36 +4229,9 @@ async fn halt_clears_execution_without_latching_the_scheduler() {
     assert!(scheduler.running.is_none());
     assert!(scheduler.pending.is_empty());
 
-    service
-        .set_script(id, "go beta;".to_string())
-        .await
-        .expect("set replacement script without resume");
+    submit_go_action(&service, id, "beta").await;
     let snapshot = service.snapshot(id).await.expect("replacement snapshot");
     assert!(!snapshot.is_halted);
-}
-
-#[tokio::test]
-async fn checkpoint_roundtrip_restores_script() {
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
-
-    let cp = service.execution_checkpoint(id).await.expect("checkpoint");
-    assert!(serde_json::to_string(&cp)
-        .expect("json")
-        .contains("go alpha;"));
-
-    let id2 = service.create_session();
-    service
-        .restore_execution_checkpoint(id2, cp)
-        .await
-        .expect("restore");
-
-    let snap = service.snapshot(id2).await.expect("snapshot");
-    assert!(snap.script.contains("go alpha;"));
 }
 
 #[tokio::test]
@@ -4313,10 +4256,7 @@ async fn checkpoint_restore_preserves_explicit_poi() {
             &WorldState::default(),
         );
     }
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
     let cp = service.execution_checkpoint(id).await.expect("checkpoint");
 
     let id2 = service.create_session();
@@ -4364,10 +4304,16 @@ async fn checkpoint_restore_preserves_explicit_poi() {
 async fn drain_events_clears_after_first_call() {
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
+    {
+        let session = service.get_session(id).await.expect("session");
+        session
+            .lock()
+            .await
+            .engine
+            .decide_next(prayer_runtime::read_context::ExecutionReadContext::default())
+            .expect("decide");
+    }
 
     let events = service.drain_events(id).await.expect("drain");
     assert!(!events.is_empty());

@@ -633,8 +633,6 @@ export default function CraftingPanel({ sessions }: CraftingPanelProps) {
   const usableReadyCount = recipes.filter((recipe) => recipe.hasUsableFacility).length;
   const visibleRecipes = recipes.slice(0, recipeLimit);
   const hiddenRecipeCount = Math.max(0, recipes.length - visibleRecipes.length);
-  const selectedSession = sessions.find((session) => session.sessionHandle === sourceHandle);
-  const scriptBusy = selectedSession?.runningScript?.isRunning === true;
 
   const startCraft = useCallback(
     async (priced: RecipePricing) => {
@@ -810,7 +808,7 @@ export default function CraftingPanel({ sessions }: CraftingPanelProps) {
                       </select>
                       <button
                         className="session-btn"
-                        disabled={!priced.hasUsableFacility || scriptBusy || startingRecipeId === priced.recipe.id}
+                        disabled={!priced.hasUsableFacility || startingRecipeId === priced.recipe.id}
                         onClick={() => void startCraft(priced)}
                       >
                         {startingRecipeId === priced.recipe.id ? "starting" : "craft"}

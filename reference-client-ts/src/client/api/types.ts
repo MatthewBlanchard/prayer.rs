@@ -432,11 +432,6 @@ export type ShipyardModuleLoadoutResult = {
   message: string;
 };
 
-export type ShipyardScriptResult = {
-  succeeded: boolean;
-  message: string;
-};
-
 export type RouteDistanceResult = {
   totalJumps: number | null;
 };
@@ -753,10 +748,4 @@ export type ArbitrageFilterOptions = {
 export type CreditWireResult = {
   succeeded: boolean;
   message: string;
-};
-
-export type GoScriptResult = {
-  succeeded: boolean;
-  message: string;
-  runId?: string;
 };

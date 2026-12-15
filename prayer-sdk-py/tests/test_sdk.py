@@ -125,13 +125,13 @@ async def test_runs_idempotency_polling_and_explicit_cancel() -> None:
         requests.append(request)
         if request.method == "POST" and request.url.path.endswith("action-runs"):
             return response({"runId": "run", "botId": "bot", "status": "running",
-                             "runVersion": 1, "prayerlang": "wait 1;"}, 202)
+                             "runVersion": 1}, 202)
         if request.method == "GET":
             polls += 1
             return response({"runId": "run", "botId": "bot", "status": "succeeded",
-                             "runVersion": 2, "prayerlang": "wait 1;", "outcome": {"status": "ok"}})
+                             "runVersion": 2, "outcome": {"status": "ok"}})
         return response({"runId": "run", "botId": "bot", "status": "cancelled",
-                         "runVersion": 2, "prayerlang": "wait 1;", "outcome": {"reason": "stop"}})
+                         "runVersion": 2, "outcome": {"reason": "stop"}})
     prayer = await Prayer.connect("http://test", client=httpx.AsyncClient(
         transport=httpx.MockTransport(handler)))
     bot = await prayer.bot("miner")

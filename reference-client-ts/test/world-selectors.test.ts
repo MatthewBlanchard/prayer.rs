@@ -122,8 +122,6 @@ const fleet = [
         first_berths_raw: "0/0",
       },
       player: { id: "player-1" },
-      script_mined_by_item: {},
-      script_stored_by_item: {},
       ship: {},
       skills: {},
     },

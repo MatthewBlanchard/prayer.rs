@@ -19,22 +19,6 @@ pub struct SessionInfo {
     pub id: Uuid,
 }
 
-/// Request body for setting scripts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetScriptRequest {
-    /// Raw DSL script.
-    pub script: String,
-}
-
-/// Response body after setting scripts.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SetScriptResponse {
-    /// Normalized script.
-    pub normalized_script: String,
-}
-
 /// Runtime host snapshot DTO.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -45,30 +29,8 @@ pub struct RuntimeHostSnapshotDto {
     pub is_finished: bool,
     /// Active command flag.
     pub has_active_command: bool,
-    /// Current script line.
-    pub current_script_line: Option<usize>,
-    /// Current script.
-    pub current_script: Option<String>,
     /// Latest user-visible command result or halt message, if known.
     pub result_message: Option<String>,
-    /// Active user-visible script frame.
-    pub active_frame: Option<RuntimeActiveFrameDto>,
-}
-
-/// Active user-visible script frame.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeActiveFrameDto {
-    /// User-facing frame kind (`main`).
-    pub kind: String,
-    /// User-facing frame name for named scopes.
-    pub name: Option<String>,
-    /// Runtime frame path.
-    pub path: String,
-    /// Canonical script text for this frame body.
-    pub script: String,
-    /// One-based active line within `script`.
-    pub line: Option<usize>,
 }
 
 /// Active script runner ownership.
@@ -79,58 +41,6 @@ pub struct ScriptRunnerDto {
     pub origin: String,
     /// Runner start timestamp.
     pub started_utc: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ScriptExecutionDto {
-    pub id: Uuid,
-    #[serde(default)]
-    pub run_id: Option<prayer_actions::RunId>,
-    /// Original PrayerLang source submitted for this execution.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    #[serde(flatten)]
-    pub state: ScriptExecutionStateDto,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum ScriptExecutionStateDto {
-    Running {
-        current_line: Option<usize>,
-        last_line: Option<usize>,
-        outcome: Option<ScriptOutcomeDto>,
-    },
-    Stopped {
-        current_line: Option<usize>,
-        last_line: Option<usize>,
-        outcome: ScriptOutcomeDto,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum ScriptOutcomeDto {
-    Success {
-        message: Option<String>,
-    },
-    Error {
-        kind: ScriptErrorKindDto,
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ScriptErrorKindDto {
-    Runtime,
-    UserHalt,
-    Cancelled,
-    Replaced,
-    Shutdown,
-    RunnerExited,
-    Internal,
 }
 
 /// Runtime snapshot response.
@@ -149,8 +59,6 @@ pub struct RuntimeSnapshotResponse {
     pub snapshot: RuntimeHostSnapshotDto,
     /// Authoritative scheduler and producer execution projection.
     pub execution: prayer_runtime::ExecutionSnapshot,
-    /// Canonical script lifecycle and terminal outcome.
-    pub script_execution: Option<ScriptExecutionDto>,
     /// Latest system.
     pub latest_system: Option<String>,
     /// Latest poi.
@@ -1995,8 +1903,6 @@ pub struct SessionSummary {
     pub is_halted: bool,
     /// Active command flag.
     pub has_active_command: bool,
-    /// Current script line.
-    pub current_script_line: Option<usize>,
     /// Latest known system from the projected SpaceMolt state.
     pub latest_system: Option<String>,
     /// Latest known point of interest from the projected SpaceMolt state.
@@ -2040,66 +1946,6 @@ pub struct StepResponse {
     /// halts when this is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-/// Before/after location. Only emitted when system or POI changed.
-/// Values are formatted as "before -> after".
-#[derive(Debug, Clone, Serialize)]
-pub struct ScriptLocationDelta {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub poi: Option<String>,
-}
-
-/// State flags captured around script execution.
-#[derive(Debug, Clone, Serialize)]
-pub struct ScriptDiffFlags {
-    pub docked_before: bool,
-    pub docked_after: bool,
-    pub halted_after: bool,
-}
-
-/// Diff of game state before and after script execution.
-/// Scalar fields use "before -> after" format. Item lists use "item: before -> after" format.
-#[derive(Debug, Clone, Serialize)]
-pub struct ScriptDiff {
-    /// Only present when credits changed. Format: "before -> after".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits: Option<String>,
-    /// Only present when fuel changed. Format: "before -> after".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fuel: Option<String>,
-    /// Only present when system or POI changed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub location: Option<ScriptLocationDelta>,
-    /// Format per entry: "item: before -> after". Empty when nothing changed.
-    pub cargo: Vec<String>,
-    /// Omitted when docking state changed (storage visibility is unreliable across dock/undock).
-    /// Format per entry: "item: before -> after".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub storage: Option<Vec<String>>,
-    pub flags: ScriptDiffFlags,
-}
-
-/// Response body for script execution runs.
-#[derive(Debug, Clone, Serialize)]
-pub struct ExecuteScriptResponse {
-    /// Number of steps executed.
-    pub steps_executed: usize,
-    /// Whether runtime is currently halted.
-    pub halted: bool,
-    /// Whether runtime reached completion (`decide_next == None` while not halted).
-    pub completed: bool,
-    /// Parse or execution error that stopped the run, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// Result message from the step that caused a halt, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub halt_message: Option<String>,
-    /// State diff from before to after execution. Omitted on transport error before any steps ran.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<ScriptDiff>,
 }
 
 /// Response body for event drains.

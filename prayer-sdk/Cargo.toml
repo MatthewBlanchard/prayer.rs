@@ -19,7 +19,6 @@ prayer-api-contracts.workspace = true
 prayer-runtime.workspace = true
 prayer-state.workspace = true
 prayer-actions.workspace = true
-prayer-lang.workspace = true
 prayer-scheduler.workspace = true
 spacemolt-lib-rs = { path = "../spacemolt-lib-rs" }
 serde.workspace = true

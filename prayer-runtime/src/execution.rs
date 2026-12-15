@@ -5,17 +5,13 @@ use prayer_scheduler::{QueueClaim, SchedulerCheckpoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{read_context::ExecutionReadContext, PrayerLangRun};
+use crate::read_context::ExecutionReadContext;
 
 /// One authoritative projection shared by HTTP, UI, and MCP/VFS surfaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionSnapshot {
     pub scheduler: prayer_scheduler::SchedulerSnapshot,
     pub producer: ProducerSnapshot,
-    pub source_prayer: String,
-    pub queue_prayer: String,
-    #[serde(default)]
-    pub normal_queue_prayer: String,
     pub active_continuation: Option<Value>,
 }
 
@@ -84,28 +80,9 @@ pub enum ActionBatchOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "checkpoint", rename_all = "snake_case")]
 pub enum PersistedProducer {
-    PrayerLang(Box<PrayerLangRunCheckpoint>),
+    Idle,
     Controller(ControllerCheckpoint),
     Manual(ManualRunCheckpoint),
-}
-
-impl PersistedExecutionRun {
-    /// Whether a restored PrayerLang producer must be analyzed against fresh state.
-    pub fn needs_prayerlang_reanalysis(&self) -> bool {
-        match &self.producer {
-            PersistedProducer::PrayerLang(checkpoint) => !checkpoint.run.has_analysis(),
-            PersistedProducer::Controller(_) | PersistedProducer::Manual(_) => false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PrayerLangRunCheckpoint {
-    pub schema_version: u32,
-    pub run: PrayerLangRun,
-    pub claim: Option<QueueClaim>,
-    #[serde(default)]
-    pub action_sequence: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,14 +120,7 @@ pub enum ProducerDecision {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProducerSnapshot {
-    PrayerLang {
-        halted: bool,
-        finished: bool,
-        current_source_line: Option<usize>,
-        frame_depth: usize,
-        mined_by_item: std::collections::HashMap<String, i64>,
-        stored_by_item: std::collections::HashMap<String, i64>,
-    },
+    Idle,
     Manual {
         run_id: RunId,
     },

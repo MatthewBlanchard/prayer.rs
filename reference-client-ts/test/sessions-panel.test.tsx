@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import SessionsPanel, { SessionCard, type SessionState } from "../src/client/SessionsPanel.js";
 
-test("sessions panel renders typed route and running-script state", () => {
+test("sessions panel renders typed route state", () => {
   const session: SessionState = {
     sessionHandle: "ada",
     botId: "bot-1",
@@ -24,7 +24,6 @@ test("sessions panel renders typed route and running-script state", () => {
     combatStance: null,
     combatTarget: null,
     battleStartedAt: null,
-    runningScript: { script: "go beta;", currentLine: 1, isRunning: true },
     location: {
       system: "alpha",
       poi: "alpha-base",
@@ -40,13 +39,11 @@ test("sessions panel renders typed route and running-script state", () => {
     React.createElement(SessionCard, {
       session,
       systemEmpires: {},
-      onHaltScript: () => undefined,
     }),
   );
   assert.match(markup, /Ada/);
   assert.match(markup, /alpha-base/);
   assert.match(markup, /gamma/);
-  assert.match(markup, /Halt running script/);
 });
 
 test("sessions panel exposes new bot registration", () => {
@@ -54,7 +51,6 @@ test("sessions panel exposes new bot registration", () => {
     React.createElement(SessionsPanel, {
       sessions: [],
       systemEmpires: {},
-      onHaltScript: () => undefined,
       onRegistered: async () => undefined,
       onOpenJob: () => undefined,
     }),

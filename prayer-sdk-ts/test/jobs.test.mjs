@@ -16,10 +16,6 @@ test("absence of busy flags is weaker than confirmed idle", () => {
     pendingActions: 0,
   };
   assert.equal(queueFacts({ scheduler }).idle, true);
-  assert.equal(
-    queueFacts({ scheduler, scriptExecution: { state: "running" } }).idle,
-    false,
-  );
   for (const key of Object.keys(scheduler)) {
     const partial = { ...scheduler };
     delete partial[key];

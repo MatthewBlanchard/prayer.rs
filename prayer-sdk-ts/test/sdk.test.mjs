@@ -255,7 +255,7 @@ test("high-level starts generate, validate, preserve, and expose idempotency key
     if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.endsWith("api/v1/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
     keys.push(new Headers(init.headers).get("idempotency-key"));
-    return response({ runId: `run-${keys.length}`, botId: "bot", status: "running", runVersion: 1, prayerlang: "wait 1;" }, 202);
+    return response({ runId: `run-${keys.length}`, botId: "bot", status: "running", runVersion: 1 }, 202);
   };
   const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch });
   const bot = await prayer.bot("miner");
@@ -279,10 +279,10 @@ test("run wait polls without cancelling and explicit cancel is separate", async 
     const url = String(input); methods.push([url, init.method ?? "GET"]);
     if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.endsWith("api/v1/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    if (url.endsWith("action-runs")) return response({ runId: "run", botId: "bot", status: "running", runVersion: 1, prayerlang: "wait 1;" }, 202);
-    if (url.endsWith("/cancel")) return response({ runId: "run", botId: "bot", status: "cancelled", runVersion: 2, prayerlang: "wait 1;" });
+    if (url.endsWith("action-runs")) return response({ runId: "run", botId: "bot", status: "running", runVersion: 1 }, 202);
+    if (url.endsWith("/cancel")) return response({ runId: "run", botId: "bot", status: "cancelled", runVersion: 2 });
     statusCalls += 1;
-    return response({ runId: "run", botId: "bot", status: statusCalls > 1 ? "succeeded" : "running", runVersion: statusCalls + 1, prayerlang: "wait 1;" });
+    return response({ runId: "run", botId: "bot", status: statusCalls > 1 ? "succeeded" : "running", runVersion: statusCalls + 1 });
   };
   const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch });
   const bot = await prayer.bot("miner"); const run = await bot.start([{ type: "wait", ticks: 1 }]);
@@ -298,9 +298,9 @@ test("execute waits for the action run and returns its terminal response", async
     const url = String(input);
     if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.endsWith("api/v1/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    if (url.endsWith("action-runs")) return response({ runId: "run", botId: "bot", status: "running", runVersion: 1, prayerlang: "wait 1;" }, 202);
+    if (url.endsWith("action-runs")) return response({ runId: "run", botId: "bot", status: "running", runVersion: 1 }, 202);
     statusCalls += 1;
-    return response({ runId: "run", botId: "bot", status: "succeeded", runVersion: 2, prayerlang: "wait 1;", outcome: { completed: 1 } });
+    return response({ runId: "run", botId: "bot", status: "succeeded", runVersion: 2, outcome: { completed: 1 } });
   };
   const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch });
   const bot = await prayer.bot("miner");
@@ -317,7 +317,7 @@ test("action submission sends idempotency key and exact action body", async () =
     if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.endsWith("api/v1/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
     submission = { headers: new Headers(init.headers), body: JSON.parse(init.body) };
-    return response({ runId: "run", botId: "bot", status: "running", runVersion: 1, prayerlang: "dock;" }, 202);
+    return response({ runId: "run", botId: "bot", status: "running", runVersion: 1 }, 202);
   };
   const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch }); const bot = await prayer.bot("miner");
   await bot.start([wait(1)], { idempotencyKey: "key-1" });
@@ -325,40 +325,20 @@ test("action submission sends idempotency key and exact action body", async () =
   assert.deepEqual(submission.body, { actions: [{ type: "wait", request: { ticks: 1 } }] });
 });
 
-test("script submission, status, and cancellation use script resources", async () => {
-  const paths = [];
-  const fetch = async (input, init = {}) => {
-    const url = new URL(String(input)); paths.push([url.pathname, init.method ?? "GET"]);
-    if (url.pathname.endsWith("/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
-    if (url.pathname.endsWith("/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    if (url.pathname.endsWith("/script-runs")) return response({ runId: "script", botId: "bot", status: "running", runVersion: 1, prayerlang: "wait 1;" }, 202);
-    if (url.pathname.endsWith("/cancel")) return response({ runId: "script", botId: "bot", status: "cancelled", runVersion: 2, prayerlang: "wait 1;" });
-    return response({ runId: "script", botId: "bot", status: "running", runVersion: 1, prayerlang: "wait 1;" });
-  };
-  const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch }); const bot = await prayer.bot("miner");
-  const run = await bot.startScript("wait 1;", { idempotencyKey: "script-key" }); await run.status(); await run.cancel("stop");
-  assert.ok(paths.some(([path]) => path.endsWith("/script-runs/script"))); assert.ok(paths.some(([path]) => path.endsWith("/script-runs/script/cancel")));
-});
-
-test("existing action and script runs can be recovered as high-level handles", async () => {
+test("existing action runs can be recovered as high-level handles", async () => {
   const paths = [];
   const fetch = async (input) => {
     const url = new URL(String(input)); paths.push(url.pathname);
     if (url.pathname.endsWith("/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.pathname.endsWith("/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    const runId = url.pathname.endsWith("/script-runs/script-1") ? "script-1" : "action-1";
-    return response({ runId, botId: "bot", status: "succeeded", runVersion: 2, prayerlang: "wait 1;", outcome: { recovered: true } });
+    return response({ runId: "action-1", botId: "bot", status: "succeeded", runVersion: 2, outcome: { recovered: true } });
   };
   const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch });
   const bot = await prayer.bot("miner");
   const actionRun = await bot.actionRun("action-1");
-  const scriptRun = await bot.scriptRun("script-1");
   assert.equal(actionRun.id, "action-1");
-  assert.equal(scriptRun.id, "script-1");
   assert.deepEqual((await actionRun.status()).outcome, { recovered: true });
-  assert.deepEqual((await scriptRun.status()).outcome, { recovered: true });
   assert.ok(paths.includes("/api/v1/bots/bot/action-runs/action-1"));
-  assert.ok(paths.includes("/api/v1/bots/bot/script-runs/script-1"));
 });
 
 test("run polling removes abort listeners after each completed delay", async () => {
@@ -367,9 +347,9 @@ test("run polling removes abort listeners after each completed delay", async () 
     const url = String(input);
     if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.endsWith("api/v1/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    if (url.endsWith("action-runs")) return response({ runId: "run", botId: "bot", status: "running", runVersion: 1, prayerlang: "wait 1;" }, 202);
+    if (url.endsWith("action-runs")) return response({ runId: "run", botId: "bot", status: "running", runVersion: 1 }, 202);
     statusCalls += 1;
-    return response({ runId: "run", botId: "bot", status: statusCalls === 3 ? "succeeded" : "running", runVersion: statusCalls + 1, prayerlang: "wait 1;" });
+    return response({ runId: "run", botId: "bot", status: statusCalls === 3 ? "succeeded" : "running", runVersion: statusCalls + 1 });
   };
   const controller = new AbortController();
   const add = controller.signal.addEventListener.bind(controller.signal);
@@ -390,7 +370,7 @@ test("aborting a local wait never sends server cancellation", async () => {
     const url = new URL(String(input)); paths.push(url.pathname);
     if (url.pathname.endsWith("/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.pathname.endsWith("/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    return response({ runId: "run", botId: "bot", status: "running", runVersion: 1, prayerlang: "wait 10;" }, url.pathname.endsWith("/action-runs") ? 202 : 200);
+    return response({ runId: "run", botId: "bot", status: "running", runVersion: 1 }, url.pathname.endsWith("/action-runs") ? 202 : 200);
   };
   const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch }); const bot = await prayer.bot("miner"); const run = await bot.start([wait(10)]);
   const controller = new AbortController(); controller.abort(new Error("local stop"));
@@ -448,20 +428,17 @@ test("read-only receipt checks carry typed payloads and require explicit server 
       return response(responseBody);
     },
   });
-  for (const [kind, payload] of [["script", "wait 1;"], ["actions", dock()]]) {
-    const lookup = () => client.lookupRun("a", kind, "same", payload);
-    responseBody = { botId: "a", runId: "other" };
-    await assert.rejects(lookup(), /unverified/);
-    responseBody = { botId: "b", runId: "other", intentVerified: true };
-    await assert.rejects(lookup(), /identity/);
-    responseBody = { botId: "a", runId: null, intentVerified: false };
-    assert.equal(await lookup(), null);
-    responseBody = { botId: "a", runId: "original", intentVerified: true };
-    assert.equal(await lookup(), "original");
-    assert.deepEqual(requests.at(-1), ["/api/v1/bots/a/" + (kind === "script" ? "script" : "action") + "-run-receipt", "QUERY",
-      kind === "script" ? { script: payload } : { actions: [payload] }]);
-  }
-  assert.equal(requests.length, 8);
+  const lookup = () => client.lookupRun("a", "actions", "same", dock());
+  responseBody = { botId: "a", runId: "other" };
+  await assert.rejects(lookup(), /unverified/);
+  responseBody = { botId: "b", runId: "other", intentVerified: true };
+  await assert.rejects(lookup(), /identity/);
+  responseBody = { botId: "a", runId: null, intentVerified: false };
+  assert.equal(await lookup(), null);
+  responseBody = { botId: "a", runId: "original", intentVerified: true };
+  assert.equal(await lookup(), "original");
+  assert.deepEqual(requests.at(-1), ["/api/v1/bots/a/action-run-receipt", "QUERY", { actions: [dock()] }]);
+  assert.equal(requests.length, 4);
 });
 
 test("fuel reads preserve positional misses and use the current pilot", async () => {

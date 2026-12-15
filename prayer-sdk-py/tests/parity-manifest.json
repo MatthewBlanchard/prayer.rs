@@ -19,8 +19,7 @@
     {"typescript": "run wait polls without cancelling and explicit cancel is separate", "python": "test_runs_idempotency_polling_and_explicit_cancel", "status": "implemented"},
     {"typescript": "execute waits for the action run and returns its terminal response", "python": "test_runs_idempotency_polling_and_explicit_cancel", "status": "implemented"},
     {"typescript": "action submission sends idempotency key and exact action body", "python": "test_runs_idempotency_polling_and_explicit_cancel", "status": "implemented"},
-    {"typescript": "script submission, status, and cancellation use script resources", "python": "test_runs_idempotency_polling_and_explicit_cancel", "status": "implemented"},
-    {"typescript": "existing action and script runs can be recovered as high-level handles", "python": "test_runs_idempotency_polling_and_explicit_cancel", "status": "implemented"},
+    {"typescript": "existing action runs can be recovered as high-level handles", "python": "test_runs_idempotency_polling_and_explicit_cancel", "status": "implemented"},
     {"typescript": "run polling removes abort listeners after each completed delay", "python": "test_runs_idempotency_polling_and_explicit_cancel", "status": "language-specific: asyncio sleep cleanup"},
     {"typescript": "aborting a local wait never sends server cancellation", "python": "test_timeout_connection_and_cancellation_are_distinct", "status": "implemented"},
     {"typescript": "credentialed bounded-resource live test", "python": "tests/live", "status": "opt-in"}

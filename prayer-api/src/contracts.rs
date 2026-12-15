@@ -106,13 +106,6 @@ pub struct V1ActionRunRequest {
 #[serde(transparent)]
 pub struct V1ActionRequest(pub prayer_actions::Action);
 
-#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct V1ScriptRunRequest {
-    pub idempotency_key: Option<String>,
-    pub script: String,
-}
-
 #[derive(Debug, Clone, Deserialize, Default, schemars::JsonSchema)]
 pub struct V1CancelRequest {
     pub reason: Option<String>,
@@ -126,7 +119,6 @@ pub struct V1RunIdentity {
     pub run_id: String,
     pub bot_id: String,
     pub run_version: u64,
-    pub prayerlang: String,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -159,35 +151,6 @@ pub enum V1ActionRunResponse {
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum V1ScriptRunResponse {
-    Running {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-    },
-    Succeeded {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ScriptRunOutcome,
-    },
-    Failed {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ScriptRunOutcome,
-    },
-    Cancelled {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ScriptRunOutcome,
-    },
-    Halted {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ScriptRunOutcome,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct V1ErrorEnvelope {
     pub error: V1ErrorDetail,
     #[serde(rename = "requestId")]
@@ -208,8 +171,6 @@ pub struct V1ErrorDetail {
 #[serde(rename_all = "camelCase")]
 pub struct V1QueueResponse {
     pub scheduler: prayer_sdk::QueueSnapshot,
-    pub prayerlang: String,
-    pub script_execution: Option<prayer_api_contracts::ScriptExecutionDto>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]

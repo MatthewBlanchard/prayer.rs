@@ -7,12 +7,6 @@ import { connectEvents, fetchJobRuns, fetchSquads } from "./api.js";
 import { registerBot, type RegisterBotResult } from "./api/config.js";
 import type { ObservedPlayerView } from "./prayer/selectors.js";
 
-export type RunningScript = {
-  script: string;
-  currentLine: number | null;
-  isRunning: boolean;
-};
-
 export type SessionLocation = {
   system: string | null;
   poi: string | null;
@@ -43,12 +37,9 @@ export type SessionState = SessionInfo & {
   combatStance: string | null;
   combatTarget: string | null;
   battleStartedAt: string | null;
-  runningScript: RunningScript | null;
   location: SessionLocation;
   observedPlayers: Record<string, ObservedPlayerView>;
 };
-
-type SessionIconName = "cargo" | "script";
 
 const EMPIRE_LOCATION_COLORS = {
   frontier: "#4fb56a",
@@ -87,22 +78,12 @@ function locationColor(system: string | null, systemEmpires: Record<string, stri
   return empire ? EMPIRE_LOCATION_COLORS[empire] : "#ffffff";
 }
 
-function SessionIcon({ name }: { name: SessionIconName }) {
-  if (name === "cargo") {
-    return (
-      <svg className="session-btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-        <path d="M3 5.5 8 3l5 2.5-5 2.6-5-2.6Z" />
-        <path d="M3 5.5v5L8 13V8.1L3 5.5Z" />
-        <path d="M13 5.5v5L8 13V8.1l5-2.6Z" />
-      </svg>
-    );
-  }
-
+function CargoIcon() {
   return (
     <svg className="session-btn-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-      <path d="M5.5 4 2.8 8l2.7 4" />
-      <path d="M10.5 4 13.2 8l-2.7 4" />
-      <path d="M8.8 3.5 7.2 12.5" />
+      <path d="M3 5.5 8 3l5 2.5-5 2.6-5-2.6Z" />
+      <path d="M3 5.5v5L8 13V8.1L3 5.5Z" />
+      <path d="M13 5.5v5L8 13V8.1l5-2.6Z" />
     </svg>
   );
 }
@@ -204,23 +185,6 @@ function SessionStatsRow({
   );
 }
 
-function ScriptViewer({ script, currentLine }: { script: string; currentLine: number | null }) {
-  const lines = script.replace(/\n+$/, "").split("\n");
-  return (
-    <div className="session-script-viewer">
-      {lines.map((line, i) => {
-        const active = currentLine !== null && i + 1 === currentLine;
-        return (
-          <div key={i} className={`session-script-line${active ? " session-script-line--active" : ""}`}>
-            <span className="session-script-lineno">{i + 1}</span>
-            <span className="session-script-text">{line || "\u00a0"}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 function formatItemId(itemId: string): string {
   return itemId.replace(/[_-]+/g, " ");
 }
@@ -300,45 +264,29 @@ function cargoPercent(cargoUsed: number | null, cargoCapacity: number | null): n
 interface SessionCardProps {
   session: SessionState;
   systemEmpires: Record<string, string>;
-  onHaltScript: () => void;
 }
 
-export function SessionCard({ session, systemEmpires, onHaltScript }: SessionCardProps) {
+export function SessionCard({ session, systemEmpires }: SessionCardProps) {
   const displayName = session.username?.trim() || session.sessionHandle;
-  const [openView, setOpenView] = useState<"cargo" | "script" | null>(null);
-  const active = Boolean(session.runningScript?.isRunning);
-  const hasScript = Boolean(session.runningScript);
+  const [cargoOpen, setCargoOpen] = useState(false);
   const fuelPct = fuelPercent(session.fuel, session.maxFuel);
   const cargoPct = cargoPercent(session.cargoUsed, session.cargoCapacity);
 
   return (
-    <div
-      className={`session-card ${session.inBattle ? "session-card--battle" : active ? "session-card--running" : "session-card--idle"}`}
-    >
+    <div className={`session-card ${session.inBattle ? "session-card--battle" : "session-card--idle"}`}>
       <div className="session-card-header">
         <span className="session-handle">{displayName}</span>
         <div className="session-card-actions">
           {session.inBattle && <span className="session-battle-badge">battle</span>}
           <button
             className="session-btn session-btn--icon session-btn--cargo"
-            onClick={() => setOpenView("cargo")}
+            onClick={() => setCargoOpen(true)}
             title="Show ship cargo"
             aria-label={`Show ${displayName} cargo`}
-            disabled={openView === "cargo"}
+            disabled={cargoOpen}
           >
-            <SessionIcon name="cargo" />
+            <CargoIcon />
           </button>
-          {hasScript && (
-            <button
-              className="session-btn session-btn--icon session-btn--script"
-              onClick={() => setOpenView("script")}
-              title="Show ship script"
-              aria-label={`Show ${displayName} script`}
-              disabled={openView === "script"}
-            >
-              <SessionIcon name="script" />
-            </button>
-          )}
         </div>
       </div>
       <div
@@ -366,42 +314,19 @@ export function SessionCard({ session, systemEmpires, onHaltScript }: SessionCar
         passengerBerths={session.passengerBerths}
       />
 
-      {openView === "cargo" ? (
+      {cargoOpen ? (
         <>
           <div className="session-script-toolbar">
             <span className="session-script-status">cargo</span>
-            <button className="session-btn session-btn--close" onClick={() => setOpenView(null)} title="Close cargo view" aria-label="Close cargo view">
+            <button className="session-btn session-btn--close" onClick={() => setCargoOpen(false)} title="Close cargo view" aria-label="Close cargo view">
               x
             </button>
           </div>
           <CargoViewer cargo={session.cargo} passengers={session.passengersAboard} />
         </>
-      ) : openView === "script" && session.runningScript ? (
-        <>
-          <div className="session-script-toolbar">
-            <span className="session-script-status">main</span>
-            {session.runningScript.isRunning && (
-              <button className="session-btn session-btn--pause" onClick={onHaltScript} title="Halt running script" aria-label="Halt running script">
-                halt
-              </button>
-            )}
-            <button className="session-btn session-btn--close" onClick={() => setOpenView(null)} title="Close script view" aria-label="Close script view">
-              x
-            </button>
-          </div>
-          <ScriptViewer script={session.runningScript.script} currentLine={session.runningScript.currentLine} />
-        </>
-      ) : active ? (
-        <div className="session-feed session-feed--idle">
-          <div className="session-feed-empty session-feed-empty--running">
-            <button className="session-btn session-btn--pause" onClick={onHaltScript} title="Halt running script" aria-label="Halt running script">
-              halt
-            </button>
-          </div>
-        </div>
       ) : (
         <div className="session-feed session-feed--idle">
-          <div className="session-feed-empty">{hasScript ? "script loaded" : "idle"}</div>
+          <div className="session-feed-empty">idle</div>
         </div>
       )}
     </div>
@@ -411,7 +336,6 @@ export function SessionCard({ session, systemEmpires, onHaltScript }: SessionCar
 interface SessionsPanelProps {
   sessions: SessionState[];
   systemEmpires: Record<string, string>;
-  onHaltScript: (handle: string) => void;
   onRegistered: () => Promise<void>;
   onOpenJob: (runId: string, squadId: string) => void;
 }
@@ -438,7 +362,7 @@ function squadSections(sessions: SessionState[], squads: Squad[]): Array<{ id: s
   return sections;
 }
 
-export default function SessionsPanel({ sessions, systemEmpires, onHaltScript, onRegistered, onOpenJob }: SessionsPanelProps) {
+export default function SessionsPanel({ sessions, systemEmpires, onRegistered, onOpenJob }: SessionsPanelProps) {
   const [squads, setSquads] = useState<Squad[]>([]);
   const [jobRuns, setJobRuns] = useState<JobRun[]>([]);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() => new Set());
@@ -533,15 +457,7 @@ export default function SessionsPanel({ sessions, systemEmpires, onHaltScript, o
                   </button>
                 ) : null}
               </div>
-              {expanded &&
-                group.sessions.map((session) => (
-                  <SessionCard
-                    key={session.botId}
-                    session={session}
-                    systemEmpires={systemEmpires}
-                    onHaltScript={() => onHaltScript(session.sessionHandle)}
-                  />
-                ))}
+              {expanded && group.sessions.map((session) => <SessionCard key={session.botId} session={session} systemEmpires={systemEmpires} />)}
             </section>
           );
         })}

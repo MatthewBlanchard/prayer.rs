@@ -12,7 +12,6 @@ pub const SCHEDULER_SCHEMA_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "owner_type", rename_all = "snake_case")]
 pub enum QueueOwner {
-    PrayerLang { run_id: RunId },
     Controller { run_id: RunId, kind: String },
     Manual { run_id: RunId },
 }

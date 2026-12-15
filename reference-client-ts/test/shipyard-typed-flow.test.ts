@@ -76,8 +76,6 @@ const fleetEntry = {
       first_berths_raw: "0/0",
     },
     player: { id: "player-1" },
-    script_mined_by_item: {},
-    script_stored_by_item: {},
     ship: { id: "ship-1", class_id: "scout", class_name: "Scout", custom_name: "Swift" },
     skills: {},
   },

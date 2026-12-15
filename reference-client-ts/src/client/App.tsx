@@ -83,17 +83,11 @@ const pluginPanels = clientPlugins
 
 export default function App() {
   const prayer = usePrayer();
-  const { sessions, setSessions, systemEmpires } = useFleetSessions(prayer.bots, prayer.galaxyMap);
+  const { sessions, systemEmpires } = useFleetSessions(prayer.bots, prayer.galaxyMap);
   const [activeView, setActiveView] = useState<ActiveView>("galaxy");
   const [requestedJobRunId, setRequestedJobRunId] = useState<string | null>(null);
   const [requestedJobSquadId, setRequestedJobSquadId] = useState<string | null>(null);
   const [jobNavigationRequest, setJobNavigationRequest] = useState(0);
-
-  async function handleHaltSessionScript(handle: string) {
-    setSessions((previous) => previous.map((session) => (session.sessionHandle === handle ? { ...session, runningScript: null } : session)));
-    await (await prayer.bot(handle)).halt("halted from client");
-    await prayer.refresh();
-  }
 
   const status = prayer.connection === "connected" ? "Ready" : (prayer.error?.message ?? "Connecting...");
 
@@ -184,7 +178,6 @@ export default function App() {
         <SessionsPanel
           sessions={sessions}
           systemEmpires={systemEmpires}
-          onHaltScript={handleHaltSessionScript}
           onRegistered={prayer.refresh}
           onOpenJob={(runId, squadId) => {
             setRequestedJobRunId(runId);

@@ -20,7 +20,6 @@ export type BotView = {
   inBattle: boolean;
   combatStance: string | null;
   combatTarget: string | null;
-  scriptExecution: FleetEntry["script_execution"];
   activeRoute: FleetEntry["active_route"];
   inTransit: boolean;
   transitDestSystem: string | null;
@@ -60,7 +59,6 @@ export function selectBotView(snapshot: FleetEntry): BotView {
     inBattle: state.in_battle,
     combatStance: state.combat_stance ?? null,
     combatTarget: state.combat_target ?? null,
-    scriptExecution: snapshot.script_execution ?? null,
     activeRoute: snapshot.active_route ?? null,
     inTransit: snapshot.in_transit ?? false,
     transitDestSystem: snapshot.transit_dest_system ?? null,

@@ -631,8 +631,6 @@ impl Dispatch {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PersistedRuntimeSession {
     #[serde(default)]
-    pub(super) script_key: Option<(String, String, prayer_actions::RunId)>,
-    #[serde(default)]
     pub(super) dispatch: Option<Dispatch>,
     #[serde(default)]
     pub(super) hold: Option<Dispatch>,
@@ -649,8 +647,6 @@ pub struct PersistedRuntimeSession {
     pub last_updated_utc: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<PersistedExecutionRun>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script_execution: Option<ScriptExecutionDto>,
     #[serde(default)]
     pub current_control_input: Option<String>,
     #[serde(default)]
@@ -1360,7 +1356,6 @@ impl SessionStore {
 
     fn record(id: Uuid, session: &SessionHandle) -> Result<PersistedRuntimeSession, SdkError> {
         Ok(PersistedRuntimeSession {
-            script_key: session.script_key.clone(),
             dispatch: session.dispatch.clone(),
             hold: session.hold.clone(),
             pending_write: session.pending_write.clone(),
@@ -1371,7 +1366,6 @@ impl SessionStore {
             created_utc: session.created_utc,
             last_updated_utc: session.last_updated_utc,
             execution: Some(session.engine.execution_checkpoint()?),
-            script_execution: session.script_execution.clone(),
             current_control_input: session.current_control_input.clone(),
             status_lines: session.status_lines.clone(),
             spacemolt_account_selector: session.spacemolt_account_selector.clone(),
@@ -1641,29 +1635,6 @@ impl SessionStore {
         Ok(())
     }
 
-    pub(super) async fn checkpoint_script_exit(
-        &self,
-        id: Uuid,
-        handle: &Arc<Mutex<SessionHandle>>,
-        finish: impl FnOnce(&mut SessionHandle) -> Result<bool, SdkError>,
-    ) -> Result<(), SdkError> {
-        #[cfg(test)]
-        let _writer = self.writer.lock().await;
-        let mut session = handle.lock().await;
-        if !self
-            .sessions
-            .read()
-            .get(&id)
-            .is_some_and(|current| Arc::ptr_eq(current, handle))
-        {
-            return Ok(());
-        }
-        if finish(&mut session)? {
-            self.quarantine(id, &mut session)?;
-            self.commit(id, &session)?;
-        }
-        Ok(())
-    }
 }
 
 impl RuntimeService {
@@ -2125,10 +2096,6 @@ impl RuntimeService {
                 "startup session hydration: state refresh complete"
             );
         }
-        if let Err(err) = self.reanalyze_restored_script_with_actor_world(id).await {
-            warn!(%id, error = %err, "startup restored script reanalysis failed");
-            return false;
-        }
         true
     }
 }
@@ -2181,15 +2148,6 @@ impl RuntimeService {
                         )?
                         .run_id
                         .0
-                    }
-                    Some("script") => {
-                        serde_json::from_slice::<ScriptExecutionDto>(&bytes)?
-                            .run_id
-                            .ok_or(io::Error::other("missing run"))?
-                            .0
-                    }
-                    Some("script-key") => {
-                        serde_json::from_slice::<(String, String, prayer_actions::RunId)>(&bytes)?.0
                     }
                     Some("action-key") => {
                         serde_json::from_slice::<(

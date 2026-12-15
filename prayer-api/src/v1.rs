@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use prayer_actions::{Action, RunId, ACTION_SCHEMA_VERSION};
-use prayer_sdk::{ActionRunHandle, PrayerSdk, RunStatus, ScriptRunHandle, SdkError};
+use prayer_sdk::{ActionRunHandle, PrayerSdk, RunStatus, SdkError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
@@ -164,11 +164,7 @@ impl IdempotencyStore {
         {
             let mut owner = None;
             for bot in sdk.bots().await? {
-                let found = if key.2 == "action" {
-                    bot.action_run(record.run_id.clone()).await.map(drop)
-                } else {
-                    bot.script_run(record.run_id.clone()).await.map(drop)
-                };
+                let found = bot.action_run(record.run_id.clone()).await.map(drop);
                 match found {
                     Ok(()) if owner.is_none() => owner = Some(bot.id().to_string()),
                     Err(SdkError::RunNotFound { .. }) => continue,
@@ -190,11 +186,10 @@ impl IdempotencyStore {
             }
             existing = Some(record.clone());
         }
-        // A script can have a committed checkpoint before the HTTP index has been synced.
+        // An action run can have a committed checkpoint before the HTTP index has been synced.
         match sdk.bot(key.0.clone()).await {
             Ok(bot) => {
-                if let Some((fingerprint, run_id)) =
-                    bot.receipt_binding(&key.1, key.2 == "script").await?
+                if let Some((fingerprint, run_id)) = bot.receipt_binding(&key.1).await?
                 {
                     if existing
                         .as_ref()
@@ -650,7 +645,6 @@ fn map_sdk_error(error: SdkError) -> (StatusCode, &'static str, String, bool, Op
 
 fn queue_owner_kind(owner: &prayer_sdk::LaneOwner) -> &'static str {
     match owner {
-        prayer_sdk::LaneOwner::PrayerLang => "prayer_lang",
         prayer_sdk::LaneOwner::Manual => "action_run",
         prayer_sdk::LaneOwner::Controller { .. } => "controller",
     }
@@ -685,18 +679,12 @@ fn router_with_store(
         world_domains: Arc::new(Mutex::new(WorldDomainCache::default())),
     };
     // The other v1 routes allow tokenless loopback access. Receipts require a token.
-    let script_receipt = if auth.token.is_some() {
-        get(script_run_receipt).fallback(check_script_receipt)
-    } else {
-        axum::routing::any(|| async { V1Error::Unauthorized.into_response() })
-    };
     let receipt = if auth.token.is_some() {
         get(action_run_receipt).fallback(check_action_receipt)
     } else {
         axum::routing::any(|| async { V1Error::Unauthorized.into_response() })
     };
     Router::new()
-        .route("/api/v1/bots/:bot_id/script-run-receipt",script_receipt)
         .route("/api/v1/meta", get(meta))
         .route("/api/v1/state", get(get_state))
         .route("/api/v1/markets/book", post(get_watched_market_book))
@@ -719,15 +707,6 @@ fn router_with_store(
         .route(
             "/api/v1/bots/:bot_id/action-runs/:run_id/cancel",
             post(cancel_action_run),
-        )
-        .route("/api/v1/bots/:bot_id/script-runs", post(start_script_run))
-        .route(
-            "/api/v1/bots/:bot_id/script-runs/:run_id",
-            get(get_script_run),
-        )
-        .route(
-            "/api/v1/bots/:bot_id/script-runs/:run_id/cancel",
-            post(cancel_script_run),
         )
         .layer(middleware::from_fn_with_state(auth, authorize))
         .layer(middleware::from_fn_with_state(state.idempotency.clone(),|State(store):State<IdempotencyStore>,request:axum::extract::Request,next:Next|async move{
@@ -792,7 +771,6 @@ fn load_idempotency(
     for record in records {
         let kind = match record.kind.as_str() {
             "action" => "action",
-            "script" => "script",
             _ => return Err(std::io::Error::other("unknown admission kind")),
         };
         let key = (record.bot_id, record.key, kind);
@@ -873,7 +851,6 @@ async fn meta() -> Json<V1MetaResponse> {
             "action_runs",
             "durable_run_progress",
             "section_freshness",
-            "prayerlang_runs",
             "conditional_state",
             "conditional_world_sections",
             "keyed_market_deltas",
@@ -1331,13 +1308,7 @@ async fn get_queue(
 ) -> Result<Json<crate::contracts::V1QueueResponse>, V1Error> {
     let bot = state.sdk.bot(bot_id).await?;
     let queue = bot.queue().await?;
-    let script_execution = bot.script_execution().await?;
-    let prayerlang = queue.rendered_prayerlang().to_owned();
-    Ok(Json(crate::contracts::V1QueueResponse {
-        scheduler: queue,
-        prayerlang,
-        script_execution,
-    }))
+    Ok(Json(crate::contracts::V1QueueResponse { scheduler: queue }))
 }
 
 async fn get_normal_queue(
@@ -1382,7 +1353,7 @@ fn action_fingerprint(request: &V1ActionRunRequest) -> Result<String, V1Error> {
     serde_json::to_string(&request.actions).map_err(|e| V1Error::Internal(e.to_string()))
 }
 
-// QUERY carries the same typed body as admission without placing scripts
+// QUERY carries the same typed body as admission without placing actions
 // in URLs or invoking a scheduler. GET remains a key-only diagnostic.
 async fn check_action_receipt(
     State(state): State<V1State>,
@@ -1399,33 +1370,12 @@ async fn check_action_receipt(
     let fingerprint = action_fingerprint(&request)?;
     lookup_receipt(state, bot, headers, "action", Some(fingerprint)).await
 }
-async fn check_script_receipt(
-    State(state): State<V1State>,
-    Path(bot): Path<String>,
-    method: axum::http::Method,
-    headers: HeaderMap,
-    body: Result<Json<V1ScriptRunRequest>, JsonRejection>,
-) -> Result<Response, V1Error> {
-    if method.as_str() != "QUERY" {
-        return Ok(StatusCode::METHOD_NOT_ALLOWED.into_response());
-    }
-    let Json(request) = body.map_err(|_| V1Error::Validation("invalid script intent".into()))?;
-    idempotency_key(&headers, request.idempotency_key.as_deref())?;
-    lookup_receipt(state, bot, headers, "script", Some(request.script)).await
-}
 async fn action_run_receipt(
     State(state): State<V1State>,
     Path(bot_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, V1Error> {
     lookup_receipt(state, bot_id, headers, "action", None).await
-}
-async fn script_run_receipt(
-    State(state): State<V1State>,
-    Path(bot_id): Path<String>,
-    headers: HeaderMap,
-) -> Result<impl IntoResponse, V1Error> {
-    lookup_receipt(state, bot_id, headers, "script", None).await
 }
 async fn lookup_receipt(
     state: V1State,
@@ -1604,7 +1554,6 @@ async fn action_run_response(
         run_id: run.id().0.clone(),
         bot_id: bot_id.clone(),
         run_version,
-        prayerlang: run.prayerlang().into(),
     };
     Ok(match status {
         RunStatus::Running => V1ActionRunResponse::Running { run: identity(1) },
@@ -1625,141 +1574,6 @@ async fn action_run_response(
             prayer_sdk::ActionRunOutcome::Halted { .. } => V1ActionRunResponse::Halted {
                 run: identity(2),
                 outcome,
-            },
-        },
-    })
-}
-
-async fn start_script_run(
-    State(state): State<V1State>,
-    Path(bot_id): Path<String>,
-    headers: HeaderMap,
-    body: Result<Json<V1ScriptRunRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<V1ScriptRunResponse>), V1Error> {
-    let Json(request) = body.map_err(|error| V1Error::Validation(error.body_text()))?;
-    if request.script.trim().is_empty() {
-        return Err(V1Error::Validation("script must not be empty".into()));
-    }
-    let key = idempotency_key(&headers, request.idempotency_key.as_deref())?;
-    let fingerprint = request.script.clone();
-    let selector = bot_id;
-    let bot = state.sdk.bot(selector.clone()).await?;
-    let bot_id = bot.id().to_string();
-    let idempotency_key = key.map(|key| (bot_id.clone(), key, "script"));
-    let _flight = match idempotency_key.as_ref() {
-        Some(key) => Some(state.idempotency.key_guard(key).await),
-        None => None,
-    };
-    if let Some(key) = idempotency_key.as_ref() {
-        if let Some(existing) = state
-            .idempotency
-            .resolve(&state.sdk, &selector, key, true)
-            .await?
-        {
-            if existing.fingerprint != fingerprint {
-                return Err(V1Error::IdempotencyConflict);
-            }
-            let run = bot.script_run(existing.run_id).await?;
-            return Ok((
-                StatusCode::OK,
-                Json(script_run_response(bot.id().to_string(), &run).await?),
-            ));
-        }
-    }
-    let run = if let Some(key) = idempotency_key {
-        let store = state.idempotency.clone();
-        let submitter = bot;
-        tokio::spawn(async move {
-            let _flight = _flight;
-            let run = submitter
-                .start_keyed_script(request.script, key.1.clone())
-                .await
-                .map_err(|e| match e {
-                    SdkError::KeyConflict => V1Error::IdempotencyConflict,
-                    e => V1Error::from(e),
-                })?;
-            store
-                .insert_and_persist(
-                    key,
-                    IdempotencyRecord {
-                        fingerprint,
-                        run_id: run.id().clone(),
-                    },
-                )
-                .await?;
-            Ok::<_, V1Error>(run)
-        })
-        .await
-        .map_err(|e| V1Error::Internal(e.to_string()))??
-    } else {
-        bot.start_script(request.script).await?
-    };
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(script_run_response(bot_id, &run).await?),
-    ))
-}
-
-async fn get_script_run(
-    State(state): State<V1State>,
-    Path((bot_id, run_id)): Path<(String, String)>,
-) -> Result<Json<V1ScriptRunResponse>, V1Error> {
-    let bot = state.sdk.bot(bot_id).await?;
-    let run = bot.script_run(RunId(run_id)).await?;
-    Ok(Json(script_run_response(bot.id().to_string(), &run).await?))
-}
-
-async fn cancel_script_run(
-    State(state): State<V1State>,
-    Path((bot_id, run_id)): Path<(String, String)>,
-    body: Option<Json<V1CancelRequest>>,
-) -> Result<Json<V1ScriptRunResponse>, V1Error> {
-    let bot = state.sdk.bot(bot_id).await?;
-    let run = bot.script_run(RunId(run_id)).await?;
-    let _ = run
-        .cancel(
-            body.and_then(|Json(body)| body.reason)
-                .unwrap_or_else(|| "cancelled by HTTP client".into()),
-        )
-        .await?;
-    Ok(Json(script_run_response(bot.id().to_string(), &run).await?))
-}
-
-async fn script_run_response(
-    bot_id: String,
-    run: &ScriptRunHandle,
-) -> Result<V1ScriptRunResponse, V1Error> {
-    let status = run.status().await?;
-    let progress = run.progress(&status).await?;
-    let identity = |run_version| V1RunIdentity {
-        progress: Some(progress.clone()),
-        run_id: run.id().0.clone(),
-        bot_id: bot_id.clone(),
-        run_version,
-        prayerlang: run.prayerlang().into(),
-    };
-    Ok(match status {
-        RunStatus::Running => V1ScriptRunResponse::Running { run: identity(1) },
-        RunStatus::Terminal(outcome) => match &outcome {
-            prayer_sdk::ScriptRunOutcome::Success { .. } => V1ScriptRunResponse::Succeeded {
-                run: identity(2),
-                outcome,
-            },
-            prayer_sdk::ScriptRunOutcome::Error { kind, .. } => match kind {
-                prayer_sdk::ScriptErrorKind::Cancelled => V1ScriptRunResponse::Cancelled {
-                    run: identity(2),
-                    outcome,
-                },
-                prayer_sdk::ScriptErrorKind::UserHalt | prayer_sdk::ScriptErrorKind::Shutdown => {
-                    V1ScriptRunResponse::Halted {
-                        run: identity(2),
-                        outcome,
-                    }
-                }
-                _ => V1ScriptRunResponse::Failed {
-                    run: identity(2),
-                    outcome,
-                },
             },
         },
     })
@@ -1852,7 +1666,7 @@ mod tests {
 
     #[tokio::test]
     async fn selector_migration_rejects_reassignment_before_scheduling() {
-        for kind in ["action", "script"] {
+        for kind in ["action"] {
             let sdk = test_sdk().await;
             let path = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
             let router = || {
@@ -1865,11 +1679,7 @@ mod tests {
                 )
             };
             let request = |selector: &str, get: bool, key: &str| {
-                let body = if kind == "action" {
-                    json!({"actions":[{"type":"wait","request":{"ticks":1}}]})
-                } else {
-                    json!({"script":"rename_ship Sample;"})
-                };
+                let body = json!({"actions":[{"type":"wait","request":{"ticks":1}}]});
                 let suffix = if get { "run-receipt" } else { "runs" };
                 Request::builder()
                     .method(if get { "GET" } else { "POST" })
@@ -2424,18 +2234,16 @@ mod tests {
     async fn action_receipt_reads_only_the_exact_persisted_action_key() {
         let path = std::env::temp_dir().join(format!("{}.json", Uuid::new_v4()));
         let store = IdempotencyStore::new(path.clone());
-        for (kind, key) in [("script", "other"), ("action", "a/b")] {
-            store
-                .insert_and_persist(
-                    ("bot".into(), key.into(), kind),
-                    IdempotencyRecord {
-                        fingerprint: r#"[{"type":"dock"}]"#.into(),
-                        run_id: RunId("original".into()),
-                    },
-                )
-                .await
-                .unwrap();
-        }
+        store
+            .insert_and_persist(
+                ("bot".into(), "a/b".into(), "action"),
+                IdempotencyRecord {
+                    fingerprint: r#"[{"type":"dock"}]"#.into(),
+                    run_id: RunId("original".into()),
+                },
+            )
+            .await
+            .unwrap();
         let entry = store.entry(&("bot".into(), "a/b".into(), "action"));
         let bytes = std::fs::read(&entry).unwrap();
         let store = IdempotencyStore::new(path.clone());
@@ -2520,8 +2328,8 @@ mod tests {
             Uuid::new_v4()
         ));
         let store = IdempotencyStore::new(path);
-        let first = ("bot-a".into(), "key-a".into(), "script");
-        let second = ("bot-b".into(), "key-b".into(), "script");
+        let first = ("bot-a".into(), "key-a".into(), "action");
+        let second = ("bot-b".into(), "key-b".into(), "action");
         let _first_guard = store.key_guard(&first).await;
 
         tokio::time::timeout(
@@ -2539,7 +2347,7 @@ mod tests {
             Uuid::new_v4()
         ));
         let store = IdempotencyStore::new(path);
-        let key = ("bot-a".into(), "same-key".into(), "script");
+        let key = ("bot-a".into(), "same-key".into(), "action");
         let first_guard = store.key_guard(&key).await;
         let waiting = {
             let store = store.clone();
@@ -2572,7 +2380,7 @@ mod tests {
             inserts.spawn(async move {
                 store
                     .insert_and_persist(
-                        (format!("bot-{index}"), format!("key-{index}"), "script"),
+                        (format!("bot-{index}"), format!("key-{index}"), "action"),
                         IdempotencyRecord {
                             fingerprint: format!("fingerprint-{index}"),
                             run_id: RunId(format!("run-{index}")),
@@ -2591,7 +2399,7 @@ mod tests {
         for index in 0..8 {
             assert_eq!(
                 restored
-                    .get(&(format!("bot-{index}"), format!("key-{index}"), "script"))
+                    .get(&(format!("bot-{index}"), format!("key-{index}"), "action"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -2792,7 +2600,6 @@ async fn compiled_recovery_drill() {
     .unwrap();
     for (kind, key, fingerprint) in [
         ("action", "defaults", action_fingerprint(&defaults).unwrap()),
-        ("script", "script", "wait 1;".to_string()),
     ] {
         store
             .insert_and_persist(

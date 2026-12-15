@@ -12,10 +12,10 @@ result = await bot.execute([go(poi="sol_central"), dock(), refuel()])
 await prayer.aclose()  # once, at application shutdown
 ```
 
-`Prayer`, `Bot`, `ActionRun`, and `ScriptRun` are long-lived async handles. Run-level
+`Prayer`, `Bot`, and `ActionRun` are long-lived async handles. Run-level
 failure is returned as outcome data; HTTP and compatibility failures raise the
 exceptions exported from `prayer_sdk`. Reattach after a restart with
-`bot.action_run(run_id)` or `bot.script_run(run_id)`. Reusing the same idempotency
+`bot.action_run(run_id)`. Reusing the same idempotency
 key safely identifies a repeated submission whose first response was uncertain.
 
 The complete generated endpoint client is available as `prayer.advanced.api`, and

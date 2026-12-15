@@ -138,7 +138,6 @@ impl SessionStore {
         let index = d.index?;
         if s.dispatch.is_some()
             || s.pending_write.is_some()
-            || s.script_key.is_some()
             || run.outcome.is_some()
             || origin != run_id
             || run.run_id != *run_id

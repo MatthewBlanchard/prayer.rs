@@ -36,7 +36,7 @@ const state = await bot.state(); // immutable, cache-aware aggregate state
 console.log(state.id);
 
 const run = await bot.startActions(wait(1));
-console.log(run.id, run.prayerlang, run.idempotencyKey);
+console.log(run.id, run.idempotencyKey);
 const terminal = await run.wait({
   onStatus: (snapshot) => console.log(snapshot.status),
 });
@@ -56,12 +56,11 @@ frozen snapshot. Select bots by stable bot id whenever it is available.
 
 ## Runs, cancellation, and recovery
 
-Use `startActions(action)` or `startActions([action, ...])` for typed actions,
-and `startScript(prayerlang)` for PrayerLang. Handles expose `id`, rendered
-`prayerlang`, the current `snapshot`, `status()`, `wait()`, `cancel()`, and an
-`errorMessage` convenience over structured terminal outcomes.
+Use `startActions(action)` or `startActions([action, ...])` for typed actions.
+Handles expose `id`, the current `snapshot`, `status()`, `wait()`, `cancel()`,
+and an `errorMessage` convenience over structured terminal outcomes.
 
-Recover after restart with `bot.actionRun(runId)` or `bot.scriptRun(runId)`.
+Recover after restart with `bot.actionRun(runId)`.
 `wait()` returns every terminal status rather than throwing for a run-level
 failure. Network and HTTP failures still throw structured SDK errors.
 
@@ -72,7 +71,7 @@ known work by run id instead of submitting it again. Blank keys are rejected
 before network I/O.
 
 For a lost submission response, `prayer.lookupRun(botId, "actions", key, actions)`
-or `prayer.lookupRun(botId, "script", key, script)` verifies the original
+verifies the original
 payload without admitting work. Supply the stable bot ID and a bearer token.
 The host and any proxy must support authenticated HTTP QUERY with a JSON
 body. A missing receipt returns null. A conflicting payload raises a 409
@@ -80,7 +79,7 @@ error. Keep the claim until the original intent is verified. The previous
 key-only lookup signature cannot establish intent.
 
 ```ts
-const run = await bot.startScript("wait 1;", {
+const run = await bot.startActions(wait(1), {
   idempotencyKey: "deployment-42-step-1",
 });
 await run.cancel("operator request");

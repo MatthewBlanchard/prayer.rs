@@ -1,5 +1,5 @@
 import type { BotView } from "./selectors.js";
-import type { RunningScript, SessionLocation } from "../SessionsPanel.js";
+import type { SessionLocation } from "../SessionsPanel.js";
 
 export function projectSessionLocation(bot: BotView): SessionLocation {
   return {
@@ -11,15 +11,5 @@ export function projectSessionLocation(bot: BotView): SessionLocation {
     activeRouteDestSystem: bot.activeRoute?.targetSystem ?? null,
     activeRouteDestPoi: bot.activeRoute?.targetPoi ?? null,
     activeRouteHops: bot.activeRoute?.hops ?? [],
-  };
-}
-
-export function projectRunningScript(bot: BotView): RunningScript | null {
-  const execution = bot.scriptExecution;
-  if (!execution?.script) return null;
-  return {
-    script: execution.script,
-    currentLine: execution.currentLine ?? execution.lastLine ?? null,
-    isRunning: execution.state === "running",
   };
 }

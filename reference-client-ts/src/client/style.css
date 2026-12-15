@@ -1714,10 +1714,6 @@ body,
   color: var(--blue);
   border-color: var(--blue);
 }
-.session-btn--script:hover {
-  color: var(--yellow);
-  border-color: var(--yellow);
-}
 .session-btn--close:hover {
   color: var(--red);
   border-color: var(--red);
@@ -1933,42 +1929,6 @@ body,
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-}
-
-.session-script-viewer {
-  font-size: 11px;
-  max-height: 160px;
-  overflow-y: auto;
-  padding: 4px 0;
-  background: var(--bg);
-}
-
-.session-script-line {
-  display: flex;
-  gap: 6px;
-  padding: 0 8px;
-  line-height: 1.6;
-}
-
-.session-script-line--active {
-  background: color-mix(in srgb, var(--yellow) 15%, transparent);
-}
-
-.session-script-lineno {
-  flex-shrink: 0;
-  color: var(--text-faint);
-  user-select: none;
-  min-width: 18px;
-  text-align: right;
-}
-
-.session-script-text {
-  color: var(--text-dim);
-  white-space: pre;
-}
-
-.session-script-line--active .session-script-text {
-  color: var(--yellow);
 }
 
 .session-cargo-viewer {

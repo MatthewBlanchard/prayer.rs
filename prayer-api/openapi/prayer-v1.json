@@ -2354,9 +2354,6 @@
               "botId": {
                 "type": "string"
               },
-              "prayerlang": {
-                "type": "string"
-              },
               "progress": {
                 "anyOf": [
                   {
@@ -2384,7 +2381,6 @@
             },
             "required": [
               "botId",
-              "prayerlang",
               "runId",
               "runVersion",
               "status"
@@ -2398,9 +2394,6 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/ActionRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
               },
               "progress": {
                 "anyOf": [
@@ -2430,7 +2423,6 @@
             "required": [
               "botId",
               "outcome",
-              "prayerlang",
               "runId",
               "runVersion",
               "status"
@@ -2444,9 +2436,6 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/ActionRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
               },
               "progress": {
                 "anyOf": [
@@ -2476,7 +2465,6 @@
             "required": [
               "botId",
               "outcome",
-              "prayerlang",
               "runId",
               "runVersion",
               "status"
@@ -2490,9 +2478,6 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/ActionRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
               },
               "progress": {
                 "anyOf": [
@@ -2522,7 +2507,6 @@
             "required": [
               "botId",
               "outcome",
-              "prayerlang",
               "runId",
               "runVersion",
               "status"
@@ -2536,9 +2520,6 @@
               },
               "outcome": {
                 "$ref": "#/components/schemas/ActionRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
               },
               "progress": {
                 "anyOf": [
@@ -2568,7 +2549,6 @@
             "required": [
               "botId",
               "outcome",
-              "prayerlang",
               "runId",
               "runVersion",
               "status"
@@ -3102,20 +3082,6 @@
             ],
             "description": "Complete generated player facts from the v2 game-state response."
           },
-          "script_mined_by_item": {
-            "additionalProperties": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "type": "object"
-          },
-          "script_stored_by_item": {
-            "additionalProperties": {
-              "format": "int64",
-              "type": "integer"
-            },
-            "type": "object"
-          },
           "ship": {
             "$ref": "#/components/schemas/V2GameStateShip"
           },
@@ -3151,8 +3117,6 @@
           "owned_ship_details",
           "passengers",
           "player",
-          "script_mined_by_item",
-          "script_stored_by_item",
           "ship",
           "skills"
         ],
@@ -8556,17 +8520,6 @@
               "tick": null
             }
           },
-          "script_execution": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ScriptExecution"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Canonical script lifecycle projected by the owning runtime service."
-          },
           "state": {
             "$ref": "#/components/schemas/BotState"
           },
@@ -9526,20 +9479,6 @@
       "LaneOwner": {
         "description": "Stable description of the owner of a bot's exclusive action lane.",
         "oneOf": [
-          {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "prayer_lang"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "type": "object"
-          },
           {
             "properties": {
               "controller_kind": {
@@ -12087,40 +12026,22 @@
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
-          },
-          "prayerlang": {
-            "type": "string"
           }
         },
         "required": [
           "active",
-          "pendingActions",
-          "prayerlang"
+          "pendingActions"
         ],
         "title": "QueueLaneSnapshot",
         "type": "object"
       },
       "QueueResponse": {
         "properties": {
-          "prayerlang": {
-            "type": "string"
-          },
           "scheduler": {
             "$ref": "#/components/schemas/QueueSnapshot"
-          },
-          "scriptExecution": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ScriptExecutionDto"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
-          "prayerlang",
           "scheduler"
         ],
         "title": "V1QueueResponse",
@@ -13501,574 +13422,6 @@
           "content"
         ],
         "type": "object"
-      },
-      "ScriptErrorKind": {
-        "enum": [
-          "runtime",
-          "user_halt",
-          "cancelled",
-          "replaced",
-          "shutdown",
-          "runner_exited",
-          "internal"
-        ],
-        "type": "string"
-      },
-      "ScriptErrorKindDto": {
-        "enum": [
-          "runtime",
-          "user_halt",
-          "cancelled",
-          "replaced",
-          "shutdown",
-          "runner_exited",
-          "internal"
-        ],
-        "type": "string"
-      },
-      "ScriptExecution": {
-        "description": "Public wire shape for the canonical script projection stored in a fleet entry.",
-        "properties": {
-          "currentLine": {
-            "format": "uint",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "lastLine": {
-            "format": "uint",
-            "minimum": 0.0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "outcome": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ScriptExecutionOutcome"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "runId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "script": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "state": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "state"
-        ],
-        "type": "object"
-      },
-      "ScriptExecutionDto": {
-        "oneOf": [
-          {
-            "properties": {
-              "current_line": {
-                "format": "uint",
-                "minimum": 0.0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "last_line": {
-                "format": "uint",
-                "minimum": 0.0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "outcome": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/ScriptOutcomeDto"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "state": {
-                "enum": [
-                  "running"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "state"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "current_line": {
-                "format": "uint",
-                "minimum": 0.0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "last_line": {
-                "format": "uint",
-                "minimum": 0.0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "outcome": {
-                "$ref": "#/components/schemas/ScriptOutcomeDto"
-              },
-              "state": {
-                "enum": [
-                  "stopped"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "outcome",
-              "state"
-            ],
-            "type": "object"
-          }
-        ],
-        "properties": {
-          "id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "runId": {
-            "default": null,
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "script": {
-            "description": "Original PrayerLang source submitted for this execution.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "id"
-        ],
-        "type": "object"
-      },
-      "ScriptExecutionOutcome": {
-        "oneOf": [
-          {
-            "properties": {
-              "message": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "status": {
-                "enum": [
-                  "success"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "kind": {
-                "type": "string"
-              },
-              "message": {
-                "type": "string"
-              },
-              "status": {
-                "enum": [
-                  "error"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "message",
-              "status"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "ScriptOutcomeDto": {
-        "oneOf": [
-          {
-            "properties": {
-              "message": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "status": {
-                "enum": [
-                  "success"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "kind": {
-                "$ref": "#/components/schemas/ScriptErrorKindDto"
-              },
-              "message": {
-                "type": "string"
-              },
-              "status": {
-                "enum": [
-                  "error"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "message",
-              "status"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "ScriptRunOutcome": {
-        "description": "Terminal result of a submitted PrayerLang script.",
-        "oneOf": [
-          {
-            "properties": {
-              "message": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "status": {
-                "enum": [
-                  "success"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "kind": {
-                "$ref": "#/components/schemas/ScriptErrorKind"
-              },
-              "message": {
-                "type": "string"
-              },
-              "status": {
-                "enum": [
-                  "error"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "message",
-              "status"
-            ],
-            "type": "object"
-          }
-        ]
-      },
-      "ScriptRunRequest": {
-        "properties": {
-          "idempotencyKey": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "script": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "script"
-        ],
-        "title": "V1ScriptRunRequest",
-        "type": "object"
-      },
-      "ScriptRunResponse": {
-        "oneOf": [
-          {
-            "properties": {
-              "botId": {
-                "type": "string"
-              },
-              "prayerlang": {
-                "type": "string"
-              },
-              "progress": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RunProgress"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "runId": {
-                "type": "string"
-              },
-              "runVersion": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "status": {
-                "enum": [
-                  "running"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "botId",
-              "prayerlang",
-              "runId",
-              "runVersion",
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "botId": {
-                "type": "string"
-              },
-              "outcome": {
-                "$ref": "#/components/schemas/ScriptRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
-              },
-              "progress": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RunProgress"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "runId": {
-                "type": "string"
-              },
-              "runVersion": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "status": {
-                "enum": [
-                  "succeeded"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "botId",
-              "outcome",
-              "prayerlang",
-              "runId",
-              "runVersion",
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "botId": {
-                "type": "string"
-              },
-              "outcome": {
-                "$ref": "#/components/schemas/ScriptRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
-              },
-              "progress": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RunProgress"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "runId": {
-                "type": "string"
-              },
-              "runVersion": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "status": {
-                "enum": [
-                  "failed"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "botId",
-              "outcome",
-              "prayerlang",
-              "runId",
-              "runVersion",
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "botId": {
-                "type": "string"
-              },
-              "outcome": {
-                "$ref": "#/components/schemas/ScriptRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
-              },
-              "progress": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RunProgress"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "runId": {
-                "type": "string"
-              },
-              "runVersion": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "status": {
-                "enum": [
-                  "cancelled"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "botId",
-              "outcome",
-              "prayerlang",
-              "runId",
-              "runVersion",
-              "status"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "botId": {
-                "type": "string"
-              },
-              "outcome": {
-                "$ref": "#/components/schemas/ScriptRunOutcome"
-              },
-              "prayerlang": {
-                "type": "string"
-              },
-              "progress": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RunProgress"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "runId": {
-                "type": "string"
-              },
-              "runVersion": {
-                "format": "uint64",
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              "status": {
-                "enum": [
-                  "halted"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "botId",
-              "outcome",
-              "prayerlang",
-              "runId",
-              "runVersion",
-              "status"
-            ],
-            "type": "object"
-          }
-        ],
-        "title": "V1ScriptRunResponse"
       },
       "SectionObservation": {
         "properties": {
@@ -20282,259 +19635,6 @@
           }
         }
       ]
-    },
-    "/api/v1/bots/{botId}/script-run-receipt": {
-      "get": {
-        "operationId": "getScriptRunReceipt",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActionRunReceipt"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Validation failed"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "summary": "Look up the original script run by key"
-      },
-      "parameters": [
-        {
-          "in": "path",
-          "name": "botId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ]
-    },
-    "/api/v1/bots/{botId}/script-runs": {
-      "parameters": [
-        {
-          "in": "path",
-          "name": "botId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "post": {
-        "operationId": "startScriptRun",
-        "parameters": [
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ScriptRunRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScriptRunResponse"
-                }
-              }
-            },
-            "description": "Accepted"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Invalid request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Resource not found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Validation failed"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Temporarily unavailable"
-          }
-        },
-        "summary": "Submit PrayerLang run"
-      }
-    },
-    "/api/v1/bots/{botId}/script-runs/{runId}": {
-      "get": {
-        "operationId": "getScriptRun",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScriptRunResponse"
-                }
-              }
-            },
-            "description": "Success"
-          }
-        },
-        "summary": "Read PrayerLang run"
-      },
-      "parameters": [
-        {
-          "in": "path",
-          "name": "botId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "in": "path",
-          "name": "runId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ]
-    },
-    "/api/v1/bots/{botId}/script-runs/{runId}/cancel": {
-      "parameters": [
-        {
-          "in": "path",
-          "name": "botId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        },
-        {
-          "in": "path",
-          "name": "runId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "post": {
-        "operationId": "cancelScriptRun",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CancelRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ScriptRunResponse"
-                }
-              }
-            },
-            "description": "Success"
-          }
-        },
-        "summary": "Cancel PrayerLang run"
-      }
     },
     "/api/v1/fleet/fuel": {
       "get": {

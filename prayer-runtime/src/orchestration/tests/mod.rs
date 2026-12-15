@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use super::*;
 use crate::engine::GalaxyData;
-use crate::read_context::ExecutionReadContext;
 use prayer_actions::ActionArg;
 
 fn command(action: &str, args: Vec<ActionArg>) -> ResolvedAction {
@@ -554,18 +553,11 @@ fn passthrough_command_maps_to_api_action() {
 
 #[test]
 fn faction_invite_maps_quoted_username_to_api_action() {
-    let mut engine = crate::engine::RuntimeEngine::default();
-    engine
-        .set_script(
-            "faction_invite \"Pike Market Bot 4\";",
-            Some(ExecutionReadContext::default()),
-        )
-        .expect("faction command should parse");
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
-    let mut planner = CommandPlanner::new(command.clone(), None, HashSet::new());
+    let command = crate::action_resolution::resolve_action(prayer_actions::Action::FactionInvite {
+        player: "Pike Market Bot 4".into(),
+    })
+    .expect("resolve faction invite");
+    let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) = expect_api_call(
         planner
             .next(&PlanningState::default(), None)
@@ -577,18 +569,12 @@ fn faction_invite_maps_quoted_username_to_api_action() {
 
 #[test]
 fn faction_set_role_maps_to_promote_payload_keys() {
-    let mut engine = crate::engine::RuntimeEngine::default();
-    engine
-        .set_script(
-            "faction_set_role \"Joshua Aldrac\" officer;",
-            Some(ExecutionReadContext::default()),
-        )
-        .expect("faction command should parse");
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
-    let mut planner = CommandPlanner::new(command.clone(), None, HashSet::new());
+    let command = crate::action_resolution::resolve_action(prayer_actions::Action::FactionSetRole {
+        player: "Joshua Aldrac".into(),
+        role: "officer".into(),
+    })
+    .expect("resolve faction set role");
+    let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) = expect_api_call(
         planner
             .next(&PlanningState::default(), None)
@@ -604,18 +590,13 @@ fn faction_set_role_maps_to_promote_payload_keys() {
 
 #[test]
 fn faction_facility_build_maps_to_facility_api() {
-    let mut engine = crate::engine::RuntimeEngine::default();
-    engine
-        .set_script(
-            "faction_facility_build faction_storage;",
-            Some(ExecutionReadContext::default()),
-        )
-        .expect("facility command should parse");
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
-    let mut planner = CommandPlanner::new(command.clone(), None, HashSet::new());
+    let command = crate::action_resolution::resolve_action(
+        prayer_actions::Action::FactionFacilityBuild {
+            facility_type: "faction_storage".into(),
+        },
+    )
+    .expect("resolve facility build");
+    let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) = expect_api_call(
         planner
             .next(&docked_state("sol", "station_1"), None)
@@ -630,18 +611,12 @@ fn faction_facility_build_maps_to_facility_api() {
 
 #[test]
 fn found_station_maps_to_facility_api_without_docking_requirement() {
-    let mut engine = crate::engine::RuntimeEngine::default();
-    engine
-        .set_script(
-            "found_station \"Freeport Alpha\" false;",
-            Some(ExecutionReadContext::default()),
-        )
-        .expect("found station command should parse");
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
-    let mut planner = CommandPlanner::new(command.clone(), None, HashSet::new());
+    let command = crate::action_resolution::resolve_action(prayer_actions::Action::FoundStation {
+        name: "Freeport Alpha".into(),
+        public_access: false,
+    })
+    .expect("resolve found station");
+    let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) = expect_api_call(
         planner
             .next(&PlanningState::default(), None)
@@ -655,17 +630,12 @@ fn found_station_maps_to_facility_api_without_docking_requirement() {
 
 #[test]
 fn facility_upgrade_maps_ids_and_type_to_facility_api() {
-    let mut engine = crate::engine::RuntimeEngine::default();
-    engine
-        .set_script(
-            "facility_upgrade \"facility 12\" advanced_workshop;",
-            Some(ExecutionReadContext::default()),
-        )
-        .expect("facility command should parse");
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
+    let command =
+        crate::action_resolution::resolve_action(prayer_actions::Action::FacilityUpgrade(prayer_actions::FacilityUpgradeRequest {
+            facility_id: "facility 12".into(),
+            facility_type: "advanced_workshop".into(),
+        }))
+        .expect("resolve facility upgrade");
     let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) = expect_api_call(
         planner
@@ -681,35 +651,28 @@ fn facility_upgrade_maps_ids_and_type_to_facility_api() {
 #[test]
 fn facility_config_commands_map_to_facility_api() {
     let state = docked_state("sol", "station_1");
-    let mut engine = crate::engine::RuntimeEngine::default();
-    engine
-            .set_script(
-                "facility_set_access \"facility 12\" public;\nfacility_set_output_price \"facility 12\" steel_plate 150;\nfacility_set_name \"facility 12\" \"North Mill\";",
-                Some(ExecutionReadContext::default()),
-            )
-            .expect("facility config commands should parse");
 
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
-    let mut planner = CommandPlanner::new(command.clone(), None, HashSet::new());
+    let command =
+        crate::action_resolution::resolve_action(prayer_actions::Action::FacilitySetAccess(prayer_actions::FacilityAccessRequest {
+            facility_id: "facility 12".into(),
+            access: "public".into(),
+        }))
+        .expect("resolve set access");
+    let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) = expect_api_call(planner.next(&state, None).expect("plan set access"));
     let payload = payload.expect("payload");
     assert_eq!(action, "spacemolt_facility/set_access");
     assert_eq!(payload["facility_id"], "facility 12");
     assert_eq!(payload["access"], "public");
-    engine.execute_result(
-        &command,
-        EngineExecutionResult::default(),
-        ExecutionReadContext::default(),
-    );
 
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
-    let mut planner = CommandPlanner::new(command.clone(), None, HashSet::new());
+    let command =
+        crate::action_resolution::resolve_action(prayer_actions::Action::FacilitySetOutputPrice(prayer_actions::FacilityOutputPriceRequest {
+            facility_id: "facility 12".into(),
+            item: prayer_actions::ItemId("steel_plate".into()),
+            price: 150,
+        }))
+        .expect("resolve set output price");
+    let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) =
         expect_api_call(planner.next(&state, None).expect("plan set output price"));
     let payload = payload.expect("payload");
@@ -717,16 +680,13 @@ fn facility_config_commands_map_to_facility_api() {
     assert_eq!(payload["facility_id"], "facility 12");
     assert_eq!(payload["item_id"], "steel_plate");
     assert_eq!(payload["price"], 150);
-    engine.execute_result(
-        &command,
-        EngineExecutionResult::default(),
-        ExecutionReadContext::default(),
-    );
 
-    let command = engine
-        .decide_next(ExecutionReadContext::default())
-        .expect("decide")
-        .expect("command");
+    let command =
+        crate::action_resolution::resolve_action(prayer_actions::Action::FacilitySetName(prayer_actions::FacilityNameRequest {
+            facility_id: "facility 12".into(),
+            custom_name: "North Mill".into(),
+        }))
+        .expect("resolve set name");
     let mut planner = CommandPlanner::new(command, None, HashSet::new());
     let (action, payload) = expect_api_call(planner.next(&state, None).expect("plan set name"));
     let payload = payload.expect("payload");

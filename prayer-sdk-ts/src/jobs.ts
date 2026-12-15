@@ -20,13 +20,10 @@ export function queueFacts(queue: QueueResponse) {
     s.halted === false &&
     s.runningAction === false &&
     s.pendingActions === 0;
-  const script = queue.scriptExecution;
   return {
     occupied,
     confirmedIdle,
-    scriptRunning: script?.state === "running",
-    scriptStopped: !script || script.state === "stopped",
-    idle: confirmedIdle && (!script || script.state === "stopped"),
+    idle: confirmedIdle,
   };
 }
 

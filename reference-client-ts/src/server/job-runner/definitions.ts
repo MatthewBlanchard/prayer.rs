@@ -27,13 +27,4 @@ export const JOB_DEFINITIONS: JobDefinition[] = [
     defaults: {},
     capabilities: ["halt_now"],
   },
-  {
-    kind: "script",
-    title: "Run Script",
-    description: "Run PrayerLang directly on selected bots.",
-    mode: "one_shot",
-    fields: [bots, { name: "script", label: "PrayerLang", type: "textarea", required: true }, { name: "failFast", label: "Fail fast", type: "boolean" }],
-    defaults: { failFast: true },
-    capabilities: ["halt_now"],
-  },
 ];
