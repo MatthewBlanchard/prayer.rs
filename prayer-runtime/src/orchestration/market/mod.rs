@@ -2,6 +2,61 @@
 
 use super::*;
 
+struct BuyOptions<'a> {
+    cap: Option<i64>,
+    resting: bool,
+    destination: Option<&'a str>,
+}
+
+impl<'a> BuyOptions<'a> {
+    fn parse(command: &'a ResolvedAction) -> Result<Self, OperationFailure> {
+        // buy_args omits absent fields, so delivery may follow quantity,
+        // price, or an explicit resting mode. Keep the saved command intact.
+        let cap = optional_positive_i64(command, 2);
+        let mut tail = command
+            .args
+            .iter()
+            .skip(if cap.is_some() { 3 } else { 2 })
+            .peekable();
+        let resting = matches!(
+            tail.peek().and_then(|arg| arg.as_str()),
+            Some("order" | "rest" | "resting")
+        );
+        if resting {
+            tail.next();
+        }
+        let destination = match tail.next() {
+            None => None,
+            Some(arg) => match arg.as_str().and_then(|v| v.strip_prefix("deliver_to=")) {
+                Some(dest @ ("cargo" | "storage")) if tail.next().is_none() => Some(dest),
+                _ => {
+                    return Err(OperationFailure::InvalidIntent(
+                        "invalid buy options".into(),
+                    ))
+                }
+            },
+        };
+        Ok(Self {
+            cap,
+            resting,
+            destination,
+        })
+    }
+
+    fn call(&self, item_id: &str, quantity: i64, price_each: i64) -> RuntimeOperation {
+        let mut payload = serde_json::json!({
+            "item_id": item_id, "quantity": quantity, "price_each": price_each
+        });
+        if let Some(dest) = self.destination {
+            payload["deliver_to"] = Value::String(dest.into());
+        }
+        RuntimeOperation::SpaceMoltAction {
+            action: "spacemolt_market/create_buy_order".into(),
+            payload: Some(payload),
+        }
+    }
+}
+
 impl CommandPlanner {
     pub(super) fn start_buy(
         &mut self,
@@ -15,9 +70,9 @@ impl CommandPlanner {
         // Optional max price per unit: when present, the order only matches
         // asks at or below it and the quantity is pre-trimmed to that depth,
         // so a stale book can't make us overpay or rest a remainder.
-        let max_price = optional_positive_i64(&self.command, 2);
-        let place_order = explicit_buy_order_mode(&self.command)?;
-        if place_order {
+        let options = BuyOptions::parse(&self.command)?;
+        let max_price = options.cap;
+        if options.resting {
             let Some(price_each) = max_price else {
                 return Err(OperationFailure::InvalidIntent(
                     "buy order mode requires a max price".to_string(),
@@ -30,23 +85,7 @@ impl CommandPlanner {
                 quantity,
                 price_each,
             };
-            let mut call = create_buy_order_call(&item_id, quantity, price_each);
-            if let Some(destination) = self
-                .command
-                .args
-                .get(4)
-                .and_then(ActionArg::as_str)
-                .and_then(|v| v.strip_prefix("deliver_to="))
-            {
-                if let RuntimeOperation::SpaceMoltAction {
-                    payload: Some(payload),
-                    ..
-                } = &mut call
-                {
-                    payload["deliver_to"] = Value::String(destination.to_string());
-                }
-            }
-            return Ok(call);
+            return Ok(options.call(&item_id, quantity, price_each));
         }
         let sell_orders = state
             .market
@@ -104,7 +143,7 @@ impl CommandPlanner {
             quantity,
             price_each,
         };
-        Ok(create_buy_order_call(&item_id, quantity, price_each))
+        Ok(options.call(&item_id, quantity, price_each))
     }
 
     pub(super) fn continue_buy_order(
@@ -135,7 +174,7 @@ impl CommandPlanner {
         if conflicting.is_empty() {
             // Nothing to cancel — retry immediately (mirrors the empty loop).
             self.phase = Phase::AwaitFinalCall;
-            return Ok(create_buy_order_call(&item_id, quantity, price_each));
+            return Ok(BuyOptions::parse(&self.command)?.call(&item_id, quantity, price_each));
         }
         Ok(self.issue_crossing_cancel(conflicting, 0, item_id, quantity, price_each))
     }
@@ -197,6 +236,12 @@ impl CommandPlanner {
         last: Option<ApiOutcome>,
     ) -> Result<RuntimeOperation, OperationFailure> {
         let _ = require_success(last)?;
+        let options = BuyOptions::parse(&self.command)?;
+        // A storage order never authorizes moving stock into cargo.
+        if options.destination == Some("storage") {
+            self.phase = Phase::AwaitFinalCall;
+            return Ok(options.call(&item_id, quantity, price_each));
+        }
         let cargo_free = (state.cargo_capacity - state.cargo_used).max(0);
         let fittable = cargo_fittable_units(state, &item_id, cargo_free);
         let storage_available = state
@@ -225,7 +270,7 @@ impl CommandPlanner {
         }
 
         self.phase = Phase::AwaitFinalCall;
-        Ok(create_buy_order_call(&item_id, quantity, price_each))
+        Ok(options.call(&item_id, quantity, price_each))
     }
 
     pub(super) fn continue_crossing_buy_withdraw(
@@ -251,11 +296,7 @@ impl CommandPlanner {
             return Ok(complete(completed_with_message(message)));
         }
         self.phase = Phase::AwaitFinalCall;
-        Ok(create_buy_order_call(
-            &item_id,
-            remaining_quantity,
-            price_each,
-        ))
+        Ok(BuyOptions::parse(&self.command)?.call(&item_id, remaining_quantity, price_each))
     }
 
     pub(super) fn start_sell(

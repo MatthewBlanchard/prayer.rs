@@ -3494,3 +3494,101 @@ fn crossing_is_bound_to_the_current_entrance() {
     state.current_poi = None;
     assert!(cross(&state).is_err());
 }
+
+fn routed_buy(price: Option<u64>, resting: bool, destination: &str) -> CommandPlanner {
+    let buy = prayer_actions::BuyRequest {
+        item: prayer_actions::ItemId("iron".into()),
+        quantity: 5,
+        max_price: price,
+        place_order: resting,
+        deliver_to: Some(destination.into()),
+    };
+    let cmd = crate::resolve_action(prayer_actions::Action::Buy(buy)).unwrap();
+    CommandPlanner::new(cmd, None, HashSet::new())
+}
+
+#[test]
+fn routed_buy_respects_mode_depth_and_destination() {
+    let mut s = station_market_state();
+    Arc::make_mut(&mut s.market).sell_orders.insert(
+        "iron".into(),
+        vec![
+            crate::engine::MarketOrder {
+                price_each: 7,
+                quantity: 3,
+                source: None,
+                my_quantity: None,
+            },
+            crate::engine::MarketOrder {
+                price_each: 11,
+                quantity: 9,
+                source: None,
+                my_quantity: None,
+            },
+        ],
+    );
+    for dest in ["cargo", "storage"] {
+        for (cap, rest, quantity, price) in [
+            (Some(9), false, 3, 9),
+            (None, false, 5, 7),
+            (Some(4), true, 5, 4),
+        ] {
+            let mut p = routed_buy(cap, rest, dest);
+            let (action, payload) = expect_api_call(p.next(&s, None).unwrap());
+            assert_eq!(action, "spacemolt_market/create_buy_order");
+            assert_eq!(
+                payload.unwrap(),
+                serde_json::json!({"item_id":"iron","quantity":quantity,"price_each":price,"deliver_to":dest})
+            );
+        }
+        expect_complete(routed_buy(Some(6), false, dest).next(&s, None).unwrap());
+    }
+}
+
+#[test]
+fn routed_buy_rejects_invalid_options() {
+    let s = station_market_state();
+    for mut p in [
+        routed_buy(None, true, "cargo"),
+        routed_buy(Some(5), false, "unknown"),
+        routed_buy(Some(0), false, "storage"),
+    ] {
+        assert!(matches!(
+            p.next(&s, None),
+            Err(OperationFailure::InvalidIntent(_))
+        ));
+    }
+    for option in ["deliver_to=storage", "order", "other"] {
+        let mut p = routed_buy(Some(5), false, "cargo");
+        p.command.args.push(ActionArg::Any(option.into()));
+        assert!(matches!(
+            p.next(&s, None),
+            Err(OperationFailure::InvalidIntent(_))
+        ));
+    }
+}
+
+#[test]
+fn routed_buy_keeps_storage_delivery_after_crossing() {
+    let mut s = station_market_state();
+    let mut p = routed_buy(Some(9), true, "storage");
+    expect_api_call(p.next(&s, None).unwrap());
+    let crossing = serde_json::json!({"error":{"code":"crossing_order","order_id":"ord_1"}});
+    assert_eq!(
+        expect_api_call(p.next(&s, Some(ApiOutcome::Success(crossing))).unwrap()).0,
+        "spacemolt_market/cancel_order"
+    );
+    assert!(matches!(
+        p.next(&s, Some(ApiOutcome::Success(serde_json::json!({}))))
+            .unwrap(),
+        RuntimeOperation::RefreshState
+    ));
+    s.storage = Arc::new(HashMap::from([(
+        "poi_home".into(),
+        HashMap::from([("iron".into(), 3)]),
+    )]));
+    let (action, payload) =
+        expect_api_call(p.next(&s, Some(ApiOutcome::Success(Value::Null))).unwrap());
+    assert_eq!(action, "spacemolt_market/create_buy_order");
+    assert_eq!(payload.unwrap()["deliver_to"], "storage");
+}
