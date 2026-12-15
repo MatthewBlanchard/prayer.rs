@@ -780,6 +780,31 @@ pub struct RuntimeGalaxyKnownPoiInfoDto {
     pub last_observed_unix: Option<i64>,
     pub first_visited_unix: Option<i64>,
     pub last_visited_unix: Option<i64>,
+    /// Latest public pump quote from a direct station read. Absent means unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub station_fuel: Option<RuntimeStationFuelDto>,
+}
+
+/// Public station pump quote. Check `observed_at_unix` before relying on it.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStationFuelDto {
+    /// Base that sells the fuel.
+    pub base_id: String,
+    /// Base price per unit before tax.
+    pub price: Option<i64>,
+    /// Price per unit including tax. Never add tax again.
+    pub price_all_in: Option<i64>,
+    /// Tax per unit included in `price_all_in`.
+    pub tax_per_unit: Option<i64>,
+    /// Public pump fuel at observation time. Excludes faction bunkers.
+    pub reserve: Option<i64>,
+    /// Public pump capacity.
+    pub capacity: Option<i64>,
+    /// Whether the station listed a refuel service.
+    pub refuel_service: bool,
+    /// Observation time in Unix seconds.
+    pub observed_at_unix: i64,
 }
 
 /// Galaxy prices DTO.

@@ -12985,6 +12985,17 @@
             },
             "type": "array"
           },
+          "stationFuel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeStationFuelDto"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest public pump quote from a direct station read. Absent means unknown."
+          },
           "systemId": {
             "description": "System id.",
             "type": "string"
@@ -13259,6 +13270,70 @@
           "remainingDisplay",
           "resourceId",
           "richnessText"
+        ],
+        "type": "object"
+      },
+      "RuntimeStationFuelDto": {
+        "description": "Public station pump quote. Check `observed_at_unix` before relying on it.",
+        "properties": {
+          "baseId": {
+            "description": "Base that sells the fuel.",
+            "type": "string"
+          },
+          "capacity": {
+            "description": "Public pump capacity.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "observedAtUnix": {
+            "description": "Observation time in Unix seconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "price": {
+            "description": "Base price per unit before tax.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "priceAllIn": {
+            "description": "Price per unit including tax. Never add tax again.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "refuelService": {
+            "description": "Whether the station listed a refuel service.",
+            "type": "boolean"
+          },
+          "reserve": {
+            "description": "Public pump fuel at observation time. Excludes faction bunkers.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "taxPerUnit": {
+            "description": "Tax per unit included in `price_all_in`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "baseId",
+          "observedAtUnix",
+          "refuelService"
         ],
         "type": "object"
       },

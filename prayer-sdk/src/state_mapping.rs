@@ -16,6 +16,7 @@ use crate::{
     RuntimeArbitrageDealDto, RuntimeArbitrageDisposeToDto, RuntimeCatalogueDto,
     RuntimeCommanderGalaxyStateDto, RuntimeFactionGarageDto, RuntimeFactionGarageShipProjectionDto,
     RuntimeGalaxyCatalogDto, RuntimeGalaxyKnownPoiInfoDto, RuntimeGalaxyMapSnapshotDto,
+    RuntimeStationFuelDto,
     RuntimeGalaxyMarketDto, RuntimeGalaxyPoiInfoDto, RuntimeGalaxyResourcesDto,
     RuntimeGalaxySystemInfoDto, RuntimeGalaxyWildlifeDto, RuntimeGameChatMessageDto,
     RuntimeGameNotificationDto, RuntimeItemQuantityProjectionDto, RuntimeLocationDto,
@@ -602,6 +603,16 @@ pub fn map_shared_galaxy_map(galaxy: &GalaxyData) -> Result<RuntimeGalaxyMapSnap
                 last_observed_unix: poi.last_observed_unix,
                 first_visited_unix: poi.first_visited_unix,
                 last_visited_unix: poi.last_visited_unix,
+                station_fuel: poi.station_fuel.as_ref().map(|quote| RuntimeStationFuelDto {
+                    base_id: quote.base_id.clone(),
+                    price: quote.price,
+                    price_all_in: quote.price_all_in,
+                    tax_per_unit: quote.tax_per_unit,
+                    reserve: quote.reserve,
+                    capacity: quote.capacity,
+                    refuel_service: quote.refuel_service,
+                    observed_at_unix: quote.observed_at_unix,
+                }),
             }
         })
         .collect::<Vec<_>>();
@@ -1666,6 +1677,46 @@ mod tests {
         let error = map_commander_session_state(&BotState::default(), &WorldReadState::default())
             .expect_err("missing actor position must fail");
         assert!(error.to_string().contains("system"));
+    }
+
+    #[test]
+    fn galaxy_map_exposes_station_fuel_quotes_in_camel_case() {
+        let mut galaxy = GalaxyData::default();
+        for (id, fuel) in [
+            ("port", Some(prayer_state::StationFuelQuote {
+                base_id: "port_base".into(),
+                price: Some(5),
+                price_all_in: Some(6),
+                tax_per_unit: Some(1),
+                reserve: Some(0),
+                capacity: Some(1000),
+                refuel_service: true,
+                observed_at_unix: 42,
+            })),
+            ("belt", None),
+        ] {
+            galaxy.poi_records.insert(
+                id.into(),
+                prayer_state::PoiKnowledge {
+                    id: id.into(),
+                    system_id: "sol".into(),
+                    station_fuel: fuel,
+                    ..Default::default()
+                },
+            );
+        }
+        let map = serde_json::to_value(map_shared_galaxy_map(&galaxy).unwrap()).unwrap();
+        let pois = map["knownPois"].as_array().unwrap();
+        let port = pois.iter().find(|p| p["id"] == "port").unwrap();
+        assert_eq!(
+            port["stationFuel"],
+            serde_json::json!({
+                "baseId": "port_base", "price": 5, "priceAllIn": 6, "taxPerUnit": 1,
+                "reserve": 0, "capacity": 1000, "refuelService": true, "observedAtUnix": 42
+            })
+        );
+        let belt = pois.iter().find(|p| p["id"] == "belt").unwrap();
+        assert!(belt.get("stationFuel").is_none(), "absent means unknown");
     }
 
     #[test]

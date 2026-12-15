@@ -255,6 +255,33 @@ pub struct PoiKnowledge {
     pub first_visited_unix: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_visited_unix: Option<i64>,
+    /// Latest public pump quote from a direct `get_poi` read of this station.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub station_fuel: Option<StationFuelQuote>,
+}
+
+/// Public station pump quote observed by one `get_poi` read.
+///
+/// Faction bunkers are excluded. `None` means the read did not report the
+/// value; zero is a real observation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StationFuelQuote {
+    /// Base that sells the fuel.
+    pub base_id: String,
+    /// Base price per unit before tax.
+    pub price: Option<i64>,
+    /// Price per unit including tax.
+    pub price_all_in: Option<i64>,
+    /// Tax per unit included in `price_all_in`.
+    pub tax_per_unit: Option<i64>,
+    /// Public pump fuel available at observation time.
+    pub reserve: Option<i64>,
+    /// Public pump capacity.
+    pub capacity: Option<i64>,
+    /// Whether the station listed a refuel service.
+    pub refuel_service: bool,
+    /// Observation time in Unix seconds.
+    pub observed_at_unix: i64,
 }
 
 impl PoiKnowledge {

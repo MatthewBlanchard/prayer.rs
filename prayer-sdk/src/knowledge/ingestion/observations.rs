@@ -556,6 +556,16 @@ fn merge_poi_record(
         current.last_observed_unix =
             latest(current.last_observed_unix, incoming.last_observed_unix);
     }
+    // A pump quote has its own clock. Partial rows without one never clear it.
+    if let Some(quote) = incoming.station_fuel.as_ref() {
+        if current
+            .station_fuel
+            .as_ref()
+            .is_none_or(|known| quote.observed_at_unix >= known.observed_at_unix)
+        {
+            current.station_fuel = Some(quote.clone());
+        }
+    }
     current.first_discovered_unix = earliest(
         current.first_discovered_unix,
         incoming.first_discovered_unix,
@@ -933,6 +943,36 @@ mod canonical_merge_tests {
             knowledge.galaxy.shortest_path_hops("alpha", "old_neighbor"),
             None
         );
+    }
+
+    #[test]
+    fn station_fuel_quote_keeps_its_own_clock() {
+        let quote = |price: i64, at: i64| prayer_state::StationFuelQuote {
+            base_id: "base".into(),
+            price_all_in: Some(price),
+            refuel_service: true,
+            observed_at_unix: at,
+            ..Default::default()
+        };
+        let record = |observed: i64, fuel: Option<prayer_state::StationFuelQuote>| {
+            prayer_state::PoiKnowledge {
+                id: "station".into(),
+                system_id: "sol".into(),
+                last_observed_unix: Some(observed),
+                station_fuel: fuel,
+                ..Default::default()
+            }
+        };
+        let mut current = record(10, Some(quote(6, 10)));
+        // A later scan without a pump read keeps the quote and its age.
+        merge_poi_record(&mut current, &record(20, None));
+        assert_eq!(current.station_fuel, Some(quote(6, 10)));
+        // A fresher pump read replaces it, even on an otherwise older row.
+        merge_poi_record(&mut current, &record(5, Some(quote(7, 30))));
+        assert_eq!(current.station_fuel, Some(quote(7, 30)));
+        // A stale pump read never overwrites a newer one.
+        merge_poi_record(&mut current, &record(40, Some(quote(9, 25))));
+        assert_eq!(current.station_fuel, Some(quote(7, 30)));
     }
 
     #[test]

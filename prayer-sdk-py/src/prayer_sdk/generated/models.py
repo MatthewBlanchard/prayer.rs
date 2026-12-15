@@ -2593,6 +2593,7 @@ class RuntimeGalaxyKnownPoiInfoDto(WireModel):
     last_visited_unix: int | None = Field(None, alias='lastVisitedUnix')
     name: str = Field(...)
     resources: tuple[RuntimePoiResourceInfoDto, ...] = Field(...)
+    station_fuel: RuntimeStationFuelDto | None = Field(None, alias='stationFuel')
     system_id: str = Field(..., alias='systemId')
     type: str = Field(...)
     wormhole_destination_id: str | None = Field(None, alias='wormholeDestinationId')
@@ -2639,6 +2640,16 @@ class RuntimePoiResourceInfoDto(WireModel):
     resource_id: str = Field(..., alias='resourceId')
     richness: int | None = Field(None)
     richness_text: str = Field(..., alias='richnessText')
+
+class RuntimeStationFuelDto(WireModel):
+    base_id: str = Field(..., alias='baseId')
+    capacity: int | None = Field(None)
+    observed_at_unix: int = Field(..., alias='observedAtUnix')
+    price: int | None = Field(None)
+    price_all_in: int | None = Field(None, alias='priceAllIn')
+    refuel_service: bool = Field(..., alias='refuelService')
+    reserve: int | None = Field(None)
+    tax_per_unit: int | None = Field(None, alias='taxPerUnit')
 
 class RuntimeVirtualOrderReservationResultDto(WireModel):
     accepted: int = Field(...)
@@ -3778,6 +3789,7 @@ RuntimeGalaxyPoiInfoDto.model_rebuild()
 RuntimeGalaxySystemInfoDto.model_rebuild()
 RuntimeInventoryClaimHealthDto.model_rebuild()
 RuntimePoiResourceInfoDto.model_rebuild()
+RuntimeStationFuelDto.model_rebuild()
 RuntimeVirtualOrderReservationResultDto.model_rebuild()
 RuntimeWildlifeCreatureDto.model_rebuild()
 RuntimeWildlifePoiDto.model_rebuild()

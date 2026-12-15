@@ -386,6 +386,7 @@ fn project_inspected_poi(
             }
         }
     }
+    record.station_fuel = station_fuel_quote(payload, observed_at);
     let resources = payload.get("resources").or_else(|| poi.get("resources"));
     record.resources = resources_from_json(resources);
     record.resources_complete = true;
@@ -400,6 +401,42 @@ fn project_inspected_poi(
     );
     galaxy.poi_records.insert(record.id.clone(), record);
     Some(galaxy)
+}
+
+/// Public pump quote from a `get_poi` payload. Prices and services are
+/// top-level fields; the public reserve is the base's `fuel`. Faction bunker
+/// fields are never read here.
+fn station_fuel_quote(
+    payload: &serde_json::Value,
+    observed_at: i64,
+) -> Option<prayer_state::StationFuelQuote> {
+    let base = payload.get("base").filter(|base| base.is_object())?;
+    let base_id = base
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
+    let int = |value: Option<&serde_json::Value>| value.and_then(serde_json::Value::as_i64);
+    let price = int(payload.get("fuel_price"));
+    let tax_per_unit = int(payload.get("fuel_tax_per_unit"));
+    let price_all_in = int(payload.get("fuel_price_all_in")).or(match (price, tax_per_unit) {
+        (Some(price), Some(tax)) => price.checked_add(tax),
+        (Some(price), None) => Some(price),
+        _ => None,
+    });
+    let services = payload.get("services").and_then(serde_json::Value::as_array);
+    Some(prayer_state::StationFuelQuote {
+        base_id: base_id.to_string(),
+        price,
+        price_all_in,
+        tax_per_unit,
+        reserve: int(base.get("fuel")),
+        capacity: int(base.get("max_fuel")),
+        refuel_service: services.is_some_and(|services| {
+            services.iter().any(|service| service.as_str() == Some("refuel"))
+        }),
+        observed_at_unix: observed_at,
+    })
 }
 
 pub fn project_survey_system_galaxy(
@@ -460,7 +497,7 @@ pub fn project_survey_system_galaxy(
     Some(galaxy)
 }
 
-fn observation_unix() -> i64 {
+pub(crate) fn observation_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
@@ -1209,6 +1246,54 @@ mod tests {
                 },
             ),
         }
+    }
+
+    #[test]
+    fn station_get_poi_records_public_pump_quote_without_faction_bunker() {
+        let typed = project_executed_command(&query_fixture(
+            "get_poi",
+            include_str!("../testdata/observations/get_poi_station.json"),
+        ))
+        .expect("typed station POI");
+        let quote = typed[0].world.galaxy.poi_records["port_poi"]
+            .station_fuel
+            .clone()
+            .expect("pump quote");
+        assert_eq!(quote.base_id, "port_base");
+        assert_eq!(quote.price, Some(5));
+        assert_eq!(quote.price_all_in, Some(6));
+        assert_eq!(quote.tax_per_unit, Some(1));
+        assert_eq!(quote.reserve, Some(800), "public pump, never the faction bunker");
+        assert_eq!(quote.capacity, Some(1000));
+        assert!(quote.refuel_service);
+        assert!(quote.observed_at_unix > 0);
+
+        let raw: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/observations/get_poi_station.json"))
+                .unwrap();
+        let wrapped = project_get_poi_json(&serde_json::json!({ "result": raw })).unwrap();
+        assert_eq!(
+            wrapped.poi_records["port_poi"].station_fuel.as_ref().map(|q| (q.price_all_in, q.reserve)),
+            Some((Some(6), Some(800)))
+        );
+
+        // Without an all-in price, the base price plus tax is the all-in price.
+        // A station with no refuel service still records that fact.
+        let mut partial = raw.clone();
+        partial.as_object_mut().unwrap().remove("fuel_price_all_in");
+        partial["services"] = serde_json::json!(["market"]);
+        let partial = project_get_poi_json(&partial).unwrap();
+        let quote = partial.poi_records["port_poi"].station_fuel.as_ref().unwrap();
+        assert_eq!(quote.price_all_in, Some(6));
+        assert!(!quote.refuel_service);
+
+        // A non-base POI has no pump.
+        let belt = project_executed_command(&query_fixture(
+            "get_poi",
+            include_str!("../testdata/observations/get_poi.json"),
+        ))
+        .unwrap();
+        assert!(belt[0].world.galaxy.poi_records["belt_1"].station_fuel.is_none());
     }
 
     #[test]
