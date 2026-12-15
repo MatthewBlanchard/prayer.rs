@@ -2,7 +2,7 @@ import type { ActionInput, Prayer } from "./client.js";
 import type { ActionRunResponse } from "./generated/types.js";
 import { readActionRun } from "./jobs.js";
 
-/** Persist this intent before dispatch. Reuse the same payload throughout recovery. */
+/** One action, supplied directly or in a singleton array. Persist this intent before dispatch. Reuse the same payload throughout recovery. */
 export type ActionStep = {
   botId: string;
   key: string;
@@ -33,6 +33,7 @@ export async function resolveActionStep(
     ...(id === undefined ? {} : { runId: id }),
   });
   check();
+  if (Array.isArray(actions) && actions.length !== 1) return {state:"conflict"};
   const id = await prayer.lookupRun(botId, "actions", key, actions, {signal});
   check();
   if (!id) return waiting(runId);
@@ -40,6 +41,10 @@ export async function resolveActionStep(
   const receipt = await readActionRun(prayer.advanced.api, botId, id, signal);
   check();
   const proof = receipt.progress;
+  if ((proof?.actionIndex != null && proof.actionIndex !== 0) ||
+      (receipt.status === "failed" && receipt.outcome.status === "failed" && receipt.outcome.action_index !== 0))
+    return {state:"conflict"};
+  if (proof?.actionIndex !== 0) return waiting(id);
   if (receipt.status === "succeeded" && receipt.outcome.status === "succeeded" &&
       proof?.disposition === "complete" && proof.reason === "confirmed" &&
       proof.nativeSuccess === true && proof.interrupt === false)
