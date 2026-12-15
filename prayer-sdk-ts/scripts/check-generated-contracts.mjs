@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "../..");
 const generated = readFileSync(resolve(root, "prayer-sdk-ts/src/generated/types.ts"), "utf8");
@@ -15,25 +15,8 @@ const opaqueContracts = new Map([
 ]);
 
 for (const declaration of generated.matchAll(/^export (?:interface|type) (\w+).*\bunknown\b.*$/gm)) {
-  const [text, name] = declaration;
+  const [, name] = declaration;
   if (!opaqueContracts.has(name)) {
     throw new Error(`Unexpected unknown in generated public contract ${name}`);
-  }
-}
-
-const clientRoot = resolve(root, "reference-client-ts/src");
-const sourceFiles = [];
-const visit = (directory) => {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) visit(path);
-    else if ([".ts", ".tsx"].includes(extname(path))) sourceFiles.push(path);
-  }
-};
-visit(clientRoot);
-for (const path of sourceFiles) {
-  const source = readFileSync(path, "utf8");
-  if (/(?:\bas\s+any\b|:\s*any\b|<any>|\[field:\s*string\]:\s*any\b)/.test(source)) {
-    throw new Error(`Client source replaces a typed contract with any: ${path}`);
   }
 }

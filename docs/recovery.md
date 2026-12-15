@@ -32,8 +32,7 @@ revision immediately, without a tick boundary or socket handoff. The response
 headers identify the generation and revision.
 
 Rollback prepares the previous handler against the current revision and
-publishes a higher generation. The reference supervisor uses the same rule
-for `replaceTurn`. Existing child payloads stay pinned. The host supplies
+publishes a higher generation. The host supplies
 trusted handler code and decides when to call these hooks. There is no
 remote code loader. Replacing the transport binary itself requires stopping
 admission, draining work, shutting down the SDK and releasing the lease before
@@ -48,14 +47,6 @@ the API. Write `1 compact` and send SIGHUP to the owner process. A successful
 body. Other metadata requests retain their usual response. Write
 `2 standard` and signal again to restore the previous behavior as generation
 3. Read the current generation from `/ready` before each change.
-
-For the reference server, set `PRAYER_LOCAL_JOB_PROFILE` to a separate file.
-Use `1 patient` then `2 standard` with SIGHUP on that process. Patient turns
-poll every two seconds and standard turns every 500 ms. Each script or plugin
-action records its policy before submission. A running child keeps its
-interval across changes and restart. The next child of the same job can use
-the newly selected policy. Both selectors accept only compiled choices and
-an expected generation. Generations start at one per owner lifetime.
 
 ## Durable state and recovery
 
@@ -161,11 +152,7 @@ cancel the waiting task to stop observing.
 
 The default startup budget is 120 seconds. TypeScript accepts
 `startupTimeoutMs` and an abort signal. Python accepts `startup_timeout`
-in seconds and propagates task cancellation. The reference host allows
-150 seconds for metadata within a 180-second connection and roster budget.
-For authenticated lookup, configure the reference process with
-`PRAYER_CLIENT_API_TOKEN` for its trusted API origin. This must match the
-host's `PRAYER_API_TOKEN`.
+in seconds and propagates task cancellation.
 
 ### Job store ownership
 
@@ -266,13 +253,11 @@ listener and temporary state. It needs no game login.
 
 ```sh
 (cd prayer-sdk-ts && npm run build)
-(cd reference-client-ts && node_modules/.bin/tsc -p tsconfig.server.json)
 cargo test --workspace --lib compiled_recovery_drill -- --ignored --nocapture
 cargo test --workspace --lib -- revision_swap hundred_independent restart_at_dispatch delayed_native --nocapture
 cargo test --workspace -- --include-ignored
 (cd prayer-sdk-ts && npm test)
 (cd prayer-sdk-py && python -m pytest)
-(cd reference-client-ts && npm test)
 ```
 
 The drill injects loss before and after admission, restores an original job,

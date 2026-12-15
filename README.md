@@ -109,17 +109,11 @@ const job = actions.facilityJobAdd({ facility_id: "facility-1", recipe_id: "reci
 // const result = await run.wait();
 ```
 
-Submit `facility_job_add` alone via the normal action-run API with an
-`Idempotency-Key`. Reuse the key and identical request on retry or reattach
-by run ID. A successful enqueue has run status `succeeded` and outcome status
-`queued`. Read `outcome.receipt.job_id` and the native production estimate.
-Check the facility queue separately for completion or an unconfirmed result
-before considering another submission. A new key starts a new intent.
-
-Prayer reserves the key before scheduling and saves a dispatch marker before
-sending. A rate limit ends this attempt. If the host restarts after marking
-dispatch but before saving a receipt, the run fails as unconfirmed. The job
-may already be queued. Recovery never sends it again.
+Submit `facility_job_add` alone via the normal action-run API. A successful
+enqueue has run status `succeeded` and outcome status `queued`. Read
+`outcome.receipt.job_id` and the native production estimate. Check the facility
+queue separately for completion or an unconfirmed result before considering
+another submission.
 
 This typed action sends one forward `spacemolt_facility/job_add` with quantity
 fixed at 1. The pinned endpoint describes output units rounded up to runs,
@@ -171,13 +165,9 @@ world-state cache.
 The Rust SDK is the embedded runtime interface. The TypeScript and Python SDKs
 are typed clients for the HTTP API.
 
-The included **control room** is a reference consumer of these interfaces. It
-demonstrates how to operate sessions and jobs and build a complete web UI on the
-same bot, action, run, and state contracts available to other applications.
-
 ## Prerequisites and bootstrap
 
-Prayer supports Rust 1.88 or newer and Node.js (`^22.13.0 || >=23.4.0`) with built-in SQLite and npm 10 or 11. Install
+Prayer supports Rust 1.88 or newer, Node.js 22 or newer, and npm 10 or 11. Install
 Xcode Command Line Tools on macOS; a C compiler, linker, `pkg-config`, and
 TLS/build packages on Linux; or the Rust MSVC toolchain and Visual Studio C++
 Build Tools on native Windows. WSL is an optional fallback, not a requirement.
@@ -270,23 +260,19 @@ await prayer.aclose()
 See [`prayer-sdk-py/README.md`](prayer-sdk-py/README.md) for generated API,
 error and run recovery details.
 
-## Run the complete local control room
+## Run via xtask
 
-The canonical launcher starts the API, waits for readiness, then starts the
-selected services. The web client uses ports 3001 (agent server) and 5173
-(Vite), and the API uses 7777:
+The workspace launcher builds and starts the Prayer API on port 7777:
 
 ```console
 cargo xtask bootstrap
-cargo xtask run --client web
+cargo xtask run
 ```
 
-Omit `--client web` to run the API without the control room.
-
 The API's durable JSON defaults are under the platform data directory selected
-by `dirs`; control-room JSON defaults are in `reference-client-ts`, and logs
-default to `logs/`. Override their paths with the variables in `.env.example`.
-The process needs read/write permission for those chosen locations.
+by `dirs`, and logs default to `logs/`. Override their paths with the variables
+in `.env.example`. The process needs read/write permission for those chosen
+locations.
 
 ## Contribute
 
@@ -315,7 +301,6 @@ Network-dependent SpaceMolt smoke tests remain separate from deterministic check
 | `prayer-runtime`      | Execution planning and game mechanics                    |
 | `spacemolt-lib-rs`    | Typed SpaceMolt transport and authentication             |
 | `prayer-api`          | HTTP service over the SDK                                |
-| `reference-client-ts` | Agent server and web control room                        |
 
 ## Development
 
