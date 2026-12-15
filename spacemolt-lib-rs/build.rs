@@ -554,15 +554,13 @@ fn typify_schema(spec: &Value) -> Result<Value> {
         }
         definitions.insert(rust_type_name(name), schema);
     }
-    // Keep `deny_unknown_fields` on untagged union variants so `oneOf`/`anyOf`
-    // enums disambiguate cleanly, while letting standalone SpaceMolt wire
-    // structs ignore additive fields introduced by newer game-server builds.
-    let mut union_variants = HashSet::new();
-    for schema in definitions.values() {
-        collect_union_variant_refs(schema, &mut union_variants);
-    }
+    // SpaceMolt adds response fields without notice, so generated wire types
+    // ignore unknown fields. The one exception is an untagged `oneOf`/`anyOf`
+    // variant that only `deny_unknown_fields` can tell apart from a sibling:
+    // relaxing it would let it swallow the sibling's payload.
+    let ambiguous = ambiguous_union_variants(&definitions);
     for (name, schema) in &mut definitions {
-        if !union_variants.contains(name) {
+        if !ambiguous.contains(name) {
             allow_unknown_fields_in_object_schemas(schema);
         }
     }
@@ -693,27 +691,93 @@ fn typify_schema(spec: &Value) -> Result<Value> {
     }))
 }
 
-fn collect_union_variant_refs(value: &Value, variants: &mut HashSet<String>) {
+/// Notification payloads are decoded by their message type, never through
+/// the untagged `NotificationPayload` union, so that union needs no
+/// field-level disambiguation.
+const TYPE_DISPATCHED_UNIONS: &[&str] = &["NotificationPayload"];
+
+fn ambiguous_union_variants(definitions: &serde_json::Map<String, Value>) -> HashSet<String> {
+    let mut unions = Vec::new();
+    for (name, schema) in definitions {
+        if !TYPE_DISPATCHED_UNIONS.contains(&name.as_str()) {
+            collect_unions(schema, &mut unions);
+        }
+    }
+    let mut ambiguous = HashSet::new();
+    for variants in unions {
+        for variant in &variants {
+            let Some(schema) = definitions.get(variant) else {
+                continue;
+            };
+            let distinct = variants
+                .iter()
+                .filter(|other| *other != variant)
+                .all(|other| {
+                    definitions
+                        .get(other)
+                        .is_some_and(|other| requires_distinct_field(schema, other))
+                });
+            if !distinct {
+                ambiguous.insert(variant.clone());
+            }
+        }
+    }
+    ambiguous
+}
+
+/// True when `schema` requires a property that `other` never has, or a
+/// const/enum value that `other` never allows. Then a lenient `schema`
+/// cannot accept a payload of `other`.
+fn requires_distinct_field(schema: &Value, other: &Value) -> bool {
+    fn values(property: &Value) -> Option<Vec<&Value>> {
+        if let Some(value) = property.get("const") {
+            return Some(vec![value]);
+        }
+        Some(property.get("enum")?.as_array()?.iter().collect())
+    }
+    let Some(required) = schema.get("required").and_then(Value::as_array) else {
+        return false;
+    };
+    let empty = serde_json::Map::new();
+    let other_properties = other
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    required.iter().filter_map(Value::as_str).any(|field| {
+        let Some(theirs) = other_properties.get(field) else {
+            return true;
+        };
+        let Some(ours) = schema.pointer(&format!("/properties/{field}")).and_then(values) else {
+            return false;
+        };
+        let theirs = values(theirs).unwrap_or_default();
+        !ours.iter().any(|value| theirs.contains(value))
+    })
+}
+
+fn collect_unions(value: &Value, unions: &mut Vec<Vec<String>>) {
     match value {
         Value::Object(map) => {
             for key in ["oneOf", "anyOf"] {
                 if let Some(Value::Array(items)) = map.get(key) {
-                    for item in items {
-                        if let Some(reference) = item.get("$ref").and_then(Value::as_str) {
-                            if let Some(name) = reference.strip_prefix("#/definitions/") {
-                                variants.insert(name.to_string());
-                            }
-                        }
+                    let variants: Vec<String> = items
+                        .iter()
+                        .filter_map(|item| item.get("$ref")?.as_str())
+                        .filter_map(|reference| reference.strip_prefix("#/definitions/"))
+                        .map(str::to_string)
+                        .collect();
+                    if !variants.is_empty() {
+                        unions.push(variants);
                     }
                 }
             }
             for child in map.values() {
-                collect_union_variant_refs(child, variants);
+                collect_unions(child, unions);
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_union_variant_refs(item, variants);
+                collect_unions(item, unions);
             }
         }
         _ => {}
