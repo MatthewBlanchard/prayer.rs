@@ -175,3 +175,63 @@ async fn jump_hold_requires_matching_receipt_owner_and_live_arrival() {
     service.validate_journals().unwrap();
     responder.abort();
 }
+
+#[tokio::test]
+async fn pause_waits_for_current_step_and_blocks_the_next_until_release() {
+    let sdk = sdk();
+    let service = sdk.service();
+    let current = service.step_gate.read().await;
+    let mut pause = Box::pin(sdk.pause_execution_steps());
+    assert!(tokio::time::timeout(Duration::from_millis(10), &mut pause)
+        .await
+        .is_err());
+    assert!(service.step_gate.try_read().is_err());
+    drop(current);
+    let guard = pause.await;
+    let mut next = Box::pin(service.execute_step(Uuid::new_v4()));
+    assert!(tokio::time::timeout(Duration::from_millis(10), &mut next)
+        .await
+        .is_err());
+    drop(guard);
+    assert!(next.await.is_err());
+}
+
+#[tokio::test]
+async fn abandoned_pause_reopens_admission_and_shutdown_blocks_waiters() {
+    let sdk = sdk();
+    let service = sdk.service();
+    let current = service.step_gate.read().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), sdk.pause_execution_steps())
+            .await
+            .is_err()
+    );
+    assert!(service.step_gate.try_read().is_ok());
+    drop(current);
+    let guard = sdk.pause_execution_steps().await;
+    sdk.shutdown().await.unwrap();
+    drop(guard);
+    assert!(matches!(
+        service.execute_step(Uuid::new_v4()).await,
+        Err(crate::SdkError::ShutdownInProgress)
+    ));
+}
+
+#[tokio::test]
+async fn failed_final_save_is_reported_and_other_sessions_are_saved() {
+    let sdk = sdk();
+    let service = sdk.service();
+    let first = service.create_session();
+    let other = service.create_session();
+    let lanes = service.options.session_state_path.with_extension("lanes");
+    let blocked = lanes.join(format!("{first}.json"));
+    if blocked.is_file() {
+        std::fs::remove_file(&blocked).unwrap();
+    }
+    std::fs::create_dir_all(&blocked).unwrap();
+    assert!(sdk.shutdown().await.is_err());
+    assert!(lanes.join(format!("{other}.json")).is_file());
+    std::fs::remove_dir(&blocked).unwrap();
+    sdk.shutdown().await.unwrap();
+    assert!(blocked.is_file());
+}

@@ -170,6 +170,12 @@ impl RuntimeService {
         id: Uuid,
         mut halt_rx: Option<&mut watch::Receiver<bool>>,
     ) -> Result<StepResponse, SdkError> {
+        // A queued writer prevents a runner from starting another hop while
+        // other sessions finish their current steps and persist the results.
+        let _step = self.step_gate.read().await;
+        if self.is_shutting_down() {
+            return Err(SdkError::ShutdownInProgress);
+        }
         // Phase 1a: brief lock to check whether a state prefetch is needed.
         let should_prefetch = {
             let session = self.get_session(id).await?;

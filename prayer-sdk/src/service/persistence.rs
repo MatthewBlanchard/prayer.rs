@@ -1765,7 +1765,8 @@ impl RuntimeService {
         let session = handle.lock().await;
         self.session_store.commit(id, &session)
     }
-    pub async fn persist_sessions(&self, context: &'static str) {
+    pub async fn persist_sessions(&self, context: &'static str) -> Result<(), SdkError> {
+        let mut result = Ok(());
         let ids: Vec<_> = self.sessions.read().keys().copied().collect();
         for id in ids {
             if let Err(err) = self.persist_required(id).await {
@@ -1774,8 +1775,10 @@ impl RuntimeService {
                     .save_failures
                     .fetch_add(1, Ordering::Relaxed);
                 warn!(%id,%err,context,"session checkpoint failed");
+                result = Err(err);
             }
         }
+        result
     }
 
     /// Restore persisted runtime sessions and kick non-halted scripts once.
@@ -1897,7 +1900,7 @@ impl RuntimeService {
             self.resume_attached_runner(id).await?;
         }
 
-        self.persist_sessions("after startup account reconciliation")
+        let _ = self.persist_sessions("after startup account reconciliation")
             .await;
 
         info!("startup session hydration: complete");

@@ -593,6 +593,7 @@ pub struct RuntimeService {
     pub options: RuntimeServiceOptions,
     shutting_down: AtomicBool,
     shutdown_notify: Notify,
+    pub(crate) step_gate: tokio::sync::RwLock<()>,
     background_workers: ParkingMutex<Vec<tokio::task::JoinHandle<()>>>,
     sessions: SessionMap,
     session_store: Arc<SessionStore>,
@@ -677,6 +678,7 @@ impl RuntimeService {
             options,
             shutting_down: AtomicBool::new(false),
             shutdown_notify: Notify::new(),
+            step_gate: tokio::sync::RwLock::new(()),
             background_workers: ParkingMutex::new(Vec::new()),
             session_store: Arc::new(SessionStore {
                 sessions: Arc::clone(&sessions),
