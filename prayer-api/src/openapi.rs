@@ -28,6 +28,7 @@ pub fn openapi_v1() -> Value {
             "operationId":"getState",
             "summary":"Read conditionally versioned fleet, world, and catalog state",
             "parameters":[
+                {"name":"keyed_deltas","in":"query","schema":{"type":"boolean"}},
                 {"name":"fleet_version","in":"query","schema":{"type":"integer"}},
                 {"name":"world_version","in":"query","schema":{"type":"integer"}},
                 {"name":"map_version","in":"query","schema":{"type":"integer"}},
@@ -261,7 +262,12 @@ fn public_schema_name(name: &str) -> &str {
         "RuntimeGalaxyResourcesDto" => "GalaxyResources",
         "RuntimeGalaxyWildlifeDto" => "GalaxyWildlife",
         "V1StateVersions" => "StateVersions",
-        "V1StationMarketDelta" => "StationMarketDelta",
+        "V1KeyedDelta_for_StationMarketData" => "StationMarketDelta",
+        "V1KeyedDelta_for_FleetEntry" => "FleetDelta",
+        "V1KeyedDelta_for_PoiFacilitiesSnapshot" => "FacilitiesDelta",
+        "V1KeyedDelta_for_Array_of_ChatMessageData" => "ChatDelta",
+        "V1KeyedDelta_for_FactionSnapshotData" => "FactionDelta",
+        "V1MapDelta" => "MapDelta",
         "V1WorldState" => "WorldState",
         other => other,
     }

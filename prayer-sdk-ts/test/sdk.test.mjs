@@ -118,6 +118,41 @@ test("state applies keyed market deltas with structural sharing", async () => {
   assert.deepEqual(first.world.stationMarkets.removed, marketA);
 });
 
+test("state requests keyed deltas and applies fleet and map deltas", async () => {
+  const urls = [];
+  let stateCalls = 0;
+  const bot = (id, version) => ({ id, username: id, state: {}, version, observed_at: null, connection: "Connected" });
+  const system = (id, lastEnteredUnix) => ({ id, lastEnteredUnix, connections: [], pois: [] });
+  const poi = (id, lastVisitedUnix) => ({ id, systemId: "s1", lastVisitedUnix });
+  const world = { map: { systems: [system("s1", 1), system("s2", 1)], knownPois: [poi("p1", 1), poi("gone", 1)] }, resources: { systemsByResource: {}, poisByResource: {} }, wildlife: { systems: [], pois: [] }, stationMarkets: {}, storageByPlayer: {}, factionStorageByFactionPoi: {}, facilitiesByPoi: {}, ownedFacilitiesByPlayer: {}, ownedFacilitiesByFaction: {}, stationPassengers: {}, salvageByPoi: {}, agentSightings: {}, chatMessagesBySession: { a: [] }, factionBySession: { a: { treasury: 1 } }, updatedAtUtc: "2026-01-01T00:00:00Z" };
+  const fetch = async (input) => {
+    const url = String(input); urls.push(url);
+    if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
+    stateCalls += 1;
+    if (stateCalls === 1) return response({ versions: stateVersions(4, 7, "1"), fleet: { bots: { a: bot("a", 1), b: bot("b", 1) } }, world, catalog: { itemsById: {}, shipsById: {}, recipesById: {}, facilitiesById: {}, skillsById: {} } });
+    return response({
+      versions: { ...stateVersions(5, 8, "1"), map: 8, factions: 8 },
+      fleetDelta: { baseVersion: 4, upsert: { a: bot("a", 2) }, remove: ["b"] },
+      world: {
+        mapDelta: { baseVersion: 7, systems: [system("s2", 2), system("s3", 2)], knownPois: [], removeSystems: [], removeKnownPois: ["gone"] },
+        factionBySessionDelta: { baseVersion: 7, upsert: { a: { treasury: 2 } }, remove: [] },
+        updatedAtUtc: "2026-01-01T00:00:01Z",
+      },
+    });
+  };
+  const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch });
+  const first = await prayer.state();
+  const second = await prayer.state();
+  assert.match(urls.at(-1), /keyed_deltas=true/);
+  assert.deepEqual(Object.keys(second.fleet.bots), ["a"]);
+  assert.equal(second.fleet.bots.a.version, 2);
+  assert.deepEqual(second.world.map.systems.map((s) => [s.id, s.lastEnteredUnix]), [["s1", 1], ["s2", 2], ["s3", 2]]);
+  assert.equal(second.world.map.systems[0], first.world.map.systems[0]);
+  assert.deepEqual(second.world.map.knownPois.map((p) => p.id), ["p1"]);
+  assert.equal(second.world.factionBySession.a.treasury, 2);
+  assert.equal(second.world.chatMessagesBySession, first.world.chatMessagesBySession);
+});
+
 test("state recovers from a mismatched market delta with a full snapshot", async () => {
   let stateCalls = 0;
   const world = { map: { systems: [], knownPois: [] }, resources: { systemsByResource: {}, poisByResource: {} }, exploration: { exploredSystems: [], visitedPois: [], surveyedSystems: [], miningCheckedPoisByResource: {}, miningExploredSystemsByResource: {}, blacklists: {} }, wildlife: { systems: [], pois: [] }, stationMarkets: { a: { buy_orders: {}, sell_orders: {}, observed_at_unix: 1 } }, storageByPlayer: {}, factionStorageByFactionPoi: {}, facilitiesByPoi: {}, ownedFacilitiesByPlayer: {}, ownedFacilitiesByFaction: {}, stationPassengers: {}, salvageByPoi: {}, agentSightings: {}, chatMessagesBySession: {}, factionBySession: {}, updatedAtUtc: "2026-01-01T00:00:00Z" };
