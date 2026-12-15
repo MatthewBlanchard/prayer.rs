@@ -2,6 +2,9 @@
 
 use super::super::*;
 
+/// Oldest station pump quote reused for a docked pilot before a fresh `get_poi`.
+const STATION_FUEL_MAX_AGE_SECS: i64 = 120;
+
 pub(crate) fn should_refresh_owned_ships(
     has_state: bool,
     has_owned_ship_details: bool,
@@ -433,12 +436,22 @@ impl RuntimeService {
                 .get(poi)
                 .cloned()
         });
-        let needs_poi_hydration = current_poi.is_some() && prior_poi.as_ref().is_none_or(|poi| {
+        // Pump prices and reserves move. While docked at a base, re-read the
+        // station once its shared quote ages out; other pilots there reuse it.
+        let stale_station_fuel = projected.bot.location.docked_at.is_some()
+            && prior_poi.as_ref().is_some_and(|poi| {
+                (poi.info.has_base || poi.info.base_id.is_some())
+                    && poi.station_fuel.as_ref().is_none_or(|quote| {
+                        crate::spacemolt_projection::observation_unix() - quote.observed_at_unix
+                            >= STATION_FUEL_MAX_AGE_SECS
+                    })
+            });
+        let needs_poi_hydration = current_poi.is_some() && (stale_station_fuel || prior_poi.as_ref().is_none_or(|poi| {
             !poi.info_complete || poi.info.name.trim().is_empty()
                 || (poi.info.poi_type == "wormhole_entrance"
                     && (poi.wormhole_inspected_unix.is_none()
                         || scope.as_ref().is_none_or(|s| s.2 != current_poi)))
-        });
+        }));
         if needs_poi_hydration {
             match commands.get_poi().await {
                 Ok(response) => match response.into_value() {

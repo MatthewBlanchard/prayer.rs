@@ -2933,6 +2933,7 @@ export interface RuntimeGalaxyKnownPoiInfoDto {
     "lastVisitedUnix"?: number | null;
     "name": string;
     "resources": Array<RuntimePoiResourceInfoDto>;
+    "stationFuel"?: RuntimeStationFuelDto | null;
     "systemId": string;
     "type": string;
     "wormholeDestinationId"?: string | null;
@@ -2979,6 +2980,16 @@ export interface RuntimePoiResourceInfoDto {
     "resourceId": string;
     "richness"?: number | null;
     "richnessText": string;
+}
+export interface RuntimeStationFuelDto {
+    "baseId": string;
+    "capacity"?: number | null;
+    "observedAtUnix": number;
+    "price"?: number | null;
+    "priceAllIn"?: number | null;
+    "refuelService": boolean;
+    "reserve"?: number | null;
+    "taxPerUnit"?: number | null;
 }
 export interface RuntimeVirtualOrderReservationResultDto {
     "accepted": number;
