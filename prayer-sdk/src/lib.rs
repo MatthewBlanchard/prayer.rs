@@ -1161,9 +1161,10 @@ impl PrayerSdk {
             return Ok(());
         }
         self.service.request_shutdown();
-        self.service.persist_sessions("SDK shutdown").await;
+        let saved = self.service.persist_sessions("SDK shutdown").await;
         self.client.close_all();
         self.service.stop_background_workers().await;
+        saved?;
         self.shutdown_complete.store(true, Ordering::Release);
         Ok(())
     }

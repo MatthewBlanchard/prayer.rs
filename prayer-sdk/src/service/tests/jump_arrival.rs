@@ -216,3 +216,22 @@ async fn abandoned_pause_reopens_admission_and_shutdown_blocks_waiters() {
         Err(crate::SdkError::ShutdownInProgress)
     ));
 }
+
+#[tokio::test]
+async fn failed_final_save_is_reported_and_other_sessions_are_saved() {
+    let sdk = sdk();
+    let service = sdk.service();
+    let first = service.create_session();
+    let other = service.create_session();
+    let lanes = service.options.session_state_path.with_extension("lanes");
+    let blocked = lanes.join(format!("{first}.json"));
+    if blocked.is_file() {
+        std::fs::remove_file(&blocked).unwrap();
+    }
+    std::fs::create_dir_all(&blocked).unwrap();
+    assert!(sdk.shutdown().await.is_err());
+    assert!(lanes.join(format!("{other}.json")).is_file());
+    std::fs::remove_dir(&blocked).unwrap();
+    sdk.shutdown().await.unwrap();
+    assert!(blocked.is_file());
+}
