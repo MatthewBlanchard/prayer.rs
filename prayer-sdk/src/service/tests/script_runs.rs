@@ -2446,3 +2446,161 @@ async fn immediate_generated_orders_cancel_before_the_create_reply_without_a_ret
     assert!(matches!(create.await, Err(ClientError::Server(e)) if e.code == "rate_limited"));
     assert_eq!(socket.sent().len(), 2);
 }
+
+#[tokio::test]
+async fn immediate_buy_uses_current_depth_and_checkpoints_local_stops() {
+    use crate::ReceiptReason;
+    use serde_json::json;
+    for mode in ["empty", "capped", "filled", "uncertain", "best", "tied"] {
+        let sdk = isolated_sdk();
+        let service = sdk.service();
+        let id = service.create_session();
+        let state = json!({"player":{"id":"test","username":"test","credits":500},
+            "ship":{"id":"ship","fuel":100,"max_fuel":100,"cargo_capacity":50,"cargo_used":0},
+            "location":{"system_id":"alpha","poi_id":"home","docked_at":"base"},"cargo":[]});
+        let (account, socket) = seeded_test_account_with_socket(None, state.clone()).await;
+        let session = service.get_session(id).await.unwrap();
+        {
+            let mut s = session.lock().await;
+            s.bot_id = Some(crate::BotId::from("test"));
+            s.spacemolt_account = Some(account);
+        }
+        let bot = sdk.bot("test").await.unwrap();
+        let run = bot
+            .start_actions([
+                Action::Wait { ticks: 0 },
+                Action::Buy(prayer_actions::BuyRequest {
+                    item: "ore".into(),
+                    quantity: 5,
+                    max_price: (!matches!(mode, "best" | "tied")).then_some(10),
+                    place_order: false,
+                    deliver_to: Some("storage".into()),
+                }),
+            ])
+            .await
+            .unwrap();
+        let (mut cursor, mut reads, mut writes) = (0, 0, 0);
+        for _ in 0..400 {
+            for request in socket.sent().into_iter().skip(cursor) {
+                cursor += 1;
+                let mut kind = "result";
+                let data = match request.action.as_str() {
+                    "view_market" => {
+                        reads += 1;
+                        let q = request.payload.unwrap();
+                        assert_eq!(q["item_id"], "ore");
+                        assert!(q.get("since").is_none());
+                        let mut book = json!({"action":"view_market","base":"Base","base_id":"base",
+                            "current_tick":37,"items":[]});
+                        if mode != "empty" {
+                            let price = if mode == "capped" { 11 } else { 9 };
+                            book["items"] = json!([{"item_id":"ore","item_name":"Ore","category":"sample",
+                                "best_buy":0,"best_buy_qty":0,"buy_price":0,"buy_quantity":0,
+                                "best_sell":price,"best_sell_qty":3,"sell_price":price,"sell_quantity":8,
+                                "buy_orders":[],"sell_orders":[{"price_each":price,"quantity":3,"my_quantity":1},
+                                {"price_each":15,"quantity":5}]}]);
+                        }
+                        if mode == "tied" {
+                            book["items"][0]["sell_orders"][1]["quantity"] = json!(4);
+                            book["items"][0]["sell_orders"]
+                                .as_array_mut()
+                                .unwrap()
+                                .push(json!({"price_each":9,"quantity":1}));
+                        }
+                        book
+                    }
+                    "create_buy_order" => {
+                        writes += 1;
+                        let q = request.payload.unwrap();
+                        assert_eq!(q["quantity"], if mode == "tied" { 3 } else { 2 });
+                        assert_eq!(
+                            q["price_each"],
+                            if matches!(mode, "best" | "tied") {
+                                9
+                            } else {
+                                10
+                            }
+                        );
+                        assert_eq!(q["deliver_to"], "storage");
+                        if mode == "uncertain" {
+                            kind = "error";
+                        }
+                        json!({"message":"ok"})
+                    }
+                    "get_status" => state.clone(),
+                    "view_storage" | "view" => {
+                        json!({"action":"view_storage","base_id":"base","items":[],"ships":[],"locations":[],"hint":""})
+                    }
+                    "list_ships" => {
+                        json!({"active_ship_class":"test","active_ship_id":"ship","count":1,"ships":[{"ship_id":"ship","class_id":"test","is_active":true}]})
+                    }
+                    _ => json!({}),
+                };
+                let body = if kind == "error" {
+                    json!({"code":"action_pending","message":"missing reply"})
+                } else {
+                    json!({"result":"ok","structuredContent":data})
+                };
+                socket.server_send(RawFrame {
+                    kind: kind.into(),
+                    request_id: request.request_id,
+                    payload: Some(body),
+                });
+            }
+            if session.lock().await.hold.is_some()
+                || matches!(run.status().await.unwrap(), RunStatus::Terminal(_))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let status = run.status().await.unwrap();
+        assert_eq!(reads, 1, "{mode} {status:?}");
+        assert_eq!(
+            writes,
+            usize::from(matches!(mode, "filled" | "uncertain" | "best" | "tied")),
+            "{mode} {status:?}"
+        );
+        let proof = run.progress(&status).await.unwrap();
+        if matches!(mode, "filled" | "best" | "tied") {
+            assert_eq!(proof.reason, ReceiptReason::Confirmed);
+            assert!(proof.request_id.is_some());
+        } else if mode == "uncertain" {
+            assert_eq!(proof.reason, ReceiptReason::UnknownEffect);
+            assert!(session.lock().await.hold.is_some());
+        } else {
+            let expected = if mode == "empty" {
+                ReceiptReason::EmptyBook
+            } else {
+                ReceiptReason::NoMatchingAsk
+            };
+            assert_eq!(proof.reason, expected, "{status:?}");
+            assert_eq!(proof.action_index, Some(1));
+            assert!(proof.request_id.is_none());
+            let record = super::super::load_runtime_sessions(&service.options.session_state_path)
+                .unwrap()
+                .pop()
+                .unwrap();
+            let restored = isolated_sdk();
+            restored
+                .service()
+                .restore_persisted_session(record)
+                .await
+                .unwrap();
+            let retry = restored
+                .bot("test")
+                .await
+                .unwrap()
+                .action_run(run.id().clone())
+                .await
+                .unwrap();
+            let after = retry
+                .progress(&retry.status().await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(after.reason, expected);
+            assert_eq!(after.action_id, proof.action_id);
+            assert_eq!(after.action_index, Some(1));
+        }
+    }
+}

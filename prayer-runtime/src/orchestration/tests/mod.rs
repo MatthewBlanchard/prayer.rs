@@ -3530,7 +3530,7 @@ fn routed_buy_respects_mode_depth_and_destination() {
     for dest in ["cargo", "storage"] {
         for (cap, rest, quantity, price) in [
             (Some(9), false, 3, 9),
-            (None, false, 5, 7),
+            (None, false, 3, 7),
             (Some(4), true, 5, 4),
         ] {
             let mut p = routed_buy(cap, rest, dest);

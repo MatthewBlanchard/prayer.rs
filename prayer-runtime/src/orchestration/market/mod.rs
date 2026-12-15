@@ -58,6 +58,30 @@ impl<'a> BuyOptions<'a> {
 }
 
 impl CommandPlanner {
+    /// Choose the price before counting volume. Unpriced buys cross only the
+    /// best ask, including other levels tied at that price.
+    pub fn immediate_limit(
+        cap: Option<i64>,
+        asks: &[prayer_state::MarketOrder],
+    ) -> Option<i64> {
+        cap.or_else(|| {
+            asks.iter()
+                .filter(|ask| ask.quantity > 0 && ask.price_each > 0)
+                .map(|ask| ask.price_each)
+                .min()
+        })
+    }
+
+    /// Explicit resting orders do not depend on currently crossing offers.
+    pub fn immediate_buy(&self) -> Result<Option<(&str, Option<i64>)>, OperationFailure> {
+        if self.command.action != "buy" {
+            return Ok(None);
+        }
+        let options = BuyOptions::parse(&self.command)?;
+        let item = required_text_arg(&self.command, 0, "buy")?;
+        Ok((!options.resting).then_some((item, options.cap)))
+    }
+
     pub(super) fn start_buy(
         &mut self,
         state: &PlanningState,
@@ -104,40 +128,21 @@ impl CommandPlanner {
                 "No market data for {item_id}."
             ))));
         }
-        let available: i64 = sell_orders
+        let Some(price_each) = Self::immediate_limit(max_price, &sell_orders) else {
+            return Ok(complete(completed_with_message(format!(
+                "No {item_id} sell orders."
+            ))));
+        };
+        let available = sell_orders
             .iter()
-            .filter(|o| max_price.is_none_or(|cap| o.price_each <= cap))
-            .map(|o| o.quantity.max(0))
-            .sum();
-        // With a price cap there is no fallback to resting an order: if nothing
-        // crosses at or below the cap, buy nothing rather than overpay.
-        if let Some(cap) = max_price {
-            if available <= 0 {
-                return Ok(complete(completed_with_message(format!(
-                    "No {item_id} sell orders at or below {cap}/unit."
-                ))));
-            }
+            .filter(|o| o.price_each > 0 && o.price_each <= price_each)
+            .fold(0i64, |n, o| n.saturating_add(o.quantity.max(0)));
+        if available == 0 {
+            return Ok(complete(completed_with_message(format!(
+                "No {item_id} sell orders at or below {price_each}/unit."
+            ))));
         }
-        let quantity = if available > 0 {
-            requested.min(available).max(1)
-        } else {
-            requested.max(1)
-        };
-        let price_each = if let Some(cap) = max_price {
-            cap.max(1)
-        } else {
-            let highest_buy = buy_orders.iter().map(|o| o.price_each).max();
-            let lowest_sell = sell_orders.iter().map(|o| o.price_each).min();
-            if highest_buy.is_none() && lowest_sell.is_none() {
-                return Ok(complete(completed_with_message(format!(
-                    "No price data for {item_id}."
-                ))));
-            }
-            lowest_sell
-                .or(highest_buy)
-                .unwrap_or(DEFAULT_MARKET_PRICE_EACH)
-                .max(1)
-        };
+        let quantity = requested.min(available).max(1);
         self.phase = Phase::AwaitBuyOrder {
             item_id: item_id.clone(),
             quantity,

@@ -2832,7 +2832,7 @@ export interface RanchYieldInfo {
     "item": string;
     "per_cycle": number;
 }
-export type ReceiptReason = "in_progress" | "confirmed" | "rejected" | "refused" | "unknown_effect" | "interrupted" | "cancelled";
+export type ReceiptReason = "empty_book" | "no_matching_ask" | "in_progress" | "confirmed" | "rejected" | "refused" | "unknown_effect" | "interrupted" | "cancelled";
 export interface RecipeInput {
     "item_id": string;
     "quantity": number;

@@ -12453,6 +12453,8 @@
       },
       "ReceiptReason": {
         "enum": [
+          "empty_book",
+          "no_matching_ask",
           "in_progress",
           "confirmed",
           "rejected",

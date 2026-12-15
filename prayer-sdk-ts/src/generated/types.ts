@@ -206,7 +206,7 @@ export interface RanchFeedInfo { "cycles_left": number; "per_cycle": number; "re
 export interface RanchSetCullResponse { "action": string; "cull_target": number; "facility_id": string; "herd": number; "message": string; }
 export interface RanchStatusResponse { "action": string; "anchor_name": string; "anchor_poi": string; "base_id": string; "base_name": string; "capacity": number; "cull_target": number; "domestication_active": boolean; "domestication_reserve": number; "facility_id": string; "facility_name": string; "fed_fraction": number; "feed": Array<RanchFeedInfo>; "growth_per_cycle": number; "herd": number; "level": number; "max_cull_per_cycle": number; "message": string; "produces"?: Array<RanchYieldInfo>; "range_health": number; "species": string; "species_name": string; "supplies_ok": boolean; "wild_population": number; }
 export interface RanchYieldInfo { "item": string; "per_cycle": number; }
-export type ReceiptReason = "in_progress" | "confirmed" | "rejected" | "refused" | "unknown_effect" | "interrupted" | "cancelled";
+export type ReceiptReason = "empty_book" | "no_matching_ask" | "in_progress" | "confirmed" | "rejected" | "refused" | "unknown_effect" | "interrupted" | "cancelled";
 export interface RecipeInput { "item_id": string; "quantity": number; }
 export interface RecipeOutput { "item_id": string; "quantity": number; }
 export interface RecycleRequest { "destination"?: string | null; "facility_id"?: string | null; "quantity": number; "recipe_id": string; "source"?: string | null; }
