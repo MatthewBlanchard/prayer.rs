@@ -47,7 +47,6 @@ pub fn world_knowledge_runtime_eq<V, C>(a: &WorldState<V, C>, b: &WorldState<V, 
     world_knowledge_persisted_eq(a, b)
         && station_market_snapshots_eq(&a.station_markets, &b.station_markets)
         && a.chat_messages_by_session == b.chat_messages_by_session
-        && a.faction_by_session == b.faction_by_session
 }
 
 pub fn station_market_snapshots_eq(
@@ -75,6 +74,7 @@ pub fn world_knowledge_persisted_eq<V, C>(a: &WorldState<V, C>, b: &WorldState<V
         && a.facilities_by_poi == b.facilities_by_poi
         && a.owned_facilities_by_player == b.owned_facilities_by_player
         && a.owned_facilities_by_faction == b.owned_facilities_by_faction
+        && a.faction_by_session == b.faction_by_session
         && a.agent_sightings == b.agent_sightings
         && system_agents_snapshots_eq(&a.system_agents_by_system, &b.system_agents_by_system)
         && wildlife_snapshots_eq(&a.wildlife_by_poi, &b.wildlife_by_poi)

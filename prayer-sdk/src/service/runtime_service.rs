@@ -811,7 +811,7 @@ impl RuntimeService {
             }
             Ok(None) => {}
             Err(err) => {
-                debug!(%id, faction_id, error = %err, "faction treasury refresh unavailable");
+                warn!(%id, faction_id, error = %err, "faction treasury refresh unavailable");
             }
         }
     }

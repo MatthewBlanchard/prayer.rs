@@ -186,7 +186,11 @@ impl RuntimeService {
                 debug!(%id, error = %err, "chat history hydration failed");
             }
             if let Err(err) = self.refresh_faction_knowledge(id).await {
-                debug!(%id, error = %err, "faction hydration failed");
+                if faction_id.as_deref().is_some_and(|f| !f.trim().is_empty()) {
+                    warn!(%id, error = %err, "faction hydration failed");
+                } else {
+                    debug!(%id, error = %err, "faction hydration failed");
+                }
             }
             let facilities_missing = {
                 let knowledge = self.knowledge_state.read();

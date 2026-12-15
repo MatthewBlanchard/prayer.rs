@@ -2,7 +2,7 @@ use serde_json::{from_value, json, to_value};
 use spacemolt_lib_rs::{
     actions::{find_action, ActionKind},
     commands::{SpacemoltFactionTreatyAmendParams, SpacemoltGetNotificationsParams},
-    schema::{DeployClaimBeaconResponse, MapDataSystem},
+    schema::{DeployClaimBeaconResponse, FactionInfoResponse, MapDataSystem},
 };
 
 #[test]
@@ -53,4 +53,69 @@ fn bulk_map_decodes_control_and_police_presence() {
     .unwrap();
     assert_eq!(system.police_level, 50);
     assert_eq!(system.claims[0].control, 20);
+}
+
+#[test]
+fn faction_info_ignores_additive_upstream_fields() {
+    let response: FactionInfoResponse = from_value(json!({
+        "id": "faction_example",
+        "name": "Example Guild",
+        "tag": "EXG",
+        "description": "Synthetic test faction",
+        "charter": "",
+        "leader_id": "pilot_1",
+        "leader_username": "pilot_one",
+        "created_at": "2026-01-01T00:00:00Z",
+        "member_count": 2,
+        "owned_bases": 1,
+        "total_fuel_reserve": 1000,
+        "total_fuel_capacity": 5000,
+        "primary_color": "#112233",
+        "secondary_color": "#445566",
+        "is_member": true,
+        "is_ally": false,
+        "is_enemy": false,
+        "at_war": false,
+        "treasury": 123456,
+        "deny_docking_unpaid_fines": false,
+        "recruitment_upkeep": {
+            "active_agents": 10,
+            "boards_per_day": 0,
+            "boards_available": 5,
+            "grace_seconds": 86400,
+            "recruitment_blocked": false,
+            "penalty_percent": 0
+        },
+        "roles": [{
+            "id": "role_1",
+            "name": "Officer",
+            "priority": 50,
+            "permissions": {
+                "invite": true,
+                "kick": false,
+                "manage_bases": false,
+                "manage_diplomacy": false,
+                "manage_facilities": true,
+                "manage_roles": false,
+                "manage_treasury": true,
+                "officer_room_access": true,
+                "promote": false,
+                "issue_fines": true
+            }
+        }],
+        "members": [{
+            "player_id": "pilot_1",
+            "username": "pilot_one",
+            "role": "Officer",
+            "joined_at": "2026-01-01T00:00:00Z",
+            "last_seen": "2026-01-02T00:00:00Z",
+            "is_online": true,
+            "future_member_field": "ignored"
+        }]
+    }))
+    .unwrap();
+    assert_eq!(response.id, "faction_example");
+    assert_eq!(response.treasury, Some(123456));
+    assert_eq!(response.roles.len(), 1);
+    assert_eq!(response.members.len(), 1);
 }

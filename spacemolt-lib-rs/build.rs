@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -554,6 +554,18 @@ fn typify_schema(spec: &Value) -> Result<Value> {
         }
         definitions.insert(rust_type_name(name), schema);
     }
+    // Keep `deny_unknown_fields` on untagged union variants so `oneOf`/`anyOf`
+    // enums disambiguate cleanly, while letting standalone SpaceMolt wire
+    // structs ignore additive fields introduced by newer game-server builds.
+    let mut union_variants = HashSet::new();
+    for schema in definitions.values() {
+        collect_union_variant_refs(schema, &mut union_variants);
+    }
+    for (name, schema) in &mut definitions {
+        if !union_variants.contains(name) {
+            allow_unknown_fields_in_object_schemas(schema);
+        }
+    }
     // POI.hazard is inline and would collide with the named POIHazard.
     definitions["Poi"]["properties"]["hazard"]["title"] = Value::from("PoiEnvironmentHazard");
 
@@ -679,6 +691,54 @@ fn typify_schema(spec: &Value) -> Result<Value> {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": definitions
     }))
+}
+
+fn collect_union_variant_refs(value: &Value, variants: &mut HashSet<String>) {
+    match value {
+        Value::Object(map) => {
+            for key in ["oneOf", "anyOf"] {
+                if let Some(Value::Array(items)) = map.get(key) {
+                    for item in items {
+                        if let Some(reference) = item.get("$ref").and_then(Value::as_str) {
+                            if let Some(name) = reference.strip_prefix("#/definitions/") {
+                                variants.insert(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_union_variant_refs(child, variants);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_union_variant_refs(item, variants);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn allow_unknown_fields_in_object_schemas(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("properties")
+                && map.get("additionalProperties") == Some(&Value::Bool(false))
+            {
+                map.remove("additionalProperties");
+            }
+            for child in map.values_mut() {
+                allow_unknown_fields_in_object_schemas(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                allow_unknown_fields_in_object_schemas(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn rewrite_schema_refs(value: &mut Value) {

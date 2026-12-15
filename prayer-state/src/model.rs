@@ -64,7 +64,7 @@ pub struct WorldState<VirtualOrder, VirtualCraftOrder> {
     /// Recent public chat history keyed by managed session id.
     #[serde(skip, default)]
     pub chat_messages_by_session: HashMap<String, Vec<ChatMessageData>>,
-    #[serde(skip, default)]
+    #[serde(default)]
     pub faction_by_session: HashMap<String, FactionSnapshotData>,
     #[serde(default)]
     pub system_agents_by_system: HashMap<String, Vec<AgentSightingData>>,
