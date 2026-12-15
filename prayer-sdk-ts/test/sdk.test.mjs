@@ -248,29 +248,6 @@ test("caller abort remains distinct from timeout and transport failure", async (
   await assert.rejects(() => pending, PrayerAbortError);
 });
 
-test("high-level starts generate, validate, preserve, and expose idempotency keys", async () => {
-  const keys = [];
-  const fetch = async (input, init = {}) => {
-    const url = String(input);
-    if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
-    if (url.endsWith("api/v1/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    keys.push(new Headers(init.headers).get("idempotency-key"));
-    return response({ runId: `run-${keys.length}`, botId: "bot", status: "running", runVersion: 1 }, 202);
-  };
-  const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch });
-  const bot = await prayer.bot("miner");
-  const generated = await bot.start(wait(1));
-  assert.match(generated.idempotencyKey, /^[0-9a-f-]{36}$/);
-  const first = await bot.start(wait(1), { idempotencyKey: " durable-key " });
-  const repeated = await bot.start(wait(1), { idempotencyKey: "durable-key" });
-  assert.equal(first.idempotencyKey, "durable-key");
-  assert.equal(repeated.idempotencyKey, "durable-key");
-  assert.deepEqual(keys.slice(1), ["durable-key", "durable-key"]);
-  const before = keys.length;
-  await assert.rejects(() => bot.start(wait(1), { idempotencyKey: "  " }), TypeError);
-  assert.equal(keys.length, before);
-});
-
 test("run wait polls without cancelling and explicit cancel is separate", async () => {
   const methods = [];
   const statuses = [];
@@ -310,18 +287,17 @@ test("execute waits for the action run and returns its terminal response", async
   assert.equal(statusCalls, 1);
 });
 
-test("action submission sends idempotency key and exact action body", async () => {
+test("action submission sends exact action body", async () => {
   let submission;
   const fetch = async (input, init = {}) => {
     const url = String(input);
     if (url.endsWith("api/v1/meta")) return response({ apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] });
     if (url.endsWith("api/v1/bots/miner")) return response({ botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null });
-    submission = { headers: new Headers(init.headers), body: JSON.parse(init.body) };
+    submission = { body: JSON.parse(init.body) };
     return response({ runId: "run", botId: "bot", status: "running", runVersion: 1 }, 202);
   };
   const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch }); const bot = await prayer.bot("miner");
-  await bot.start([wait(1)], { idempotencyKey: "key-1" });
-  assert.equal(submission.headers.get("idempotency-key"), "key-1");
+  await bot.start([wait(1)]);
   assert.deepEqual(submission.body, { actions: [{ type: "wait", request: { ticks: 1 } }] });
 });
 
@@ -411,34 +387,6 @@ test("startup survives extended maintenance and cancels while backing off", asyn
   setTimeout(()=>controller.abort(),20);
   await assert.rejects(connecting,PrayerAbortError);
   assert.equal(count,1);
-});
-
-test("read-only receipt checks carry typed payloads and require explicit server verification", async () => {
-  const requests = [];
-  let responseBody;
-  const client = await Prayer.connect({
-    baseUrl: "http://example.invalid/",
-    token: "sample",
-    fetch: async (url, init) => {
-      if (url.pathname.endsWith("/meta")) return response({ apiVersion: "1.0" });
-      requests.push([url.pathname, init.method, JSON.parse(init.body)]);
-      assert.equal(url.search, "");
-      assert.equal(init.headers.get("authorization"), "Bearer sample");
-      assert.equal(init.headers.get("idempotency-key"), "same");
-      return response(responseBody);
-    },
-  });
-  const lookup = () => client.lookupRun("a", "actions", "same", dock());
-  responseBody = { botId: "a", runId: "other" };
-  await assert.rejects(lookup(), /unverified/);
-  responseBody = { botId: "b", runId: "other", intentVerified: true };
-  await assert.rejects(lookup(), /identity/);
-  responseBody = { botId: "a", runId: null, intentVerified: false };
-  assert.equal(await lookup(), null);
-  responseBody = { botId: "a", runId: "original", intentVerified: true };
-  assert.equal(await lookup(), "original");
-  assert.deepEqual(requests.at(-1), ["/api/v1/bots/a/action-run-receipt", "QUERY", { actions: [dock()] }]);
-  assert.equal(requests.length, 4);
 });
 
 test("fuel reads preserve positional misses and use the current pilot", async () => {

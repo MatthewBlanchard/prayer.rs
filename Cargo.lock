@@ -1170,7 +1170,6 @@ dependencies = [
  "axum",
  "chrono",
  "dhat",
- "dirs",
  "fs2",
  "http-body-util",
  "parking_lot",

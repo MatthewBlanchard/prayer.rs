@@ -135,10 +135,7 @@ async def test_runs_idempotency_polling_and_explicit_cancel() -> None:
     prayer = await Prayer.connect("http://test", client=httpx.AsyncClient(
         transport=httpx.MockTransport(handler)))
     bot = await prayer.bot("miner")
-    with pytest.raises(ValueError): await bot.start_actions(wait(1), idempotency_key=" ")
-    run = await bot.start_actions(wait(1), idempotency_key=" durable ")
-    assert run.idempotency_key == "durable"
-    assert requests[-1].headers["idempotency-key"] == "durable"
+    run = await bot.start_actions(wait(1))
     assert json.loads(requests[-1].content) == {"actions": [{"type": "wait", "request": {"ticks": 1}}]}
     assert (await run.wait(poll_interval=0))["status"] == "succeeded" and polls == 1
 
@@ -216,8 +213,7 @@ async def test_watched_market_book_is_a_single_uncached_read() -> None:
 
 
 @pytest.mark.asyncio
-async def test_recover_key_and_follow_late_receipt_without_reissuing_effect() -> None:
-    writes: list[tuple[str, bytes]] = []
+async def test_follow_reconciling_action_run_until_complete() -> None:
     polls = 0
     events: list[str] = []
 
@@ -229,10 +225,7 @@ async def test_recover_key_and_follow_late_receipt_without_reissuing_effect() ->
             return response({"botId": "a", "connection": "connected"})
         snapshot = {"botId": "a", "runId": "original", "status": "running", "runVersion": 1}
         if request.method == "POST":
-            writes.append((request.headers["Idempotency-Key"], request.content))
-            if len(writes) == 1:
-                raise httpx.ReadError("lost reply", request=request)
-            return response(snapshot)
+            return response(snapshot, 202)
         assert request.url.path.endswith("/action-runs/original")
         polls += 1
         if polls < 3:
@@ -244,10 +237,9 @@ async def test_recover_key_and_follow_late_receipt_without_reissuing_effect() ->
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         prayer = await Prayer.connect("http://example.invalid/", client=client)
         bot = await prayer.bot("a")
-        run = await bot.reattach_actions("same", dock())
+        run = await bot.start_actions(dock())
         result = await run.wait(poll_interval=0, on_status=lambda state: events.append(state["status"]))
         assert result["status"] == "succeeded"
-        assert len(writes) == 2 and writes[0] == writes[1] and writes[0][0] == "same"
         assert events == ["running", "failed", "succeeded"]
         assert polls == 4
 

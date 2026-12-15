@@ -445,26 +445,6 @@ async fn facility_job_add_interrupted_after_send_never_replays() {
 }
 
 #[tokio::test]
-async fn facility_job_add_reservation_precedes_scheduling_and_recovers_an_empty_claim() {
-    let (sdk, bot, _, socket) = script_bot().await;
-    let path = &sdk.service().options.session_state_path;
-    let result = bot.start_actions_with_reservation([facility_action()], |run_id| async move {
-        let record = super::super::load_runtime_sessions(path).unwrap().pop().unwrap();
-        let restored = isolated_sdk();
-        assert!(restored.service().restore_persisted_session(record).await.unwrap().is_none());
-        let restored_bot = restored.bot("test").await.unwrap();
-        let run = restored_bot.action_run(run_id).await.unwrap();
-        assert!(matches!(run.status().await.unwrap(),
-            RunStatus::Terminal(ActionRunOutcome::Failed { message, .. }) if message.contains("before scheduling")));
-        assert!(restored_bot.queue().await.unwrap().owner.is_none());
-        Err(crate::SdkError::InvalidRuntimeState("reservation failed".into()))
-    }).await;
-    assert!(result.is_err());
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    assert!(!socket.sent().iter().any(|r| r.action == "job_add"));
-}
-
-#[tokio::test]
 async fn facility_job_add_checkpoint_failure_releases_lane_without_sending() {
     let (sdk, bot, _id, socket) = script_bot().await;
     std::fs::create_dir_all(
@@ -547,17 +527,16 @@ async fn cold_displaced_actions_keep_original_receipts() {
         .await
         .unwrap();
     let expected = batch.wait().await.unwrap();
-    let first_actions = vec![
-        Action::RenameShip { name: "First".into() },
-        Action::RenameShip { name: "Second".into() },
-    ];
     let first = bot
-        .start_keyed_actions(first_actions.clone(), "one".into())
+        .start_actions(vec![
+            Action::RenameShip { name: "First".into() },
+            Action::RenameShip { name: "Second".into() },
+        ])
         .await
         .unwrap();
     first.wait().await.unwrap();
     let second = bot
-        .start_keyed_actions(vec![Action::RenameShip { name: "Third".into() }], "two".into())
+        .start_actions(vec![Action::RenameShip { name: "Third".into() }])
         .await
         .unwrap();
     second.wait().await.unwrap();
@@ -587,19 +566,6 @@ async fn cold_displaced_actions_keep_original_receipts() {
             .unwrap(),
         expected
     );
-    let replay = cold
-        .start_keyed_actions(first_actions, "one".into())
-        .await
-        .unwrap();
-    assert_eq!(replay.id(), first.id());
-    assert!(matches!(
-        replay.status().await.unwrap(),
-        RunStatus::Terminal(ActionRunOutcome::Succeeded)
-    ));
-    assert!(matches!(
-        cold.start_keyed_actions(vec![Action::Halt], "one".into()).await,
-        Err(crate::SdkError::KeyConflict)
-    ));
     assert_eq!(
         socket
             .sent()
@@ -888,63 +854,6 @@ async fn cancellation_during_dispatch_preserves_exclusion() {
             .count(),
         1
     );
-}
-
-#[tokio::test]
-async fn embedded_callers_share_one_durable_action_binding() {
-    let (sdk, bot, _, socket) = script_bot().await;
-    let mut calls = tokio::task::JoinSet::new();
-    for _ in 0..16 {
-        let bot = bot.clone();
-        calls.spawn(async move {
-            bot.start_keyed_actions([Action::Wait { ticks: 0 }], "same".into())
-                .await
-                .unwrap()
-        });
-    }
-    let first = calls.join_next().await.unwrap().unwrap();
-    while let Some(call) = calls.join_next().await {
-        assert_eq!(call.unwrap().id(), first.id());
-    }
-    let expected = first.wait().await.unwrap();
-    assert!(matches!(
-        bot.start_keyed_actions([Action::Dock], "same".into()).await,
-        Err(crate::SdkError::KeyConflict)
-    ));
-    bot.start_actions([Action::Wait { ticks: 0 }])
-        .await
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
-    let path = sdk.service().options.session_state_path.clone();
-    let restored = PrayerSdk::new(
-        PrayerSdkOptions::new(
-            Arc::new(crate::SpacemoltClient::default()),
-            "http://example.invalid",
-        )
-        .with_state_directory(path.parent().unwrap()),
-    );
-    restored
-        .service()
-        .restore_persisted_session(
-            super::super::load_runtime_sessions(&path)
-                .unwrap()
-                .pop()
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let replay = restored
-        .bot("test")
-        .await
-        .unwrap()
-        .start_keyed_actions([Action::Wait { ticks: 0 }], "same".into())
-        .await
-        .unwrap();
-    assert_eq!(replay.id(), first.id());
-    assert_eq!(replay.wait().await.unwrap(), expected);
-    assert!(!socket.sent().iter().any(|f| f.action == "dock"));
 }
 
 #[tokio::test]

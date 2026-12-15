@@ -1,5 +1,4 @@
 // jobs.d.ts
-import type { ActionInput, Prayer } from "./client.js";
 import type { PrayerApi } from "./generated/api.js";
 import type { ActionRunResponse, QueueResponse, MarketMovementReserveRequest } from "./generated/types.js";
 /** Describe the queue without claiming it or interpreting plugin policy. */
@@ -11,43 +10,6 @@ export declare function queueFacts(queue: QueueResponse): {
 type ReceiptReader = Pick<PrayerApi, "getActionRun">;
 /** Scope a read to an existing handle. A matching handle alone says nothing about success. */
 export declare function readActionRun(api: ReceiptReader, bot: string, id: string, signal?: AbortSignal): Promise<ActionRunResponse>;
-/** Wait only for an existing, intent-verified run. No submission or cancellation. */
-export declare function recoverAction(prayer: Prayer, bot: string, key: string, actions: ActionInput, options: {
-    signal: AbortSignal;
-    expectedId?: string;
-    /** Synchronously revalidate a checkpoint after lookup, including on a miss. */
-    validate?: () => void;
-    /** A journal owner must recheck its slot and only join an existing dispatch. */
-    join?: (id: string) => Promise<ActionRunResponse>;
-}): Promise<{
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "succeeded";
-} | {
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "failed";
-} | {
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "cancelled";
-} | {
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "halted";
-} | null>;
 /** Read consecutive pages, stopping at the caller's proof boundary.
  * Returns undefined on a gap, rejected page or exhausted bound. Never returns a partial prefix. */
 export declare function readHistory<T>(read: (page: number) => Promise<{
@@ -373,9 +335,7 @@ import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSu
 import type { StateSnapshot } from "./conveniences.js";
 import { type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
-export interface SubmitOptions extends RequestOptions {
-    idempotencyKey?: string;
-}
+export type SubmitOptions = RequestOptions;
 export interface ExecuteOptions extends SubmitOptions {
     pollMs?: number;
 }
@@ -409,7 +369,6 @@ export declare class Prayer {
     private stateCache;
     private constructor();
     static connect(options: TransportOptions): Promise<Prayer>;
-    lookupRun(botId: string, kind: "actions", key: string, payload: ActionInput, options?: RequestOptions): Promise<string | null>;
     readiness(options?: RequestOptions): Promise<Readiness>;
     waitForBot(id: string, options?: RequestOptions): Promise<Bot>;
     bots(options?: RequestOptions): Promise<BotSummary[]>;
@@ -433,7 +392,6 @@ export declare class Bot {
     normalQueue(options?: RequestOptions): Promise<QueueLane>;
     halt(reason?: string, options?: RequestOptions): Promise<void>;
     startActions(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
-    reattachActions(key: string, actions: ActionInput, options?: RequestOptions): Promise<ActionRun>;
     /** @deprecated Prefer the explicit `startActions` name. */
     start(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
     actionRun(runId: string, options?: RequestOptions): Promise<ActionRun>;
@@ -442,8 +400,7 @@ export declare class Bot {
 declare abstract class Run<T extends ActionRunResponse> {
     protected readonly api: PrayerApi;
     protected current: T;
-    readonly idempotencyKey?: string | undefined;
-    constructor(api: PrayerApi, current: T, idempotencyKey?: string | undefined);
+    constructor(api: PrayerApi, current: T);
     get id(): string;
     get snapshot(): T;
     get isTerminal(): boolean;
@@ -456,7 +413,7 @@ declare abstract class Run<T extends ActionRunResponse> {
     abstract cancel(reason?: string, options?: RequestOptions): Promise<T>;
 }
 export declare class ActionRun extends Run<ActionRunResponse> {
-    constructor(api: PrayerApi, snapshot: ActionRunResponse, idempotencyKey?: string);
+    constructor(api: PrayerApi, snapshot: ActionRunResponse);
     get errorMessage(): string | undefined;
     status(options?: RequestOptions): Promise<ActionRunResponse>;
     cancel(reason?: string, options?: RequestOptions): Promise<ActionRunResponse>;
@@ -567,7 +524,6 @@ export type * from "./conveniences.js";
 export * from "./errors.js";
 export type * from "./transport.js";
 export * from "./jobs.js";
-export * from "./action-step.js";
 
 // api.d.ts
 /** Advanced, generated HTTP client. Prefer the high-level root package API. */
@@ -581,7 +537,7 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
+import type { ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
@@ -606,8 +562,7 @@ export declare class PrayerApi {
     listBots(options?: RequestOptions): Promise<BotList>;
     registerBot(body: RegisterBotRequest, options?: RequestOptions): Promise<RegisterBotResponse>;
     getBot(botId: string, options?: RequestOptions): Promise<BotSummary>;
-    getActionRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
-    startActionRun(botId: string, body: ActionRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ActionRunResponse>;
+    startActionRun(botId: string, body: ActionRunRequest, options?: RequestOptions): Promise<ActionRunResponse>;
     getActionRun(botId: string, runId: string, options?: RequestOptions): Promise<ActionRunResponse>;
     cancelActionRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ActionRunResponse>;
     getFreshState(botId: string, options?: RequestOptions): Promise<FreshState>;
@@ -1058,13 +1013,8 @@ export type ActionRunOutcome = {
     "receipt": CraftJobResponse;
     "status": "queued";
 };
-export interface ActionRunReceipt {
-    "botId": string;
-    "runId": string | null;
-}
 export interface ActionRunRequest {
     "actions": Array<Action>;
-    "idempotencyKey"?: string | null;
 }
 export type ActionRunResponse = {
     "botId": string;

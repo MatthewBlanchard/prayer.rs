@@ -2149,14 +2149,6 @@ impl RuntimeService {
                         .run_id
                         .0
                     }
-                    Some("action-key") => {
-                        serde_json::from_slice::<(
-                            String,
-                            Vec<prayer_actions::Action>,
-                            prayer_actions::RunId,
-                        )>(&bytes)?
-                        .0
-                    }
                     Some("jump-step") => {
                         serde_json::from_slice::<Dispatch>(&bytes)?.request_id.to_string()
                     }

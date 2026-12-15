@@ -97,7 +97,7 @@ from prayer_sdk.actions import facility_job_add
 
 job = facility_job_add(facility_id="facility-1", recipe_id="recipe-1")
 # With a connected bot, persist a unique key for this intent before submitting.
-# run = await bot.start_actions(job, idempotency_key=key)
+# run = await bot.start_actions(job)
 # result = await run.wait()
 ```
 
@@ -105,7 +105,7 @@ job = facility_job_add(facility_id="facility-1", recipe_id="recipe-1")
 import { actions } from "@prayer/sdk";
 
 const job = actions.facilityJobAdd({ facility_id: "facility-1", recipe_id: "recipe-1" });
-// const run = await bot.startActions(job, { idempotencyKey: key });
+// const run = await bot.startActions(job);
 // const result = await run.wait();
 ```
 
@@ -268,7 +268,7 @@ await prayer.aclose()
 ```
 
 See [`prayer-sdk-py/README.md`](prayer-sdk-py/README.md) for generated API,
-error, idempotency, and reattachment details.
+error and run recovery details.
 
 ## Run the complete local control room
 

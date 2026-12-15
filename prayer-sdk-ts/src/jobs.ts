@@ -1,4 +1,3 @@
-import type { ActionInput, Prayer } from "./client.js";
 import type { PrayerApi } from "./generated/api.js";
 import type {
   ActionRunResponse,
@@ -42,61 +41,6 @@ export async function readActionRun(
   if (r.botId !== bot || r.runId !== id)
     throw Error("Action receipt identity changed");
   return r;
-}
-
-/** Wait only for an existing, intent-verified run. No submission or cancellation. */
-export async function recoverAction(
-  prayer: Prayer,
-  bot: string,
-  key: string,
-  actions: ActionInput,
-  options: {
-    signal: AbortSignal;
-    expectedId?: string;
-    /** Synchronously revalidate a checkpoint after lookup, including on a miss. */
-    validate?: () => void;
-    /** A journal owner must recheck its slot and only join an existing dispatch. */
-    join?: (id: string) => Promise<ActionRunResponse>;
-  },
-) {
-  const { signal, expectedId, join } = options;
-  signal.throwIfAborted();
-  if (!bot.trim() || !key.trim()) throw Error("Missing action identity");
-  const id = await prayer.lookupRun(bot, "actions", key, actions, { signal });
-  signal.throwIfAborted();
-  options.validate?.();
-  if (!id) {
-    if (expectedId !== undefined || join)
-      throw Error("Action receipt unresolved");
-    return null;
-  }
-  if (expectedId !== undefined && expectedId !== id)
-    throw Error("Action receipt identity changed");
-  let result: ActionRunResponse;
-  if (join) {
-    result = await join(id);
-  } else {
-    result = await readActionRun(prayer.advanced.api, bot, id, signal);
-    if (result.status === "running") {
-      const handle = await (
-        await prayer.bot(bot, { signal })
-      ).actionRun(id, { signal });
-      if (handle.id !== id || handle.snapshot.botId !== bot)
-        throw Error("Action handle identity changed");
-      result = await handle.wait({ signal });
-    }
-  }
-  if (
-    result.botId !== bot ||
-    result.runId !== id ||
-    result.status === "running" ||
-    result.progress?.disposition === "reconcile" ||
-    (result.status === "succeeded"
-      ? !["succeeded", "queued"].includes(result.outcome.status)
-      : result.status !== result.outcome.status)
-  )
-    throw Error("Action receipt unresolved");
-  return result;
 }
 
 /** Read consecutive pages, stopping at the caller's proof boundary.

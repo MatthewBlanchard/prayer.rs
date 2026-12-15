@@ -709,7 +709,7 @@ async fn release_virtual_craft_order(
 
 fn map_api_error(error: ApiError) -> (StatusCode, Json<ErrorBody>) {
     let status = match &error {
-        ApiError::UnresolvedEffect | ApiError::KeyConflict => StatusCode::CONFLICT,
+        ApiError::UnresolvedEffect => StatusCode::CONFLICT,
         ApiError::MarketOwnerUnavailable => StatusCode::CONFLICT,
         ApiError::InvalidMarketBook => StatusCode::BAD_GATEWAY,
         ApiError::SessionNotFound | ApiError::BotNotFound { .. } | ApiError::RunNotFound { .. } => {

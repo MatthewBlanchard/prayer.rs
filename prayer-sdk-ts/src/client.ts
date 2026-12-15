@@ -4,7 +4,7 @@ import { PrayerTimeoutError, PrayerAbortError, PrayerCompatibilityError, PrayerC
 import { Transport, type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
 
-export interface SubmitOptions extends RequestOptions { idempotencyKey?: string }
+export type SubmitOptions = RequestOptions;
 export interface ExecuteOptions extends SubmitOptions { pollMs?: number }
 export interface WaitOptions<T> extends RequestOptions { pollMs?: number; onStatus?: (status: T) => void | Promise<void> }
 export type ActionInput = Action | readonly Action[];
@@ -46,17 +46,6 @@ export class Prayer {
     });
     if (meta.apiVersion.split(".")[0] !== "1") throw new PrayerCompatibilityError(`Unsupported Prayer API ${meta.apiVersion}`);
     return prayer;
-  }
-  async lookupRun(botId: string, kind: "actions", key: string, payload: ActionInput, options?: RequestOptions): Promise<string | null> {
-    if (kind !== "actions") throw new Error("receipt kind changed");
-    const body = JSON.stringify({ actions: Array.isArray(payload) ? payload : [payload] });
-    const path = `api/v1/bots/${encodeURIComponent(botId)}/action-run-receipt`;
-    const receipt = await recover(() => this.transport.request<{ botId: string; runId: string | null; intentVerified: boolean }>(
-      path, { method: "QUERY", redirect: "error", headers: { "Idempotency-Key": key }, body }, options), options);
-    if (receipt.botId !== botId) throw new Error("receipt identity changed");
-    if (receipt.runId === null) return null;
-    if (receipt.intentVerified !== true || !receipt.runId) throw new Error("unverified receipt intent");
-    return receipt.runId;
   }
   async readiness(options?: RequestOptions): Promise<Readiness> {
     return this.transport.request<Readiness>("ready", {}, options);
@@ -160,13 +149,9 @@ export class Bot {
   async normalQueue(options?: RequestOptions): Promise<QueueLane> { return this.api.getBotNormalQueue(this.id, options); }
   async halt(reason?: string, options?: RequestOptions): Promise<void> { await this.api.haltBot(this.id, reason ? { reason } : undefined, options); }
   async startActions(actions: ActionInput, options: SubmitOptions = {}): Promise<ActionRun> {
-    const idempotencyKey = effectiveIdempotencyKey(options.idempotencyKey);
     const body = structuredClone({ actions: Array.isArray(actions) ? [...actions] : [actions as Action] });
-    const response = await recover(() => this.api.startActionRun(this.id, body, idempotencyKey, options), options);
-    return new ActionRun(this.api, response, idempotencyKey);
-  }
-  async reattachActions(key: string, actions: ActionInput, options?: RequestOptions): Promise<ActionRun> {
-    return this.startActions(actions, { ...options, idempotencyKey: key });
+    const response = await recover(() => this.api.startActionRun(this.id, body, options), options);
+    return new ActionRun(this.api, response);
   }
   /** @deprecated Prefer the explicit `startActions` name. */
   async start(actions: ActionInput, options: SubmitOptions = {}): Promise<ActionRun> { return this.startActions(actions, options); }
@@ -179,7 +164,7 @@ export class Bot {
 }
 
 abstract class Run<T extends ActionRunResponse> {
-  constructor(protected readonly api: PrayerApi, protected current: T, public readonly idempotencyKey?: string) {}
+  constructor(protected readonly api: PrayerApi, protected current: T) {}
   get id(): string { return this.current.runId; }
   get snapshot(): T { return this.current; }
   get isTerminal(): boolean { return this.current.status !== "running"; }
@@ -206,20 +191,13 @@ abstract class Run<T extends ActionRunResponse> {
   abstract cancel(reason?: string, options?: RequestOptions): Promise<T>;
 }
 export class ActionRun extends Run<ActionRunResponse> {
-  constructor(api: PrayerApi, snapshot: ActionRunResponse, idempotencyKey?: string) { super(api, snapshot, idempotencyKey); }
+  constructor(api: PrayerApi, snapshot: ActionRunResponse) { super(api, snapshot); }
   get errorMessage(): string | undefined {
     if (this.current.status === "running" || this.current.status === "succeeded") return undefined;
     return "message" in this.current.outcome ? this.current.outcome.message : "reason" in this.current.outcome ? this.current.outcome.reason : undefined;
   }
   async status(options?: RequestOptions): Promise<ActionRunResponse> { return this.current = await this.api.getActionRun(this.current.botId, this.id, options); }
   async cancel(reason?: string, options?: RequestOptions): Promise<ActionRunResponse> { return this.current = await this.api.cancelActionRun(this.current.botId, this.id, reason ? { reason } : undefined, options); }
-}
-function effectiveIdempotencyKey(value?: string): string {
-  if (value === undefined) return crypto.randomUUID();
-  const key = value.trim();
-  if (!key) throw new TypeError("idempotencyKey must not be blank");
-  if (key.length > 255) throw new TypeError("idempotencyKey must be at most 255 characters");
-  return key;
 }
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason);

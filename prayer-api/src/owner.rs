@@ -210,7 +210,7 @@ impl ApiOwner {
         ) {
             return false;
         }
-        for path in ["/api/v1/meta", "/health"] {
+        for path in ["/health"] {
             let probe = Request::builder()
                 .uri(path)
                 .extension(Probe)

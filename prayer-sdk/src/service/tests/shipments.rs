@@ -77,13 +77,9 @@ async fn shipment_requires_a_key_isolation_and_exact_fresh_terms() {
             row.pointer_mut(head).unwrap()[key] = value;
         }
         let (_sdk, bot, _, server) = setup(board, "start").await;
-        assert!(bot.start_actions([accept()]).await.is_err());
-        assert!(bot
-            .start_keyed_actions([accept(), deliver()], "batch".into())
-            .await
-            .is_err());
+        assert!(bot.start_actions([accept(), deliver()]).await.is_err());
         let run = bot
-            .start_keyed_actions([accept()], "key".into())
+            .start_actions([accept()])
             .await
             .unwrap();
         assert!(
@@ -97,7 +93,7 @@ async fn shipment_requires_a_key_isolation_and_exact_fresh_terms() {
     other["contractor"]["id"] = json!("other");
     let (_sdk, bot, _, server) = setup(json!({"action":"get","contract":other}), "end").await;
     let run = bot
-        .start_keyed_actions([deliver()], "delivery".into())
+        .start_actions([deliver()])
         .await
         .unwrap();
     assert!(matches!(
@@ -127,7 +123,7 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
     ] {
         let (sdk, bot, id, server) = setup(read, base).await;
         let run = bot
-            .start_keyed_actions([action.clone()], "key".into())
+            .start_actions([action.clone()])
             .await
             .unwrap();
         let sent = tokio::time::timeout(Duration::from_secs(3), server.wait_for_action(verb))
@@ -238,17 +234,6 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
             matches!(outcome, ActionRunOutcome::Succeeded),
             "{outcome:?}"
         );
-        assert_eq!(
-            bot.start_keyed_actions([action], "key".into())
-                .await
-                .unwrap()
-                .id(),
-            run.id()
-        );
-        assert!(bot
-            .start_keyed_actions([Action::Wait { ticks: 1 }], "key".into())
-            .await
-            .is_err());
         let cold = isolated_sdk();
         cold.service()
             .session_store

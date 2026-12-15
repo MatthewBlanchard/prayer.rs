@@ -98,7 +98,6 @@ mod bot_summary_tests {
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct V1ActionRunRequest {
-    pub idempotency_key: Option<String>,
     pub actions: Vec<V1ActionRequest>,
 }
 
@@ -180,11 +179,4 @@ pub struct EmptyRequest {}
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct MarketMovementTransitionRequest {
     pub reason: String,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ActionRunReceipt {
-    pub bot_id: String,
-    pub run_id: Option<String>,
 }

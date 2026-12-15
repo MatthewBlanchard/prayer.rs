@@ -98,19 +98,6 @@ pub fn openapi_v1() -> Value {
         json!({"get":operation("getBotNormalQueue", "Read the bot normal queue", "QueueLane")}),
     );
     paths.insert("/api/v1/bots/{botId}/halt".into(), json!({"post":{"operationId":"haltBot","summary":"Halt bot execution","requestBody":{"required":false,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CancelRequest"}}}},"responses":{"204":{"description":"Halted"}}}}));
-    let mut receipt = operation(
-        "getActionRunReceipt",
-        "Look up a submitted action by key. A null runId never authorizes replay.",
-        "ActionRunReceipt",
-    );
-    receipt["security"] = json!([{"bearerAuth":[]}]);
-    receipt["responses"]["401"] = errors["401"].clone();
-    receipt["responses"]["422"] = errors["422"].clone();
-    receipt["parameters"] = json!([{"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1}}]);
-    paths.insert(
-        "/api/v1/bots/{botId}/action-run-receipt".into(),
-        json!({"get":receipt}),
-    );
     paths.insert(
         "/api/v1/bots/{botId}/action-runs".into(),
         json!({"post":run_submit("startActionRun", "Submit typed action run", "ActionRunRequest", "ActionRunResponse", errors.clone())}),
@@ -226,7 +213,6 @@ fn run_submit(
     json!({
         "operationId":operation_id,
         "summary":summary,
-        "parameters":[{"name":"Idempotency-Key","in":"header","schema":{"type":"string"}}],
         "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}},
         "responses":responses
     })
@@ -265,8 +251,6 @@ fn schemas() -> Value {
     insert_schema::<crate::contracts::V1CancelRequest>(&mut schemas, "CancelRequest");
     insert_schema::<crate::contracts::V1ErrorEnvelope>(&mut schemas, "ErrorEnvelope");
     insert_schema::<crate::contracts::V1ActionRunRequest>(&mut schemas, "ActionRunRequest");
-    insert_schema::<crate::contracts::ActionRunReceipt>(&mut schemas, "ActionRunReceipt");
-    schemas.get_mut("ActionRunReceipt").unwrap()["required"] = json!(["botId", "runId"]);
     insert_schema::<crate::contracts::V1ActionRunResponse>(&mut schemas, "ActionRunResponse");
     insert_schema::<crate::contracts::V1QueueResponse>(&mut schemas, "QueueResponse");
     insert_schema::<prayer_sdk::QueueLaneSnapshot>(&mut schemas, "QueueLane");
@@ -447,14 +431,10 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 33);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 32);
         assert_eq!(schema["paths"]["/api/v1/routes/fuel"]["post"]["operationId"], "quoteFuelRoutes");
         assert_eq!(schema["paths"]["/api/v1/fleet/fuel"]["get"]["operationId"], "getFleetFuel");
         assert_eq!(schema["paths"]["/api/v1/bots/{botId}/fresh-state"]["get"]["operationId"], "getFreshState");
-        assert_eq!(
-            schema["paths"]["/api/v1/bots/{botId}/action-run-receipt"]["get"]["operationId"],
-            "getActionRunReceipt"
-        );
         assert_eq!(
             schema["paths"]["/api/v1/markets/book"]["post"]["operationId"],
             "getWatchedMarketBook"

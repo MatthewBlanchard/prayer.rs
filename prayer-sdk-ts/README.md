@@ -36,7 +36,7 @@ const state = await bot.state(); // immutable, cache-aware aggregate state
 console.log(state.id);
 
 const run = await bot.startActions(wait(1));
-console.log(run.id, run.idempotencyKey);
+console.log(run.id);
 const terminal = await run.wait({
   onStatus: (snapshot) => console.log(snapshot.status),
 });
@@ -64,24 +64,8 @@ Recover after restart with `bot.actionRun(runId)`.
 `wait()` returns every terminal status rather than throwing for a run-level
 failure. Network and HTTP failures still throw structured SDK errors.
 
-Starts generate a UUID idempotency key by default. Save `run.idempotencyKey`
-when durable coordination matters. Retry an uncertain submission with the same
-explicit key; use a new key only to intentionally create new work. Recover
-known work by run id instead of submitting it again. Blank keys are rejected
-before network I/O.
-
-For a lost submission response, `prayer.lookupRun(botId, "actions", key, actions)`
-verifies the original
-payload without admitting work. Supply the stable bot ID and a bearer token.
-The host and any proxy must support authenticated HTTP QUERY with a JSON
-body. A missing receipt returns null. A conflicting payload raises a 409
-error. Keep the claim until the original intent is verified. The previous
-key-only lookup signature cannot establish intent.
-
 ```ts
-const run = await bot.startActions(wait(1), {
-  idempotencyKey: "deployment-42-step-1",
-});
+const run = await bot.startActions(wait(1));
 await run.cancel("operator request");
 ```
 
@@ -146,11 +130,7 @@ semver-governed when the package leaves alpha.
 ### Job helpers
 
 Use `queueFacts(await bot.queue())` to distinguish an explicitly idle scheduler
-from incomplete telemetry. A snapshot does not reserve a bot. Use
-`recoverAction(prayer, bot.id, savedKey, originalActions, {signal})` to wait for
-a known action without starting a new one. A missing receipt returns null and
-does not authorize another write. If a supervisor owns the dispatch, supply a
-join callback that only reattaches and validate the saved slot after lookup.
+from incomplete telemetry. A snapshot does not reserve a bot.
 
 `readHistory` takes a one-based page reader and a completion predicate.
 `historyBetween` uses inclusive Unix millisecond bounds on newest-first ISO

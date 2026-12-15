@@ -1302,51 +1302,6 @@ impl RuntimeService {
         Ok(admission.lock_owned().await)
     }
 
-    pub(crate) async fn receipt_binding(
-        &self,
-        id: Uuid,
-        key: &str,
-    ) -> Result<Option<(String, prayer_actions::RunId)>, SdkError> {
-        let entry: Option<(String, Vec<prayer_actions::Action>, prayer_actions::RunId)> =
-            self.session_store.read(id, "action-key", key)?;
-        match entry {
-            Some((k, actions, run)) if k == key => Ok(Some((
-                serde_json::to_string(&actions)
-                    .map_err(|e| SdkError::InvalidRuntimeState(e.to_string()))?,
-                run,
-            ))),
-            Some(_) => Err(SdkError::KeyConflict),
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) fn action_binding(
-        &self,
-        id: Uuid,
-        key: &str,
-        actions: &[prayer_actions::Action],
-    ) -> Result<Option<prayer_actions::RunId>, SdkError> {
-        let saved: Option<(String, Vec<prayer_actions::Action>, prayer_actions::RunId)> =
-            self.session_store.read(id, "action-key", key)?;
-        match saved {
-            Some((original, payload, run)) if original == key && payload == actions => {
-                Ok(Some(run))
-            }
-            Some(_) => Err(SdkError::KeyConflict),
-            None => Ok(None),
-        }
-    }
-
-    pub(crate) fn bind_actions(
-        &self,
-        id: Uuid,
-        key: &str,
-        actions: &[prayer_actions::Action],
-        run: &prayer_actions::RunId,
-    ) -> Result<(), SdkError> {
-        self.session_store
-            .archive(id, "action-key", key, &(key, actions, run))
-    }
 
     pub async fn try_acquire_action_lane(
         &self,

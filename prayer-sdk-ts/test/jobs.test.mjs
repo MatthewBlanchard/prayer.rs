@@ -4,7 +4,6 @@ import {
   queueFacts,
   readHistory,
   historyBetween,
-  recoverAction,
   stoppedFailure,
   reserveMovement,
 } from "../dist/src/index.js";
@@ -59,60 +58,6 @@ test("time boundaries include ties but not overlapping, missing or reversed page
   await assert.rejects(
     readHistory(read, { maxPages: 2, signal, complete: () => false }),
     { name: "AbortError" },
-  );
-});
-
-test("existing receipt lookup never dispatches and checks each identity", async () => {
-  const signal = new AbortController().signal;
-  const good = {
-    botId: "b",
-    runId: "r",
-    status: "succeeded",
-    outcome: { status: "succeeded" },
-  };
-  const resume = (result, opts = {}) =>
-    recoverAction(
-      {
-        lookupRun: async () => "r",
-        advanced: { api: { getActionRun: async () => result } },
-        bot: async () => ({
-          actionRun: async () => ({
-            id: "r",
-            snapshot: good,
-            wait: async () => good,
-          }),
-        }),
-      },
-      "b",
-      "one",
-      [],
-      { signal, ...opts },
-    );
-  assert.equal(await resume({ ...good, status: "running" }), good);
-  for (const patch of [
-    { botId: "z" },
-    { runId: "z" },
-    { progress: { disposition: "reconcile" } },
-    { outcome: { status: "failed" } },
-  ])
-    await assert.rejects(resume({ ...good, ...patch }));
-  await assert.rejects(resume(good, { expectedId: "z" }));
-  await assert.rejects(
-    resume(good, { join: async () => ({ ...good, runId: "z" }) }),
-  );
-  await assert.rejects(
-    resume(good, {
-      validate() {
-        throw Error("changed");
-      },
-    }),
-    /changed/,
-  );
-  const missing = { lookupRun: async () => null };
-  assert.equal(await recoverAction(missing, "b", "k", [], { signal }), null);
-  await assert.rejects(
-    recoverAction(missing, "b", "k", [], { signal, join: () => assert.fail() }),
-    /unresolved/,
   );
 });
 

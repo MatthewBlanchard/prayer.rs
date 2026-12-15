@@ -512,8 +512,6 @@ impl From<BotId> for BotSelector {
 pub enum SdkError {
     #[error("an unresolved mutation holds this account")]
     UnresolvedEffect,
-    #[error("key belongs to a different intent")]
-    KeyConflict,
     #[error("no stable idle eligible market owner")]
     MarketOwnerUnavailable,
     #[error("invalid upstream item book")]
@@ -1235,104 +1233,15 @@ impl BotHandle {
         self.inner.halt(reason).await
     }
 
-    /// Persist an intent key with the original batch. Dropping the caller
-    /// cannot cancel admission once the task owns it.
-    pub async fn start_keyed_actions(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        key: String,
-    ) -> Result<ActionRunHandle, SdkError> {
-        let bot = self.clone();
-        let actions: Vec<_> = actions.into_iter().collect();
-        tokio::spawn(async move {
-            bot.start_keyed_actions_with_reservation(actions, key, |_| async { Ok(()) })
-                .await
-        })
-        .await
-        .map_err(|err| SdkError::InvalidRuntimeState(err.to_string()))?
-    }
-
-    /// The host must drive the reservation future to completion.
-    #[doc(hidden)]
-    pub async fn start_keyed_actions_with_reservation<F, Fut>(
-        &self,
-        actions: Vec<Action>,
-        key: String,
-        reserve: F,
-    ) -> Result<ActionRunHandle, SdkError>
-    where
-        F: FnOnce(RunId) -> Fut,
-        Fut: std::future::Future<Output = Result<(), SdkError>>,
-    {
-        let key = key.trim();
-        if key.is_empty() || key.len() > 255 {
-            return Err(SdkError::BadRequest("invalid action key".into()));
-        }
-        let id = self.inner.id.into_uuid();
-        let service = &self.inner.service;
-        let _guard = service.admission_guard(id).await?;
-        if let Some(run) = service.action_binding(id, key, &actions)? {
-            let existing = self.action_run(run.clone()).await?;
-            reserve(run).await?;
-            return Ok(existing);
-        }
-        self.start_reserved_actions(actions.clone(), true, |run| async move {
-            reserve(run.clone()).await?;
-            service.bind_actions(id, key, &actions, &run)
-        })
-        .await
-    }
-
     pub async fn start_actions(
         &self,
         actions: impl IntoIterator<Item = Action>,
     ) -> Result<ActionRunHandle, SdkError> {
-        self.start_actions_with_reservation(actions, |_| async { Ok(()) })
-            .await
-    }
-
-    /// Reserve an idempotency mapping after validation and lane acquisition,
-    /// before any runner can see the batch. The host must drive this to completion.
-    pub async fn start_actions_with_reservation<F, Fut>(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        reserve: F,
-    ) -> Result<ActionRunHandle, SdkError>
-    where
-        F: FnOnce(RunId) -> Fut,
-        Fut: std::future::Future<Output = Result<(), SdkError>>,
-    {
-        self.start_reserved_actions(actions, false, reserve).await
-    }
-
-    async fn start_reserved_actions<F, Fut>(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        keyed: bool,
-        reserve: F,
-    ) -> Result<ActionRunHandle, SdkError>
-    where
-        F: FnOnce(RunId) -> Fut,
-        Fut: std::future::Future<Output = Result<(), SdkError>>,
-    {
         self.inner.ensure_running()?;
         let actions: Vec<Action> = actions.into_iter().collect();
-        if !keyed && actions.iter().any(Action::is_shipment) {
-            return Err(SdkError::BadRequest("shipment requires an idempotency key".into()));
-        }
         validate_action_batch(&actions)?;
         let lane = self.inner.try_acquire_action_lane().await?;
         let run_id = lane.run_id();
-        if let Err(error) = reserve(run_id.clone()).await {
-            lane.service
-                .cancel_action_run(
-                    lane.session_id.into_uuid(),
-                    &run_id,
-                    "action reservation failed".into(),
-                )
-                .await?;
-            return Err(error);
-        }
         let envelopes = action_envelopes(&run_id, actions);
         if let Err(error) = lane
             .service
@@ -1395,17 +1304,6 @@ impl BotHandle {
         })
     }
 
-    /// Read the session checkpoint when the HTTP index was interrupted.
-    #[doc(hidden)]
-    pub async fn receipt_binding(
-        &self,
-        key: &str,
-    ) -> Result<Option<(String, RunId)>, SdkError> {
-        self.inner
-            .service
-            .receipt_binding(self.inner.id.into_uuid(), key)
-            .await
-    }
 
     pub async fn queue(&self) -> Result<QueueSnapshot, SdkError> {
         let scheduler = self

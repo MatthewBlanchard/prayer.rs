@@ -14,9 +14,8 @@ await prayer.aclose()  # once, at application shutdown
 
 `Prayer`, `Bot`, and `ActionRun` are long-lived async handles. Run-level
 failure is returned as outcome data; HTTP and compatibility failures raise the
-exceptions exported from `prayer_sdk`. Reattach after a restart with
-`bot.action_run(run_id)`. Reusing the same idempotency
-key safely identifies a repeated submission whose first response was uncertain.
+exceptions exported from `prayer_sdk`. Inspect or await an existing run by ID with
+`bot.action_run(run_id)`.
 
 The complete generated endpoint client is available as `prayer.advanced.api`, and
 wire models are public from `prayer_sdk.generated.models`.

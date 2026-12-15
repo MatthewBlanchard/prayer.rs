@@ -603,7 +603,6 @@ pub struct ActionEnvelope {
     pub id: ActionId,
     pub action: Action,
     pub origin: ActionOrigin,
-    pub idempotency_key: Option<String>,
 }
 
 impl ActionEnvelope {
@@ -613,7 +612,6 @@ impl ActionEnvelope {
             id: id.into(),
             action,
             origin,
-            idempotency_key: None,
         }
     }
 }

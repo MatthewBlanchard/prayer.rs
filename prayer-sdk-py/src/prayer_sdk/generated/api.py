@@ -114,15 +114,10 @@ class PrayerApi:
         query = None
         return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
 
-    async def get_action_run_receipt(self, bot_id: Any, idempotency_key: Any, options: RequestOptions | None = None) -> Any:
-        path = 'api/v1/bots/{bot_id}/action-run-receipt'.format(bot_id=quote(str(bot_id), safe=''))
-        query = None
-        return await self._transport.request('GET', path, query=query, json=None, headers={'Idempotency-Key': idempotency_key}, options=options)
-
-    async def start_action_run(self, bot_id: Any, body: Any, idempotency_key: Any = None, options: RequestOptions | None = None) -> Any:
+    async def start_action_run(self, bot_id: Any, body: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/bots/{bot_id}/action-runs'.format(bot_id=quote(str(bot_id), safe=''))
         query = None
-        return await self._transport.request('POST', path, query=query, json=body, headers={'Idempotency-Key': idempotency_key}, options=options)
+        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
     async def get_action_run(self, bot_id: Any, run_id: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/bots/{bot_id}/action-runs/{run_id}'.format(bot_id=quote(str(bot_id), safe=''), run_id=quote(str(run_id), safe=''))
