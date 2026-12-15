@@ -49,8 +49,6 @@ use self::responses::{
 };
 use self::transfer::continue_storage_batch;
 
-const DEFAULT_MARKET_PRICE_EACH: i64 = 1;
-
 /// Plans the operations of one command tick.
 pub struct CommandPlanner {
     command: ResolvedAction,

@@ -1,6 +1,7 @@
 //! Step and script execution against the runtime planner facade.
 
 use super::*;
+mod depth;
 fn combat_pause() -> StepResponse {
     StepResponse {
         executed: true,
@@ -299,8 +300,27 @@ impl RuntimeService {
         let mut sent_mutation = false;
         let mut uncertain = false;
         let mut craft_enqueue_message: Option<String> = None;
+        let mut local_stop = None;
         let tick_result: Result<EngineExecutionResult, OperationFailure> = 'tick: {
             let mut last: Option<ApiOutcome> = None;
+            let quote = match planner.immediate_buy() {
+                Ok(intent) => intent.map(|(item, cap)| (item.to_owned(), cap)),
+                Err(error) => break 'tick Err(error),
+            };
+            if let Some((item, cap)) = &quote {
+                if plan_state.bot.location.docked_at.is_some() {
+                    let query = self.buy_depth(id, &plan_state, item, *cap);
+                    match await_with_halt(&mut halt_rx, query).await {
+                        Err(()) => return Ok(halted_step_response()),
+                        Ok(Err(error)) => break 'tick Err(error),
+                        Ok(Ok(Ok(market))) => plan_state.world.market = Arc::new(market),
+                        Ok(Ok(Err(stop))) => {
+                            local_stop = Some(stop);
+                            break 'tick Err(OperationFailure::Policy(format!("Immediate buy stopped: {stop:?}")));
+                        }
+                    }
+                }
+            }
             loop {
                 let read_context = prayer_runtime::read_context::RuntimeReadContext::from_execution(
                     plan_state.context(),
@@ -365,7 +385,26 @@ impl RuntimeService {
                             result_message: Some(message),
                         });
                     }
-                    Ok(RuntimeOperation::SpaceMoltAction { action, payload }) => {
+                    Ok(RuntimeOperation::SpaceMoltAction { action, mut payload }) => {
+                        if sent_mutation && action == "spacemolt_market/create_buy_order" {
+                            if let Some((item, cap)) = &quote {
+                                let query = self.buy_depth(id, &plan_state, item, *cap);
+                                let market = match await_with_halt(&mut halt_rx, query).await {
+                                    Err(()) => return Ok(halted_step_response()),
+                                    Ok(Err(error)) => break 'tick Err(error),
+                                    Ok(Ok(Ok(market))) => market,
+                                    Ok(Ok(Err(_))) => break 'tick Err(OperationFailure::Policy(
+                                        "No matching depth after crossing".into(),
+                                    )),
+                                };
+                                let Some(order) = payload.as_mut() else {
+                                    break 'tick Err(OperationFailure::Policy("Missing order".into()));
+                                };
+                                if let Err(error) = depth::trim_remaining(order, item, &market) {
+                                    break 'tick Err(error);
+                                }
+                            }
+                        }
                         let Some(definition) = spacemolt_lib_rs::actions::find_action(&action)
                         else {
                             break 'tick Err(OperationFailure::InvalidIntent(format!(
@@ -858,6 +897,16 @@ impl RuntimeService {
                     .map(|cursor| (effect, cursor))
             })
             .transpose()?;
+        let stopped_buy = local_stop.and_then(|stop| {
+            let claim = job_claim.as_ref()?;
+            let owner = queue_owner_run_id(&claim.owner);
+            let snapshot = session.engine.scheduler_snapshot();
+            if snapshot.interrupt.is_some() { return None; }
+            let step = snapshot.running?.envelope;
+            let run = session.engine.action_run(&owner)?;
+            let index = run.actions.iter().position(|a| *a == step)?;
+            Some((owner, index, stop))
+        });
         session
             .engine
             .set_active_command_state(planner.continuation());
@@ -893,7 +942,11 @@ impl RuntimeService {
         };
         if job_claim.is_some() {
             if let Some(error) = &step_error {
-                session.engine.fail_action_run(error.clone())?;
+                if let Some((owner, index, stop)) = stopped_buy {
+                    session.engine.fail_unsubmitted_buy(&owner, index, stop, error.clone())?;
+                } else {
+                    session.engine.fail_action_run(error.clone())?;
+                }
             }
         }
         session.push_status(format!(

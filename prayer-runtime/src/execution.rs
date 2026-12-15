@@ -22,6 +22,14 @@ pub struct ExecutionSnapshot {
     pub active_continuation: Option<Value>,
 }
 
+/// A complete item query stopped this step before any order was submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalBuyStop {
+    EmptyBook,
+    NoMatchingAsk,
+}
+
 /// Current persisted execution-run schema.
 pub const EXECUTION_RUN_SCHEMA_VERSION: u32 = 2;
 
@@ -42,6 +50,8 @@ pub struct PersistedExecutionRun {
 pub struct PersistedActionRun {
     pub run_id: RunId,
     pub actions: Vec<prayer_actions::ActionEnvelope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_buy_stop: Option<LocalBuyStop>,
     /// Write-ahead fence for a non-replayable facility enqueue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facility_dispatch: Option<FacilityDispatch>,
@@ -223,6 +233,7 @@ mod tests {
             action_run: Some(PersistedActionRun {
                 run_id: "request-7".into(),
                 actions: Vec::new(),
+                local_buy_stop: None,
                 facility_dispatch: None,
                 outcome: None,
             }),

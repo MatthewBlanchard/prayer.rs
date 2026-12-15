@@ -1701,6 +1701,31 @@ impl RuntimeService {
                 reason
             },
         );
+        if progress.reason == crate::ReceiptReason::Rejected && hold.is_none()
+            && unknown.is_none() && session.pending_write.is_none()
+        {
+            use prayer_runtime::execution::{ActionBatchOutcome, LocalBuyStop, PersistedActionRun};
+            let saved = match session.engine.action_run(run) {
+                Some(active) => Some(active),
+                None => self.session_store.read::<PersistedActionRun>(id, "action", &run.0)?,
+            };
+            if let Some(PersistedActionRun {
+                run_id, actions, local_buy_stop: Some(stop),
+                outcome: Some(ActionBatchOutcome::Failed { action_index, .. }), ..
+            }) = saved {
+                if let Some(step) = actions.get(action_index).filter(|a|
+                    run_id == *run && matches!(a.action, prayer_actions::Action::Buy(_))
+                ) {
+                    progress.reason = match stop {
+                        LocalBuyStop::EmptyBook => crate::ReceiptReason::EmptyBook,
+                        LocalBuyStop::NoMatchingAsk => crate::ReceiptReason::NoMatchingAsk,
+                    };
+                    progress.action_id = Some(step.id.0.clone());
+                    progress.action_index = Some(action_index);
+                    return Ok(progress);
+                }
+            }
+        }
         let last: Option<Dispatch> = self.session_store.read(id, "last", &run.0)?;
         if let Some(effect) = hold
             .or(confirmed.as_ref())

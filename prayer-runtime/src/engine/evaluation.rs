@@ -700,6 +700,7 @@ impl RuntimeEngine {
         self.action_run = Some(PersistedActionRun {
             run_id,
             actions: Vec::new(),
+            local_buy_stop: None,
             facility_dispatch: None,
             outcome: None,
         });
@@ -800,6 +801,23 @@ impl RuntimeEngine {
             }
         }
         Ok(run.clone())
+    }
+
+    pub fn fail_unsubmitted_buy(
+        &mut self,
+        id: &RunId,
+        index: usize,
+        reason: crate::execution::LocalBuyStop,
+        message: String,
+    ) -> Result<(), EngineError> {
+        let run = self.action_run.as_mut().filter(|run| {
+            &run.run_id == id && run.outcome.is_none() &&
+            run.actions.get(index).is_some_and(|step| matches!(step.action, prayer_actions::Action::Buy(_)))
+        }).ok_or_else(|| EngineError::InvalidState("buy step changed".into()))?;
+        run.local_buy_stop = Some(reason);
+        run.outcome = Some(ActionBatchOutcome::Failed { action_index: index, message });
+        self.clear("action batch failed");
+        Ok(())
     }
 
     pub fn fail_action_run(&mut self, message: String) -> Result<Option<PersistedActionRun>, EngineError> {

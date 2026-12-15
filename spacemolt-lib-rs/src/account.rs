@@ -868,6 +868,25 @@ impl Account {
         crate::commands::Commands::new(scoped)
     }
 
+    /// Read full local depth once, without changing the shared account policy.
+    pub fn local_depth_once(
+        &self,
+        version: PlayerIdentityVersion,
+        item: String,
+    ) -> crate::commands::CommandFuture<
+        crate::commands::TypedQueryResult<crate::schema::MarketDepthResponse>,
+    > {
+        self.scoped_read(version, None)
+            .spacemolt_market()
+            .view_market_depth(Some(crate::commands::SpacemoltMarketViewMarketParams {
+                base_id: None,
+                item_id: Some(item),
+                since: None,
+                category: None,
+                company_store: None,
+            }))
+    }
+
     /// Read the authenticated player's faction once for eligibility verification.
     pub fn own_faction_info_once(
         &self,

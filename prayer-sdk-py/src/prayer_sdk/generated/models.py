@@ -2490,7 +2490,7 @@ class RanchYieldInfo(WireModel):
     item: str = Field(...)
     per_cycle: float = Field(...)
 
-class ReceiptReason(RootModel["Literal['in_progress', 'confirmed', 'rejected', 'refused', 'unknown_effect', 'interrupted', 'cancelled']"]):
+class ReceiptReason(RootModel["Literal['empty_book', 'no_matching_ask', 'in_progress', 'confirmed', 'rejected', 'refused', 'unknown_effect', 'interrupted', 'cancelled']"]):
     model_config = ConfigDict(frozen=True)
 
 class RecipeInput(WireModel):
