@@ -387,17 +387,6 @@ pub fn shipment_call(intent: &Action) -> Option<(&'static str, Value)> {
     }
 }
 
-fn create_buy_order_call(item_id: &str, quantity: i64, price_each: i64) -> RuntimeOperation {
-    RuntimeOperation::SpaceMoltAction {
-        action: "spacemolt_market/create_buy_order".to_string(),
-        payload: Some(serde_json::json!({
-            "item_id": item_id,
-            "quantity": quantity,
-            "price_each": price_each
-        })),
-    }
-}
-
 fn parse_positive_i64(command: &ResolvedAction, idx: usize, default: i64) -> i64 {
     let value = command
         .args
@@ -421,10 +410,6 @@ fn optional_positive_i64(command: &ResolvedAction, idx: usize) -> Option<i64> {
             other => other.as_str()?.parse::<i64>().ok(),
         })
         .filter(|v| *v > 0)
-}
-
-fn explicit_buy_order_mode(command: &ResolvedAction) -> Result<bool, OperationFailure> {
-    explicit_order_mode(command, 3, "buy")
 }
 
 fn explicit_sell_order_mode(command: &ResolvedAction) -> Result<bool, OperationFailure> {
