@@ -113,28 +113,6 @@ pub struct V1ScriptRunRequest {
     pub script: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct V1ActionOverrideRequest {
-    pub actions: Vec<V1ActionRequest>,
-    #[serde(default)]
-    pub return_to_origin: bool,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct V1ScriptOverrideRequest {
-    pub script: String,
-    #[serde(default)]
-    pub return_to_origin: bool,
-}
-
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct V1OverrideResponse {
-    pub accepted: bool,
-}
-
 #[derive(Debug, Clone, Deserialize, Default, schemars::JsonSchema)]
 pub struct V1CancelRequest {
     pub reason: Option<String>,

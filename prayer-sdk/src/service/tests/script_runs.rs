@@ -596,7 +596,7 @@ async fn competing_starts_cannot_replace_an_admitted_script() {
 }
 
 #[tokio::test]
-async fn override_wait_and_empty_queue_between_commands_are_not_terminal() {
+async fn empty_queue_between_commands_is_not_terminal() {
     let (sdk, bot, id, _) = script_bot().await;
     let service = sdk.service();
     service
@@ -612,23 +612,10 @@ async fn override_wait_and_empty_queue_between_commands_are_not_terminal() {
         .run_id
         .unwrap();
     let run = bot.script_run(run_id).await.unwrap();
-    bot.execute_action_override(
-        [Action::Wait { ticks: 1 }],
-        crate::OverrideOptions {
-            return_to_origin: false,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(service.execute_step(id).await.unwrap().paused);
-    assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
-    let resumed = service.execute_step(id).await.unwrap();
-    assert_eq!(resumed.result_message.as_deref(), Some("Waited 1 tick(s)."));
-    assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
     let first = service.execute_step(id).await.unwrap();
     assert_eq!(first.command_action.as_deref(), Some("refuel"));
     let queue = bot.queue().await.unwrap();
-    assert!(!queue.running_action && queue.pending_actions == 0 && !queue.interrupt_active);
+    assert!(!queue.running_action && queue.pending_actions == 0);
     assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
     let response = service
         .execute_script_run_after_begin(id, true, guard)
@@ -1915,9 +1902,6 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
     pending["pending"] = json!(true);
     assert_eq!(verify(&dispatch, &pending), None);
     let mut wrong = dispatch.clone();
-    wrong.interrupt = true;
-    assert_eq!(verify(&wrong, &body), None);
-    wrong = dispatch.clone();
     wrong.player_id = Some("other".into());
     assert_eq!(verify(&wrong, &body), None);
     wrong = dispatch.clone();

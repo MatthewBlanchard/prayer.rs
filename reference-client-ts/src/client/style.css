@@ -1603,10 +1603,6 @@ body,
 .session-card--running {
   border-color: var(--blue);
 }
-.session-card--override {
-  border-color: var(--yellow);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--yellow) 40%, transparent);
-}
 .session-card--idle {
   border-color: var(--text-faint);
 }
@@ -1644,17 +1640,6 @@ body,
 .session-run-status {
   color: var(--yellow);
   font-size: 9px;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.session-override-badge {
-  color: var(--yellow);
-  border: 1px solid color-mix(in srgb, var(--yellow) 45%, transparent);
-  border-radius: 3px;
-  padding: 1px 5px;
-  font-size: 9px;
-  font-weight: bold;
   text-transform: uppercase;
   white-space: nowrap;
 }

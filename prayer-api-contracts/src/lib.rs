@@ -59,7 +59,7 @@ pub struct RuntimeHostSnapshotDto {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeActiveFrameDto {
-    /// User-facing frame kind, e.g. `main`, `override`, or `skill`.
+    /// User-facing frame kind (`main`).
     pub kind: String,
     /// User-facing frame name for named scopes.
     pub name: Option<String>,
@@ -90,11 +90,6 @@ pub struct ScriptExecutionDto {
     /// Original PrayerLang source submitted for this execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
-    /// Active execution lane projected for clients.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_name: Option<String>,
     #[serde(flatten)]
     pub state: ScriptExecutionStateDto,
 }

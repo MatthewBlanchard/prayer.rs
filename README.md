@@ -125,7 +125,7 @@ This typed action sends one forward `spacemolt_facility/job_add` with quantity
 fixed at 1. The pinned endpoint describes output units rounded up to runs,
 while its field describes runs. A run can produce multiple units. Optional
 `source` and `deliver_to` pass through unchanged. Omit them for server defaults.
-Package recipes, reverse jobs, overrides and PrayerLang input are unsupported.
+Package recipes, reverse jobs, and PrayerLang input are unsupported.
 The server can reject the request, including with `no_service`. Prayer never
 falls back to `craft`. Existing `craft` with `facility_id` still uses `spacemolt/craft`.
 
@@ -151,24 +151,6 @@ let outcome = run.wait().await?;
 Typed actions and PrayerLang share the same bot state, execution lane, and
 runtime. An application can use either interface—or choose based on where an
 instruction originates.
-
-Client policy can preempt normal work between atomic SpaceMolt actions without
-embedding conditions in PrayerLang:
-
-```rust
-bot.execute_action_override(
-    [prayer_sdk::Action::Refuel(prayer_sdk::ServiceTransferRequest {
-        target: None,
-        quantity: None,
-        item: None,
-    })],
-    prayer_sdk::OverrideOptions::default(),
-).await?;
-```
-
-`execute_script_override` accepts the same kind of linear PrayerLang plan.
-Set `return_to_origin` to opt into a best-effort return before normal work
-resumes; it defaults to `false`.
 
 ## Inspect live state
 

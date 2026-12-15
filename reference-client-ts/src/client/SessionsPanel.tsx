@@ -11,8 +11,6 @@ export type RunningScript = {
   script: string;
   currentLine: number | null;
   isRunning: boolean;
-  frameKind: string;
-  frameName: string | null;
 };
 
 export type SessionLocation = {
@@ -309,28 +307,18 @@ export function SessionCard({ session, systemEmpires, onHaltScript }: SessionCar
   const displayName = session.username?.trim() || session.sessionHandle;
   const [openView, setOpenView] = useState<"cargo" | "script" | null>(null);
   const active = Boolean(session.runningScript?.isRunning);
-  const activeOverride = active && session.runningScript?.frameKind === "override";
   const hasScript = Boolean(session.runningScript);
   const fuelPct = fuelPercent(session.fuel, session.maxFuel);
   const cargoPct = cargoPercent(session.cargoUsed, session.cargoCapacity);
-  const scriptStatus =
-    activeOverride && session.runningScript?.frameName
-      ? `OVERRIDE: ${session.runningScript.frameName}`
-      : activeOverride
-        ? "OVERRIDE"
-        : session.runningScript?.frameKind === "skill" && session.runningScript.frameName
-          ? `SKILL: ${session.runningScript.frameName}`
-          : "main";
 
   return (
     <div
-      className={`session-card ${session.inBattle ? "session-card--battle" : activeOverride ? "session-card--override" : active ? "session-card--running" : "session-card--idle"}`}
+      className={`session-card ${session.inBattle ? "session-card--battle" : active ? "session-card--running" : "session-card--idle"}`}
     >
       <div className="session-card-header">
         <span className="session-handle">{displayName}</span>
         <div className="session-card-actions">
           {session.inBattle && <span className="session-battle-badge">battle</span>}
-          {activeOverride && <span className="session-override-badge">{scriptStatus}</span>}
           <button
             className="session-btn session-btn--icon session-btn--cargo"
             onClick={() => setOpenView("cargo")}
@@ -391,7 +379,7 @@ export function SessionCard({ session, systemEmpires, onHaltScript }: SessionCar
       ) : openView === "script" && session.runningScript ? (
         <>
           <div className="session-script-toolbar">
-            <span className="session-script-status">{scriptStatus}</span>
+            <span className="session-script-status">main</span>
             {session.runningScript.isRunning && (
               <button className="session-btn session-btn--pause" onClick={onHaltScript} title="Halt running script" aria-label="Halt running script">
                 halt
@@ -406,7 +394,6 @@ export function SessionCard({ session, systemEmpires, onHaltScript }: SessionCar
       ) : active ? (
         <div className="session-feed session-feed--idle">
           <div className="session-feed-empty session-feed-empty--running">
-            {activeOverride && <span className="session-run-status">{scriptStatus}</span>}
             <button className="session-btn session-btn--pause" onClick={onHaltScript} title="Halt running script" aria-label="Halt running script">
               halt
             </button>

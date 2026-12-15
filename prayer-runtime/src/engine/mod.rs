@@ -18,7 +18,7 @@ use prayer_lang::{
     AnalyzedTransferEndpoint, AnalyzedTransferSubject, AnalyzerError, ArgType, AstNode, AstProgram,
     CommandSpec, ValidationContext,
 };
-use prayer_scheduler::{Lane, QueueClaim, QueueOwner, Scheduler};
+use prayer_scheduler::{QueueClaim, QueueOwner, Scheduler};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

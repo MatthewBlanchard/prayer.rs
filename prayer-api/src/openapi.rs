@@ -97,10 +97,6 @@ pub fn openapi_v1() -> Value {
         "/api/v1/bots/{botId}/queue/normal".into(),
         json!({"get":operation("getBotNormalQueue", "Read the bot normal queue", "QueueLane")}),
     );
-    paths.insert(
-        "/api/v1/bots/{botId}/queue/override".into(),
-        json!({"get":operation("getBotOverrideQueue", "Read the bot override queue", "QueueLane")}),
-    );
     paths.insert("/api/v1/bots/{botId}/halt".into(), json!({"post":{"operationId":"haltBot","summary":"Halt bot execution","requestBody":{"required":false,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CancelRequest"}}}},"responses":{"204":{"description":"Halted"}}}}));
     let mut receipt = operation(
         "getActionRunReceipt",
@@ -125,14 +121,6 @@ pub fn openapi_v1() -> Value {
     paths.insert(
         "/api/v1/bots/{botId}/action-runs".into(),
         json!({"post":run_submit("startActionRun", "Submit typed action run", "ActionRunRequest", "ActionRunResponse", errors.clone())}),
-    );
-    paths.insert(
-        "/api/v1/bots/{botId}/action-overrides".into(),
-        json!({"post":accepted_operation("executeActionOverride", "Enqueue typed actions on the override lane", "ActionOverrideRequest", errors.clone())}),
-    );
-    paths.insert(
-        "/api/v1/bots/{botId}/script-overrides".into(),
-        json!({"post":accepted_operation("executeScriptOverride", "Enqueue a linear PrayerLang override", "ScriptOverrideRequest", errors.clone())}),
     );
     paths.insert(
         "/api/v1/bots/{botId}/action-runs/{runId}".into(),
@@ -263,17 +251,6 @@ fn run_submit(
     })
 }
 
-fn accepted_operation(operation_id: &str, summary: &str, request: &str, errors: Value) -> Value {
-    let mut responses = errors.as_object().cloned().unwrap_or_default();
-    responses.insert("202".into(), json!({"description":"Accepted","content":{"application/json":{"schema":{"$ref":"#/components/schemas/OverrideResponse"}}}}));
-    json!({
-        "operationId": operation_id,
-        "summary": summary,
-        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}},
-        "responses": responses
-    })
-}
-
 fn optional_request_operation(
     operation_id: &str,
     summary: &str,
@@ -308,15 +285,6 @@ fn schemas() -> Value {
     insert_schema::<crate::contracts::V1ErrorEnvelope>(&mut schemas, "ErrorEnvelope");
     insert_schema::<crate::contracts::V1ActionRunRequest>(&mut schemas, "ActionRunRequest");
     insert_schema::<crate::contracts::V1ScriptRunRequest>(&mut schemas, "ScriptRunRequest");
-    insert_schema::<crate::contracts::V1ActionOverrideRequest>(
-        &mut schemas,
-        "ActionOverrideRequest",
-    );
-    insert_schema::<crate::contracts::V1ScriptOverrideRequest>(
-        &mut schemas,
-        "ScriptOverrideRequest",
-    );
-    insert_schema::<crate::contracts::V1OverrideResponse>(&mut schemas, "OverrideResponse");
     insert_schema::<crate::contracts::ActionRunReceipt>(&mut schemas, "ActionRunReceipt");
     schemas.get_mut("ActionRunReceipt").unwrap()["required"] = json!(["botId", "runId"]);
     insert_schema::<crate::contracts::V1ActionRunResponse>(&mut schemas, "ActionRunResponse");
@@ -502,7 +470,7 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 40);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 37);
         assert_eq!(schema["paths"]["/api/v1/routes/fuel"]["post"]["operationId"], "quoteFuelRoutes");
         assert_eq!(schema["paths"]["/api/v1/fleet/fuel"]["get"]["operationId"], "getFleetFuel");
         assert_eq!(schema["paths"]["/api/v1/bots/{botId}/fresh-state"]["get"]["operationId"], "getFreshState");

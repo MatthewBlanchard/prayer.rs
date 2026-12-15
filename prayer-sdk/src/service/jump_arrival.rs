@@ -39,7 +39,6 @@ impl Arrival {
         let player = d.player_id.as_ref()?;
         if d.operation != "spacemolt/jump"
             || d.base_id.is_some()
-            || d.interrupt
             || frame.kind != "action_result"
             || frame.request_id.as_deref()? != d.request_id.to_string()
             || p.as_object()?.len() != 3
@@ -146,9 +145,6 @@ impl SessionStore {
             || q.claim.as_ref() != Some(claim)
             || s.engine.normal_lane_claim().as_ref() != Some(claim)
             || q.halted
-            || q.interrupt.is_some()
-            || !q.interrupt_pending.is_empty()
-            || running.paused
             || running.envelope != d.action
             || continuation.schema_version != 1
             || continuation.executor != "prayer-runtime"

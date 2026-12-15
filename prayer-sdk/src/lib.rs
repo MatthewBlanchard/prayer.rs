@@ -84,16 +84,6 @@ pub struct WatchedMarketBook {
     pub book: spacemolt_lib_rs::commands::MarketDepthResponse,
 }
 
-/// Execution semantics for a client-submitted override.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct OverrideOptions {
-    #[serde(default)]
-    pub return_to_origin: bool,
-}
-
 /// Recovery decisions are part of the wire contract. Never infer them from messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -137,7 +127,6 @@ pub struct RunProgress {
     pub action_id: Option<String>,
     pub operation: Option<String>,
     pub request_id: Option<Uuid>,
-    pub interrupt: bool,
     pub tick: Option<u64>,
     pub upstream_code: Option<String>,
     pub action_index: Option<usize>,
@@ -163,7 +152,6 @@ impl RunProgress {
             action_id: None,
             operation: None,
             request_id: None,
-            interrupt: false,
             tick: None,
             upstream_code: None,
             action_index: None,
@@ -779,7 +767,6 @@ pub struct QueueSnapshot {
     pub owner: Option<LaneOwner>,
     pub running_action: bool,
     pub pending_actions: usize,
-    pub interrupt_active: bool,
     pub halted: bool,
     pub halt_reason: Option<String>,
     #[serde(skip)]
@@ -1478,42 +1465,6 @@ impl BotHandle {
         self.start_actions(actions).await?.wait().await
     }
 
-    /// Enqueue typed work on the higher-precedence lane.
-    pub async fn execute_action_override(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        options: OverrideOptions,
-    ) -> Result<(), SdkError> {
-        self.inner.ensure_running()?;
-        let actions = actions.into_iter().collect::<Vec<_>>();
-        validate_action_batch(&actions)?;
-        if actions.iter().any(Action::is_shipment) {
-            return Err(SdkError::BadRequest("shipment requires a keyed action run".into()));
-        }
-        if matches!(actions.as_slice(), [Action::FacilityJobAdd(_)]) {
-            return Err(SdkError::BadRequest(
-                "facility_job_add requires an action run".into(),
-            ));
-        }
-        self.inner
-            .service
-            .submit_action_override(self.inner.id.into_uuid(), actions, options)
-            .await
-    }
-
-    /// Parse a linear PrayerLang plan and enqueue it on the override lane.
-    pub async fn execute_script_override(
-        &self,
-        script: impl Into<String>,
-        options: OverrideOptions,
-    ) -> Result<(), SdkError> {
-        self.inner.ensure_running()?;
-        self.inner
-            .service
-            .submit_script_override(self.inner.id.into_uuid(), script.into(), options)
-            .await
-    }
-
     pub async fn action_run(&self, run_id: RunId) -> Result<ActionRunHandle, SdkError> {
         let run = self
             .inner
@@ -1614,25 +1565,16 @@ impl BotHandle {
             .service
             .scheduler_snapshot(self.inner.id.into_uuid())
             .await?;
-        let override_active =
-            scheduler.interrupt.is_some() || !scheduler.interrupt_pending.is_empty();
-        let prayerlang = if override_active {
-            self.inner
-                .service
-                .override_scheduler_prayer(self.inner.id.into_uuid())
-                .await?
-        } else {
-            self.inner
-                .service
-                .normal_scheduler_prayer(self.inner.id.into_uuid())
-                .await?
-        };
+        let prayerlang = self
+            .inner
+            .service
+            .normal_scheduler_prayer(self.inner.id.into_uuid())
+            .await?;
         Ok(QueueSnapshot {
             generation: scheduler.generation,
             owner: scheduler.claim.as_ref().map(|claim| (&claim.owner).into()),
             running_action: scheduler.running.is_some(),
             pending_actions: scheduler.pending.len(),
-            interrupt_active: override_active,
             halted: scheduler.halted,
             halt_reason: scheduler.halt_reason,
             prayerlang,
@@ -1652,23 +1594,6 @@ impl BotHandle {
                 .inner
                 .service
                 .normal_scheduler_prayer(self.inner.id.into_uuid())
-                .await?,
-        })
-    }
-
-    pub async fn override_queue(&self) -> Result<QueueLaneSnapshot, SdkError> {
-        let scheduler = self
-            .inner
-            .service
-            .scheduler_snapshot(self.inner.id.into_uuid())
-            .await?;
-        Ok(QueueLaneSnapshot {
-            active: scheduler.interrupt.is_some(),
-            pending_actions: scheduler.interrupt_pending.len(),
-            prayerlang: self
-                .inner
-                .service
-                .override_scheduler_prayer(self.inner.id.into_uuid())
                 .await?,
         })
     }
@@ -2487,41 +2412,6 @@ mod architecture_tests {
             session.try_acquire_action_lane().await,
             Err(SdkError::LaneBusy { .. })
         ));
-    }
-
-    #[tokio::test]
-    async fn client_overrides_share_one_exclusive_lane() {
-        let client = Arc::new(SpacemoltClient::default());
-        let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root =
-            std::env::temp_dir().join(format!("prayer-sdk-override-lane-{}", Uuid::new_v4()));
-        options.runtime.knowledge_state_path = root.join("knowledge.json");
-        options.runtime.session_state_path = root.join("sessions.json");
-        let sdk = PrayerSdk::new(options);
-        let id = sdk
-            .create_session(CreateSession::default())
-            .await
-            .expect("session");
-        sdk.service
-            .submit_action_override(
-                id.into_uuid(),
-                vec![prayer_actions::Action::Wait { ticks: 30 }],
-                OverrideOptions::default(),
-            )
-            .await
-            .expect("first override");
-        assert!(matches!(
-            sdk.service
-                .submit_action_override(
-                    id.into_uuid(),
-                    vec![prayer_actions::Action::Wait { ticks: 1 }],
-                    OverrideOptions::default(),
-                )
-                .await,
-            Err(SdkError::LaneBusy { .. })
-        ));
-
-        sdk.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]

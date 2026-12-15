@@ -2,7 +2,7 @@
 
 `prayer-api` exposes the embedded `prayer-sdk` runtime as an Axum HTTP service.
 Its versioned API supports bot discovery and registration, state and route
-queries, queued typed-action and PrayerLang runs, overrides, cancellation, and
+queries, queued typed-action and PrayerLang runs, cancellation, and
 administrative virtual-market, crafting, and inventory-movement resources.
 
 ## Run locally

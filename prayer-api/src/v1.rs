@@ -709,21 +709,9 @@ fn router_with_store(
         .route("/api/v1/bots/:bot_id/fresh-state", get(fresh_state))
         .route("/api/v1/bots/:bot_id/queue", get(get_queue))
         .route("/api/v1/bots/:bot_id/queue/normal", get(get_normal_queue))
-        .route(
-            "/api/v1/bots/:bot_id/queue/override",
-            get(get_override_queue),
-        )
         .route("/api/v1/bots/:bot_id/halt", post(halt_bot))
         .route("/api/v1/bots/:bot_id/action-run-receipt", receipt)
         .route("/api/v1/bots/:bot_id/action-runs", post(start_action_run))
-        .route(
-            "/api/v1/bots/:bot_id/action-overrides",
-            post(execute_action_override),
-        )
-        .route(
-            "/api/v1/bots/:bot_id/script-overrides",
-            post(execute_script_override),
-        )
         .route(
             "/api/v1/bots/:bot_id/action-runs/:run_id",
             get(get_action_run),
@@ -1359,13 +1347,6 @@ async fn get_normal_queue(
     Ok(Json(state.sdk.bot(bot_id).await?.normal_queue().await?))
 }
 
-async fn get_override_queue(
-    State(state): State<V1State>,
-    Path(bot_id): Path<String>,
-) -> Result<Json<prayer_sdk::QueueLaneSnapshot>, V1Error> {
-    Ok(Json(state.sdk.bot(bot_id).await?.override_queue().await?))
-}
-
 async fn halt_bot(
     State(state): State<V1State>,
     Path(bot_id): Path<String>,
@@ -1584,65 +1565,6 @@ async fn start_action_run(
     Ok((
         StatusCode::ACCEPTED,
         Json(action_run_response(bot.id().to_string(), &run).await?),
-    ))
-}
-
-async fn execute_action_override(
-    State(state): State<V1State>,
-    Path(bot_id): Path<String>,
-    body: Result<Json<V1ActionOverrideRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<V1OverrideResponse>), V1Error> {
-    let Json(request) = body.map_err(|error| V1Error::Validation(error.body_text()))?;
-    if request.actions.is_empty() || request.actions.len() > MAX_ACTIONS {
-        return Err(V1Error::Validation(format!(
-            "actions must contain 1 to {MAX_ACTIONS} entries"
-        )));
-    }
-    let actions = request
-        .actions
-        .into_iter()
-        .map(Action::try_from)
-        .collect::<Result<Vec<_>, _>>()?;
-    state
-        .sdk
-        .bot(bot_id)
-        .await?
-        .execute_action_override(
-            actions,
-            prayer_sdk::OverrideOptions {
-                return_to_origin: request.return_to_origin,
-            },
-        )
-        .await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(V1OverrideResponse { accepted: true }),
-    ))
-}
-
-async fn execute_script_override(
-    State(state): State<V1State>,
-    Path(bot_id): Path<String>,
-    body: Result<Json<V1ScriptOverrideRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<V1OverrideResponse>), V1Error> {
-    let Json(request) = body.map_err(|error| V1Error::Validation(error.body_text()))?;
-    if request.script.trim().is_empty() {
-        return Err(V1Error::Validation("script must not be blank".into()));
-    }
-    state
-        .sdk
-        .bot(bot_id)
-        .await?
-        .execute_script_override(
-            request.script,
-            prayer_sdk::OverrideOptions {
-                return_to_origin: request.return_to_origin,
-            },
-        )
-        .await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(V1OverrideResponse { accepted: true }),
     ))
 }
 

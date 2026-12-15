@@ -47,11 +47,11 @@ export async function resolveActionStep(
   if (proof?.actionIndex !== 0) return waiting(id);
   if (receipt.status === "succeeded" && receipt.outcome.status === "succeeded" &&
       proof?.disposition === "complete" && proof.reason === "confirmed" &&
-      proof.nativeSuccess === true && proof.interrupt === false)
+      proof.nativeSuccess === true)
     return {state:"confirmed", receipt};
   if (receipt.status === "failed" && receipt.outcome.status === "failed" &&
       proof?.disposition === "stop" && proof.reason === "refused" &&
-      proof.nativeSuccess === false && proof.interrupt === false)
+      proof.nativeSuccess === false)
     return {state:"refused", receipt};
   return waiting(id);
 }

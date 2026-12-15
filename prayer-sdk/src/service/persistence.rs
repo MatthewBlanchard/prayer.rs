@@ -210,7 +210,6 @@ pub struct Dispatch {
     pub operation: String,
     pub arguments: Option<serde_json::Value>,
     pub started: DateTime<Utc>,
-    pub interrupt: bool,
 }
 
 impl Dispatch {
@@ -1454,10 +1453,8 @@ impl SessionStore {
             return Err(checkpoint_error("unresolved effect on this account"));
         }
         let snapshot = session.engine.scheduler_snapshot();
-        let interrupt = snapshot.interrupt.is_some();
         let action = snapshot
-            .interrupt
-            .or(snapshot.running)
+            .running
             .ok_or_else(|| checkpoint_error("no active action"))?
             .envelope;
         if facility
@@ -1486,7 +1483,6 @@ impl SessionStore {
             operation: operation.into(),
             arguments,
             started: Utc::now(),
-            interrupt,
         });
         if let Err(error) = self.commit(id, &session) {
             session.dispatch = None;
@@ -1582,9 +1578,6 @@ impl SessionStore {
         let Some(frame) = self.proof(id, &effect)? else {
             return Ok(());
         };
-        if effect.interrupt {
-            return Ok(());
-        }
         let Some(success) = effect.transfer_proof(&frame).or_else(|| {
             let index = effect.index?;
             let current = session.engine.action_run(&run)?;
@@ -1738,7 +1731,6 @@ impl RuntimeService {
             progress.action_index = effect.index;
             progress.operation = Some(effect.operation.clone());
             progress.request_id = Some(effect.request_id);
-            progress.interrupt = effect.interrupt;
             if let prayer_actions::Action::Transfer(intent)
                 | prayer_actions::Action::TransferAt { transfer: intent, .. } = &effect.action.action
             {

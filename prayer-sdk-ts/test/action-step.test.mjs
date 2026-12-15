@@ -10,7 +10,7 @@ test("an admitted step retains custody across a miss, a conflict and a late nati
       return id;
     },
     advanced:{api:{getActionRun:async(botId,runId)=>({botId,runId,status:"succeeded",outcome:{status:"succeeded"},
-      progress:{actionIndex:0,disposition:"complete",reason:"confirmed",nativeSuccess,interrupt:false}})}}
+      progress:{actionIndex:0,disposition:"complete",reason:"confirmed",nativeSuccess}})}}
   };
   const step = {botId:"pilot",key:"step",actions:[{type:"wait",request:{ticks:1}}],runId:"original",deadline:100};
   let now = 1;
@@ -35,7 +35,7 @@ test("refusal requires both original action indices and a single-action intent",
   ]){
     const reader={lookupRun:async()=>"original",advanced:{api:{getActionRun:async(botId,runId)=>({
       botId,runId,status:"failed",outcome:{status:"failed",action_index:outcomeIndex},
-      progress:{actionIndex:progressIndex,disposition:"stop",reason:"refused",nativeSuccess:false,interrupt:false}
+      progress:{actionIndex:progressIndex,disposition:"stop",reason:"refused",nativeSuccess:false}
     })}}};
     assert.equal((await resolveActionStep(reader,step,options)).state,expected);
   }

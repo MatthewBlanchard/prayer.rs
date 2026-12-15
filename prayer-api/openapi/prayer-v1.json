@@ -2209,26 +2209,6 @@
           }
         ]
       },
-      "ActionOverrideRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "actions": {
-            "items": {
-              "$ref": "#/components/schemas/Action"
-            },
-            "type": "array"
-          },
-          "returnToOrigin": {
-            "default": false,
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "actions"
-        ],
-        "title": "V1ActionOverrideRequest",
-        "type": "object"
-      },
       "ActionRunOutcome": {
         "description": "Terminal result of a submitted typed-action batch.",
         "oneOf": [
@@ -11439,18 +11419,6 @@
         ],
         "type": "object"
       },
-      "OverrideResponse": {
-        "properties": {
-          "accepted": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "accepted"
-        ],
-        "title": "V1OverrideResponse",
-        "type": "object"
-      },
       "OwnedFacilityEntry": {
         "description": "`OwnedFacilityEntry`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"OwnedFacilityEntry\", \"type\": \"object\", \"required\": [ \"base_id\", \"base_name\", \"facility_id\", \"name\", \"rent_per_cycle\", \"type\" ], \"properties\": { \"arrears_owed\": { \"type\": \"integer\" }, \"base_id\": { \"type\": \"string\" }, \"base_name\": { \"type\": \"string\" }, \"custom_name\": { \"type\": \"string\" }, \"damaged\": { \"type\": \"boolean\" }, \"dismantling\": { \"description\": \"True while dismantling is in progress; omitted means false. No rent is billed while dismantling and the facility is removed when dismantling completes.\", \"type\": \"boolean\" }, \"facility_id\": { \"type\": \"string\" }, \"labor_per_run\": { \"type\": \"integer\" }, \"missed_rent_cycles\": { \"type\": \"integer\" }, \"name\": { \"type\": \"string\" }, \"power_throttled\": { \"type\": \"boolean\" }, \"rent_per_cycle\": { \"description\": \"Stored rent rate in credits per facility cycle (100 ticks). No rent is billed while damaged or under_construction or dismantling. The stored rate applies after repair or construction subject to repricing. Zero means no recurring rent. Legacy inactive facilities remain billable.\", \"type\": \"integer\" }, \"rental_fee_per_run\": { \"type\": \"integer\" }, \"repair_complete_tick\": { \"type\": \"integer\" }, \"system_id\": { \"type\": \"string\" }, \"ticks_until_complete\": { \"description\": \"Game ticks left until construction finishes. Present only while under_construction is true; omitted otherwise.\", \"type\": \"integer\" }, \"type\": { \"type\": \"string\" }, \"under_construction\": { \"type\": \"boolean\" } }, \"x-display\": { \"id\": \"facility_id\", \"label\": \"name\", \"next_actions\": [ \"repair facility_id={facility_id}\", \"dismantle facility_id={facility_id}\" ], \"primary\": [ \"type\", \"base_name\", \"rent_per_cycle\", \"damaged\" ] } } ``` </details>",
         "properties": {
@@ -12174,9 +12142,6 @@
           "halted": {
             "type": "boolean"
           },
-          "interruptActive": {
-            "type": "boolean"
-          },
           "owner": {
             "anyOf": [
               {
@@ -12199,7 +12164,6 @@
         "required": [
           "generation",
           "halted",
-          "interruptActive",
           "pendingActions",
           "runningAction"
         ],
@@ -12799,9 +12763,6 @@
           "disposition": {
             "$ref": "#/components/schemas/Disposition"
           },
-          "interrupt": {
-            "type": "boolean"
-          },
           "nativeSuccess": {
             "type": [
               "boolean",
@@ -12863,7 +12824,6 @@
         },
         "required": [
           "disposition",
-          "interrupt",
           "reason"
         ],
         "type": "object"
@@ -13577,18 +13537,6 @@
               "null"
             ]
           },
-          "frameKind": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "frameName": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "id": {
             "type": "string"
           },
@@ -13710,19 +13658,6 @@
           }
         ],
         "properties": {
-          "frameKind": {
-            "description": "Active execution lane projected for clients.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "frameName": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -13838,23 +13773,6 @@
             "type": "object"
           }
         ]
-      },
-      "ScriptOverrideRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "returnToOrigin": {
-            "default": false,
-            "type": "boolean"
-          },
-          "script": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "script"
-        ],
-        "title": "V1ScriptOverrideRequest",
-        "type": "object"
       },
       "ScriptRunOutcome": {
         "description": "Terminal result of a submitted PrayerLang script.",
@@ -19985,104 +19903,6 @@
         }
       ]
     },
-    "/api/v1/bots/{botId}/action-overrides": {
-      "parameters": [
-        {
-          "in": "path",
-          "name": "botId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "post": {
-        "operationId": "executeActionOverride",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActionOverrideRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OverrideResponse"
-                }
-              }
-            },
-            "description": "Accepted"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Invalid request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Resource not found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Validation failed"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Temporarily unavailable"
-          }
-        },
-        "summary": "Enqueue typed actions on the override lane"
-      }
-    },
     "/api/v1/bots/{botId}/action-run-receipt": {
       "get": {
         "operationId": "getActionRunReceipt",
@@ -20462,132 +20282,6 @@
           }
         }
       ]
-    },
-    "/api/v1/bots/{botId}/queue/override": {
-      "get": {
-        "operationId": "getBotOverrideQueue",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/QueueLane"
-                }
-              }
-            },
-            "description": "Success"
-          }
-        },
-        "summary": "Read the bot override queue"
-      },
-      "parameters": [
-        {
-          "in": "path",
-          "name": "botId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ]
-    },
-    "/api/v1/bots/{botId}/script-overrides": {
-      "parameters": [
-        {
-          "in": "path",
-          "name": "botId",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "post": {
-        "operationId": "executeScriptOverride",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ScriptOverrideRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OverrideResponse"
-                }
-              }
-            },
-            "description": "Accepted"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Invalid request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Resource not found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Validation failed"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Temporarily unavailable"
-          }
-        },
-        "summary": "Enqueue a linear PrayerLang override"
-      }
     },
     "/api/v1/bots/{botId}/script-run-receipt": {
       "get": {

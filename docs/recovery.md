@@ -153,7 +153,7 @@ describes the intent. `nativeSuccess` reports the validated native result.
 An unresolved disposition takes precedence over a terminal local failure.
 Read the same run again after a late receipt. Status callbacks coalesce
 unchanged observations. Retryable transport failures use bounded backoff on
-reads and keyed admissions. Cancellation, registration and overrides never
+reads and keyed admissions. Cancellation and registration never
 enter the submission retry loop. For long-lived jobs, TypeScript
 `followRecovery` and Python wait option `follow_recovery` keep following
 recoverable transfers with capped polling intervals. Use an abort signal or

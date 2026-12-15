@@ -385,9 +385,6 @@ export interface SubmitOptions extends RequestOptions {
 export interface ExecuteOptions extends SubmitOptions {
     pollMs?: number;
 }
-export interface OverrideOptions extends RequestOptions {
-    returnToOrigin?: boolean;
-}
 export interface WaitOptions<T> extends RequestOptions {
     pollMs?: number;
     onStatus?: (status: T) => void | Promise<void>;
@@ -440,7 +437,6 @@ export declare class Bot {
     state(options?: RequestOptions): Promise<FleetEntry>;
     queue(options?: RequestOptions): Promise<QueueResponse>;
     normalQueue(options?: RequestOptions): Promise<QueueLane>;
-    overrideQueue(options?: RequestOptions): Promise<QueueLane>;
     halt(reason?: string, options?: RequestOptions): Promise<void>;
     startActions(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
     reattachActions(key: string, actions: ActionInput, options?: RequestOptions): Promise<ActionRun>;
@@ -449,8 +445,6 @@ export declare class Bot {
     start(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
     actionRun(runId: string, options?: RequestOptions): Promise<ActionRun>;
     execute(actions: ActionInput, options?: ExecuteOptions): Promise<ActionRunResponse>;
-    executeActionOverride(actions: ActionInput, options?: OverrideOptions): Promise<void>;
-    executeScriptOverride(script: string, options?: OverrideOptions): Promise<void>;
     startScript(script: string, options?: SubmitOptions): Promise<ScriptRun>;
     scriptRun(runId: string, options?: RequestOptions): Promise<ScriptRun>;
 }
@@ -604,7 +598,7 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
+import type { ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
@@ -629,7 +623,6 @@ export declare class PrayerApi {
     listBots(options?: RequestOptions): Promise<BotList>;
     registerBot(body: RegisterBotRequest, options?: RequestOptions): Promise<RegisterBotResponse>;
     getBot(botId: string, options?: RequestOptions): Promise<BotSummary>;
-    executeActionOverride(botId: string, body: ActionOverrideRequest, options?: RequestOptions): Promise<OverrideResponse>;
     getActionRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
     startActionRun(botId: string, body: ActionRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ActionRunResponse>;
     getActionRun(botId: string, runId: string, options?: RequestOptions): Promise<ActionRunResponse>;
@@ -638,8 +631,6 @@ export declare class PrayerApi {
     haltBot(botId: string, body?: CancelRequest, options?: RequestOptions): Promise<void>;
     getBotQueue(botId: string, options?: RequestOptions): Promise<QueueResponse>;
     getBotNormalQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
-    getBotOverrideQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
-    executeScriptOverride(botId: string, body: ScriptOverrideRequest, options?: RequestOptions): Promise<OverrideResponse>;
     getScriptRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
     startScriptRun(botId: string, body: ScriptRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
     getScriptRun(botId: string, runId: string, options?: RequestOptions): Promise<ScriptRunResponse>;
@@ -1072,10 +1063,6 @@ export type Action = {
     "request": FacilityJobAddRequest;
     "type": "facility_job_add";
 };
-export interface ActionOverrideRequest {
-    "actions": Array<Action>;
-    "returnToOrigin"?: boolean;
-}
 export type ActionRunOutcome = {
     "status": "succeeded";
 } | {
@@ -2652,9 +2639,6 @@ export interface OrderLevel {
     "quantity": number;
     "source"?: string | null;
 }
-export interface OverrideResponse {
-    "accepted": boolean;
-}
 export interface OwnedFacilityEntry {
     "arrears_owed"?: number | null;
     "base_id": string;
@@ -2784,7 +2768,6 @@ export interface QueueSnapshot {
     "generation": number;
     "haltReason"?: string | null;
     "halted": boolean;
-    "interruptActive": boolean;
     "owner"?: LaneOwner | null;
     "pendingActions": number;
     "runningAction": boolean;
@@ -2912,7 +2895,6 @@ export interface RunProgress {
     "actionId"?: string | null;
     "actionIndex"?: number | null;
     "disposition": Disposition;
-    "interrupt": boolean;
     "nativeSuccess"?: boolean | null;
     "operation"?: string | null;
     "reason": ReceiptReason;
@@ -3047,8 +3029,6 @@ export type ScriptErrorKind = "runtime" | "user_halt" | "cancelled" | "replaced"
 export type ScriptErrorKindDto = "runtime" | "user_halt" | "cancelled" | "replaced" | "shutdown" | "runner_exited" | "internal";
 export interface ScriptExecution {
     "currentLine"?: number | null;
-    "frameKind"?: string | null;
-    "frameName"?: string | null;
     "id": string;
     "lastLine"?: number | null;
     "outcome"?: ScriptExecutionOutcome | null;
@@ -3083,10 +3063,6 @@ export type ScriptOutcomeDto = {
     "message": string;
     "status": "error";
 };
-export interface ScriptOverrideRequest {
-    "returnToOrigin"?: boolean;
-    "script": string;
-}
 export type ScriptRunOutcome = {
     "message"?: string | null;
     "status": "success";

@@ -59,8 +59,6 @@ fn fleet_execution_projection(
     execution: &prayer_runtime::ExecutionSnapshot,
     current_script_line: Option<usize>,
 ) -> Option<serde_json::Value> {
-    let override_active = execution.scheduler.interrupt.is_some()
-        || !execution.scheduler.interrupt_pending.is_empty();
     if let Some(claim) = execution.scheduler.claim.as_ref() {
         let run_id = match &claim.owner {
             prayer_scheduler::QueueOwner::Controller { run_id, .. }
@@ -68,17 +66,11 @@ fn fleet_execution_projection(
             prayer_scheduler::QueueOwner::PrayerLang { .. } => None,
         };
         if let Some(run_id) = run_id {
-            let displayed_prayer = if override_active {
-                &execution.override_queue_prayer
-            } else {
-                &execution.normal_queue_prayer
-            };
+            let displayed_prayer = &execution.normal_queue_prayer;
             if displayed_prayer.is_empty() {
                 return None;
             }
-            let current_line = (execution.scheduler.running.is_some()
-                || execution.scheduler.interrupt.is_some())
-            .then_some(1usize);
+            let current_line = execution.scheduler.running.is_some().then_some(1usize);
             return Some(serde_json::json!({
                 "id": run_id,
                 "runId": run_id,
@@ -87,27 +79,13 @@ fn fleet_execution_projection(
                 "currentLine": current_line,
                 "lastLine": null,
                 "outcome": null,
-                "frameKind": if override_active { "override" } else { "main" },
-                "frameName": null,
             }));
         }
     }
 
     if let Some(script_execution) = script_execution.as_mut() {
-        if override_active {
-            script_execution.script = Some(execution.override_queue_prayer.clone());
-            script_execution.frame_kind = Some("override".into());
-            script_execution.frame_name = None;
-        } else {
-            script_execution.frame_kind = Some("main".into());
-            script_execution.frame_name = None;
-        }
         if let ScriptExecutionStateDto::Running { current_line, .. } = &mut script_execution.state {
-            *current_line = if override_active {
-                Some(1)
-            } else {
-                current_script_line
-            };
+            *current_line = current_script_line;
         }
     }
     script_execution.and_then(|value| serde_json::to_value(value).ok())
@@ -840,7 +818,7 @@ impl RuntimeService {
                 _ => None,
             });
         let execution_script = session.current_control_input.clone();
-        // A manual or interrupt-only runner must not overwrite the last
+        // A manual runner must not overwrite the last
         // script receipt. Every new runner has its own finalization token.
         let last_script = session
             .script_execution
@@ -851,8 +829,6 @@ impl RuntimeService {
                 id: execution_id,
                 run_id,
                 script: execution_script,
-                frame_kind: Some("main".into()),
-                frame_name: None,
                 state: ScriptExecutionStateDto::Running {
                     current_line,
                     last_line: None,
@@ -1705,12 +1681,6 @@ impl RuntimeService {
         Ok(session.engine.normal_scheduler_prayer_projection())
     }
 
-    pub async fn override_scheduler_prayer(&self, id: Uuid) -> Result<String, SdkError> {
-        let session = self.get_session(id).await?;
-        let session = session.lock().await;
-        Ok(session.engine.override_scheduler_prayer_projection())
-    }
-
     pub async fn producer_snapshot(
         &self,
         id: Uuid,
@@ -1862,98 +1832,6 @@ impl RuntimeService {
             .submit_action_batch(claim, actions)?;
         self.persist_required(id).await?;
         Ok(())
-    }
-
-    pub async fn submit_action_override(
-        self: &Arc<Self>,
-        id: Uuid,
-        mut actions: Vec<prayer_actions::Action>,
-        options: crate::OverrideOptions,
-    ) -> Result<(), SdkError> {
-        if actions.is_empty() {
-            return Err(SdkError::BadRequest(
-                "override action batch must not be empty".into(),
-            ));
-        }
-        let mut restoration_added = false;
-        if options.return_to_origin {
-            // This placeholder is materialized from the fresh location passed
-            // to the first scheduler preemption check, after in-flight I/O.
-            actions.push(prayer_actions::Action::Wait { ticks: 0 });
-            restoration_added = true;
-        }
-        let run_id = prayer_actions::RunId(Uuid::new_v4().to_string());
-        let actions_len = actions.len();
-        let envelopes = actions
-            .into_iter()
-            .enumerate()
-            .map(|(index, action)| {
-                let policy = if restoration_added && index + 1 == actions_len {
-                    "client_return_to_origin"
-                } else {
-                    "client"
-                };
-                prayer_actions::ActionEnvelope::new(
-                    format!("override-{}-{index}", run_id.0),
-                    action,
-                    prayer_actions::ActionOrigin::Interrupt {
-                        policy: policy.into(),
-                    },
-                )
-            })
-            .collect();
-        let session = self.get_session(id).await?;
-        let mut session = session.lock().await;
-        self.session_store.reconcile(id, &mut session)?;
-        if session.hold.is_some() || session.pending_write.is_some() {
-            return Err(SdkError::UnresolvedEffect);
-        }
-        if session.engine.override_lane_busy() {
-            let snapshot = session.engine.scheduler_snapshot();
-            let active = snapshot
-                .interrupt
-                .as_ref()
-                .map(|running| &running.envelope)
-                .or_else(|| snapshot.interrupt_pending.first())
-                .expect("busy override lane has an owner");
-            return Err(SdkError::LaneBusy {
-                owner: crate::LaneOwner::Manual,
-                run_id: prayer_actions::RunId(active.id.0.clone()),
-                generation: snapshot.generation,
-            });
-        }
-        session.engine.submit_action_override(envelopes)?;
-        drop(session);
-        self.persist_required(id).await?;
-        let service = Arc::clone(self);
-        self.spawn_background(async move {
-            let _ = service.start_script_runner(id, "sdk override lane").await;
-        });
-        Ok(())
-    }
-
-    pub async fn submit_script_override(
-        self: &Arc<Self>,
-        id: Uuid,
-        script: String,
-        options: crate::OverrideOptions,
-    ) -> Result<(), SdkError> {
-        let actions = {
-            let session = self.get_session(id).await?;
-            let session = session.lock().await;
-            let actor = Arc::clone(&session.actor.observed);
-            let knowledge = self.knowledge_state.snapshot();
-            let world =
-                world_read_state_with_metadata(&knowledge, &self.knowledge_metadata.read(), &actor);
-            let runtime = session.engine.execution_runtime_state();
-            let context = prayer_runtime::read_context::ExecutionReadContext {
-                bot: &actor,
-                world: &world,
-                runtime: &runtime,
-            };
-            prayer_runtime::RuntimeEngine::compile_override_script(&script, context)?
-        };
-        self.submit_action_override(id, actions, options).await
     }
 
     pub async fn action_run(

@@ -24,7 +24,7 @@ test("sessions panel renders typed route and running-script state", () => {
     combatStance: null,
     combatTarget: null,
     battleStartedAt: null,
-    runningScript: { script: "go beta;", currentLine: 1, isRunning: true, frameKind: "main", frameName: null },
+    runningScript: { script: "go beta;", currentLine: 1, isRunning: true },
     location: {
       system: "alpha",
       poi: "alpha-base",

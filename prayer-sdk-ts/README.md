@@ -79,11 +79,6 @@ body. A missing receipt returns null. A conflicting payload raises a 409
 error. Keep the claim until the original intent is verified. The previous
 key-only lookup signature cannot establish intent.
 
-Client-owned interruption policy can enqueue higher-precedence work with
-`bot.executeActionOverride(actions)` or
-`bot.executeScriptOverride(prayerlang)`. Pass `{ returnToOrigin: true }` for a
-best-effort return to the interruption location; the default is `false`.
-
 ```ts
 const run = await bot.startScript("wait 1;", {
   idempotencyKey: "deployment-42-step-1",

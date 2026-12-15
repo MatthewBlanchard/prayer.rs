@@ -23,18 +23,10 @@ pub struct QueueClaim {
     pub generation: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Lane {
-    Normal,
-    Interrupt,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningAction {
     pub envelope: ActionEnvelope,
     pub continuation: Option<ContinuationEnvelope>,
-    pub paused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,14 +46,10 @@ pub enum SchedulerEvent {
         count: usize,
     },
     Started {
-        lane: Lane,
         action: ActionEnvelope,
     },
-    Continued {
-        lane: Lane,
-    },
+    Continued,
     Completed {
-        lane: Lane,
         completed: CompletedAction,
     },
     Halted {
@@ -84,8 +72,6 @@ pub struct SchedulerSnapshot {
     pub claim: Option<QueueClaim>,
     pub running: Option<RunningAction>,
     pub pending: Vec<ActionEnvelope>,
-    pub interrupt: Option<RunningAction>,
-    pub interrupt_pending: Vec<ActionEnvelope>,
     pub halted: bool,
     pub halt_reason: Option<String>,
 }
@@ -117,8 +103,6 @@ pub struct Scheduler {
     claim: Option<QueueClaim>,
     pending: VecDeque<ActionEnvelope>,
     running: Option<RunningAction>,
-    interrupt_pending: VecDeque<ActionEnvelope>,
-    interrupt: Option<RunningAction>,
     completed: Vec<CompletedAction>,
     halted: bool,
     halt_reason: Option<String>,
@@ -134,8 +118,6 @@ pub struct SchedulerCheckpoint {
     pub claim: Option<QueueClaim>,
     pub pending: Vec<ActionEnvelope>,
     pub running: Option<RunningAction>,
-    pub interrupt_pending: Vec<ActionEnvelope>,
-    pub interrupt: Option<RunningAction>,
     pub completed: Vec<CompletedAction>,
     pub halted: bool,
     pub halt_reason: Option<String>,
@@ -149,8 +131,6 @@ impl Default for Scheduler {
             claim: None,
             pending: VecDeque::new(),
             running: None,
-            interrupt_pending: VecDeque::new(),
-            interrupt: None,
             completed: Vec::new(),
             halted: false,
             halt_reason: None,
@@ -171,8 +151,6 @@ impl Scheduler {
             claim: self.claim.clone(),
             pending: self.pending.iter().cloned().collect(),
             running: self.running.clone(),
-            interrupt_pending: self.interrupt_pending.iter().cloned().collect(),
-            interrupt: self.interrupt.clone(),
             completed: self.completed.clone(),
             halted: self.halted,
             halt_reason: self.halt_reason.clone(),
@@ -188,9 +166,7 @@ impl Scheduler {
         let action_schema = checkpoint
             .pending
             .iter()
-            .chain(checkpoint.interrupt_pending.iter())
             .chain(checkpoint.running.iter().map(|running| &running.envelope))
-            .chain(checkpoint.interrupt.iter().map(|running| &running.envelope))
             .chain(
                 checkpoint
                     .completed
@@ -210,8 +186,6 @@ impl Scheduler {
             claim: checkpoint.claim,
             pending: checkpoint.pending.into(),
             running: checkpoint.running,
-            interrupt_pending: checkpoint.interrupt_pending.into(),
-            interrupt: checkpoint.interrupt,
             completed: checkpoint.completed,
             // Halt is a terminal clear operation, not a persisted scheduler mode.
             // Normalize checkpoints written by older versions back to reusable state.
@@ -267,68 +241,9 @@ impl Scheduler {
         Ok(())
     }
 
-    pub fn append_interrupt(&mut self, action: ActionEnvelope) -> Result<(), SchedulerError> {
-        self.append_interrupts([action])
-    }
-
-    /// Append work to the higher-precedence lane in submission order.
-    pub fn append_interrupts(
-        &mut self,
-        actions: impl IntoIterator<Item = ActionEnvelope>,
-    ) -> Result<(), SchedulerError> {
+    pub fn start_next(&mut self) -> Result<Option<ActionEnvelope>, SchedulerError> {
         if self.halted {
             return Err(SchedulerError::Halted);
-        }
-        if self.interrupt.is_some() || !self.interrupt_pending.is_empty() {
-            return Err(SchedulerError::AlreadyClaimed);
-        }
-        self.interrupt_pending.extend(actions);
-        if let Some(running) = &mut self.running {
-            running.paused = true;
-        }
-        Ok(())
-    }
-
-    /// Materialize deferred interrupt actions when the lane first preempts.
-    pub fn replace_interrupt_actions_by_policy(
-        &mut self,
-        policy: &str,
-        replacement_policy: &str,
-        action: prayer_actions::Action,
-    ) {
-        for envelope in &mut self.interrupt_pending {
-            if let prayer_actions::ActionOrigin::Interrupt { policy: value } = &mut envelope.origin
-            {
-                if value == policy {
-                    envelope.action = action.clone();
-                    *value = replacement_policy.to_owned();
-                }
-            }
-        }
-    }
-
-    pub fn start_next(&mut self) -> Result<Option<(Lane, ActionEnvelope)>, SchedulerError> {
-        if self.halted {
-            return Err(SchedulerError::Halted);
-        }
-        if self.interrupt.is_none() {
-            if let Some(envelope) = self.interrupt_pending.pop_front() {
-                if let Some(running) = &mut self.running {
-                    running.paused = true;
-                }
-                self.interrupt = Some(RunningAction {
-                    envelope: envelope.clone(),
-                    continuation: None,
-                    paused: false,
-                });
-                self.events.push(SchedulerEvent::Started {
-                    lane: Lane::Interrupt,
-                    action: envelope.clone(),
-                });
-                return Ok(Some((Lane::Interrupt, envelope)));
-            }
-        } else {
-            return Err(SchedulerError::AlreadyRunning);
         }
         if self.running.is_some() {
             return Err(SchedulerError::AlreadyRunning);
@@ -340,55 +255,44 @@ impl Scheduler {
         self.running = Some(RunningAction {
             envelope: envelope.clone(),
             continuation: None,
-            paused: false,
         });
         self.events.push(SchedulerEvent::Started {
-            lane: Lane::Normal,
             action: envelope.clone(),
         });
-        Ok(Some((Lane::Normal, envelope)))
+        Ok(Some(envelope))
     }
 
     pub fn set_continuation(
         &mut self,
-        lane: Lane,
         continuation: ContinuationEnvelope,
     ) -> Result<(), SchedulerError> {
-        let running = self.running_mut(lane)?;
+        let running = self.running.as_mut().ok_or(SchedulerError::NothingRunning)?;
         running.continuation = Some(continuation);
-        self.events.push(SchedulerEvent::Continued { lane });
+        self.events.push(SchedulerEvent::Continued);
         Ok(())
     }
 
-    pub fn clear_continuation(&mut self, lane: Lane) -> Result<(), SchedulerError> {
-        self.running_mut(lane)?.continuation = None;
+    pub fn clear_continuation(&mut self) -> Result<(), SchedulerError> {
+        self.running
+            .as_mut()
+            .ok_or(SchedulerError::NothingRunning)?
+            .continuation = None;
         Ok(())
     }
 
     pub fn complete(
         &mut self,
-        lane: Lane,
         outcome: ActionOutcome,
     ) -> Result<CompletedAction, SchedulerError> {
-        let running = match lane {
-            Lane::Normal => self.running.take(),
-            Lane::Interrupt => self.interrupt.take(),
-        }
-        .ok_or(SchedulerError::NothingRunning)?;
+        let running = self.running.take().ok_or(SchedulerError::NothingRunning)?;
         let completed = CompletedAction {
             envelope: running.envelope,
             outcome,
         };
         self.completed.push(completed.clone());
         self.events.push(SchedulerEvent::Completed {
-            lane,
             completed: completed.clone(),
         });
-        if lane == Lane::Interrupt && self.interrupt_pending.is_empty() {
-            if let Some(normal) = &mut self.running {
-                normal.paused = false;
-            }
-        }
         Ok(completed)
     }
 
@@ -430,11 +334,7 @@ impl Scheduler {
         self.halted = false;
         self.halt_reason = None;
         self.pending.clear();
-        self.interrupt_pending.clear();
-        for running in [self.running.take(), self.interrupt.take()]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(running) = self.running.take() {
             self.completed.push(CompletedAction {
                 envelope: running.envelope,
                 outcome: ActionOutcome::Cancelled {
@@ -453,8 +353,6 @@ impl Scheduler {
             claim: self.claim.clone(),
             running: self.running.clone(),
             pending: self.pending.iter().cloned().collect(),
-            interrupt: self.interrupt.clone(),
-            interrupt_pending: self.interrupt_pending.iter().cloned().collect(),
             halted: self.halted,
             halt_reason: self.halt_reason.clone(),
         }
@@ -478,22 +376,11 @@ impl Scheduler {
         }
     }
 
-    fn running_mut(&mut self, lane: Lane) -> Result<&mut RunningAction, SchedulerError> {
-        match lane {
-            Lane::Normal => self.running.as_mut(),
-            Lane::Interrupt => self.interrupt.as_mut(),
-        }
-        .ok_or(SchedulerError::NothingRunning)
-    }
-
     fn invalidate(&mut self) {
         self.generation = self.generation.saturating_add(1);
         self.claim = None;
     }
 }
-
-// Versioned serialized scheduler state is kept as an alias so persistence APIs
-// can name their boundary without maintaining a second state representation.
 
 #[cfg(test)]
 mod tests {
@@ -526,69 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn interrupt_pauses_and_resumes_same_normal_action() {
-        let mut scheduler = Scheduler::new();
-        let claim = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "one".into(),
-            })
-            .expect("claim");
-        scheduler
-            .append(&claim, [action("normal")])
-            .expect("append");
-        scheduler.start_next().expect("start");
-        scheduler
-            .append_interrupt(action("safety"))
-            .expect("interrupt");
-        let started = scheduler
-            .start_next()
-            .expect("start interrupt")
-            .expect("action");
-        assert_eq!(started.0, Lane::Interrupt);
-        assert!(scheduler.snapshot().running.expect("normal").paused);
-        scheduler
-            .complete(Lane::Interrupt, ActionOutcome::Succeeded)
-            .expect("complete");
-        let snapshot = scheduler.snapshot();
-        let normal = snapshot.running.as_ref().expect("normal");
-        assert_eq!(normal.envelope.id.0, "normal");
-        assert!(!normal.paused);
-    }
-
-    #[test]
-    fn interrupt_batch_is_exclusive_and_runs_in_submission_order() {
-        let mut scheduler = Scheduler::new();
-        scheduler
-            .append_interrupts([action("first"), action("second")])
-            .expect("append");
-        assert_eq!(
-            scheduler.append_interrupt(action("competing")),
-            Err(SchedulerError::AlreadyClaimed)
-        );
-        assert_eq!(scheduler.snapshot().interrupt_pending.len(), 2);
-        let first = scheduler.start_next().expect("start").expect("first");
-        assert_eq!(first.1.id.0, "first");
-        scheduler
-            .complete(Lane::Interrupt, ActionOutcome::Succeeded)
-            .expect("complete");
-        let second = scheduler.start_next().expect("start").expect("second");
-        assert_eq!(second.1.id.0, "second");
-    }
-
-    #[test]
-    fn interrupt_lane_accepts_new_owner_after_prior_batch_drains() {
-        let mut scheduler = Scheduler::new();
-        scheduler.append_interrupt(action("first")).expect("first");
-        scheduler.start_next().expect("start first");
-        scheduler
-            .complete(Lane::Interrupt, ActionOutcome::Succeeded)
-            .expect("complete first");
-        scheduler
-            .append_interrupt(action("second"))
-            .expect("second owner");
-    }
-
-    #[test]
     fn continuation_survives_serialization() {
         let mut scheduler = Scheduler::new();
         let claim = scheduler
@@ -599,14 +423,11 @@ mod tests {
         scheduler.append(&claim, [action("go")]).expect("append");
         scheduler.start_next().expect("start");
         scheduler
-            .set_continuation(
-                Lane::Normal,
-                ContinuationEnvelope {
-                    schema_version: 1,
-                    executor: "go".into(),
-                    state: serde_json::json!({"hop": 2}),
-                },
-            )
+            .set_continuation(ContinuationEnvelope {
+                schema_version: 1,
+                executor: "go".into(),
+                state: serde_json::json!({"hop": 2}),
+            })
             .expect("continuation");
         let json = serde_json::to_string(&scheduler).expect("serialize");
         let restored: Scheduler = serde_json::from_str(&json).expect("restore");
@@ -675,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn halt_clears_running_normal_and_interrupt_actions() {
+    fn halt_clears_running_and_pending_actions() {
         let mut scheduler = Scheduler::new();
         let claim = scheduler
             .claim(QueueOwner::Manual {
@@ -686,24 +507,19 @@ mod tests {
             .append(&claim, [action("normal"), action("pending")])
             .expect("append");
         scheduler.start_next().expect("start normal");
-        scheduler
-            .append_interrupt(action("interrupt"))
-            .expect("append interrupt");
-        scheduler.start_next().expect("start interrupt");
 
         scheduler.halt("stop everything");
 
         let snapshot = scheduler.snapshot();
         assert!(snapshot.claim.is_none());
         assert!(snapshot.running.is_none());
-        assert!(snapshot.interrupt.is_none());
         assert!(snapshot.pending.is_empty());
         assert!(!snapshot.halted);
         assert!(snapshot.halt_reason.is_none());
-        assert_eq!(scheduler.completed().len(), 2);
-        assert!(scheduler.completed().iter().all(|completed| matches!(
-            &completed.outcome,
+        assert_eq!(scheduler.completed().len(), 1);
+        assert!(matches!(
+            &scheduler.completed()[0].outcome,
             ActionOutcome::Cancelled { reason } if reason == "stop everything"
-        )));
+        ));
     }
 }

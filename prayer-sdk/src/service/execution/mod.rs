@@ -451,7 +451,7 @@ impl RuntimeService {
                                 let handle = self.get_session(id).await?;
                                 let session = handle.lock().await;
                                 let lane = session.engine.scheduler_snapshot();
-                                let Some(active) = lane.running.filter(|_| lane.interrupt.is_none() && job_claim.is_some()) else {
+                                let Some(active) = lane.running.filter(|_| job_claim.is_some()) else {
                                     return Ok(halted_step_response());
                                 };
                                 active.envelope.action
@@ -807,9 +807,6 @@ impl RuntimeService {
         } else {
             format!("{} {}", command.action, command.args_as_strings().join(" "))
         };
-        let restoration_step = session.engine.scheduler_snapshot().interrupt.as_ref().is_some_and(|running| {
-            matches!(&running.envelope.origin, prayer_actions::ActionOrigin::Interrupt { policy } if policy == "client_return_to_origin_ready")
-        });
         let (result, mut state_after, refreshed, message, step_error) = match outcome {
             CommandOutcome::Success {
                 result,
@@ -825,24 +822,18 @@ impl RuntimeService {
                 let err_string = err.to_string();
                 let message = session
                     .engine
-                    .render_runtime_error(if restoration_step {
-                        format!("return-to-origin failed; resuming normal execution from the current location: {err_string}")
-                    } else {
-                        format!("error: {err_string}")
-                    });
+                    .render_runtime_error(format!("error: {err_string}"));
                 debug!(error = %err_string, "step operation error");
                 (
                     EngineExecutionResult {
                         result_message: Some(message.clone()),
-                        // Restoration is best effort: report its failure, finish
-                        // the override lane, and resume normal work in place.
-                        completed: restoration_step,
-                        halt_script: !restoration_step,
+                        completed: false,
+                        halt_script: true,
                     },
                     Box::new(current_state.clone()),
                     false,
                     Some(message),
-                    (!restoration_step).then_some(err_string),
+                    Some(err_string),
                 )
             }
         };
@@ -901,7 +892,6 @@ impl RuntimeService {
             let claim = job_claim.as_ref()?;
             let owner = queue_owner_run_id(&claim.owner);
             let snapshot = session.engine.scheduler_snapshot();
-            if snapshot.interrupt.is_some() { return None; }
             let step = snapshot.running?.envelope;
             let run = session.engine.action_run(&owner)?;
             let index = run.actions.iter().position(|a| *a == step)?;

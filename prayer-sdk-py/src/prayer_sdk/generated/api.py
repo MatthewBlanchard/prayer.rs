@@ -114,11 +114,6 @@ class PrayerApi:
         query = None
         return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
 
-    async def execute_action_override(self, bot_id: Any, body: Any, options: RequestOptions | None = None) -> Any:
-        path = 'api/v1/bots/{bot_id}/action-overrides'.format(bot_id=quote(str(bot_id), safe=''))
-        query = None
-        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
-
     async def get_action_run_receipt(self, bot_id: Any, idempotency_key: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/bots/{bot_id}/action-run-receipt'.format(bot_id=quote(str(bot_id), safe=''))
         query = None
@@ -158,16 +153,6 @@ class PrayerApi:
         path = 'api/v1/bots/{bot_id}/queue/normal'.format(bot_id=quote(str(bot_id), safe=''))
         query = None
         return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
-
-    async def get_bot_override_queue(self, bot_id: Any, options: RequestOptions | None = None) -> Any:
-        path = 'api/v1/bots/{bot_id}/queue/override'.format(bot_id=quote(str(bot_id), safe=''))
-        query = None
-        return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
-
-    async def execute_script_override(self, bot_id: Any, body: Any, options: RequestOptions | None = None) -> Any:
-        path = 'api/v1/bots/{bot_id}/script-overrides'.format(bot_id=quote(str(bot_id), safe=''))
-        query = None
-        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
     async def get_script_run_receipt(self, bot_id: Any, idempotency_key: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/bots/{bot_id}/script-run-receipt'.format(bot_id=quote(str(bot_id), safe=''))

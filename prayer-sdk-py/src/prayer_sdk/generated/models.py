@@ -588,10 +588,6 @@ class ActionVariant93(WireModel):
 class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91 | ActionVariant92 | ActionVariant93']):
     model_config = ConfigDict(frozen=True)
 
-class ActionOverrideRequest(WireModel):
-    actions: tuple[Action, ...] = Field(...)
-    return_to_origin: bool | None = Field(None, alias='returnToOrigin')
-
 class ActionRunOutcomeVariant1(WireModel):
     status: Literal['succeeded'] = Field(...)
 
@@ -2300,9 +2296,6 @@ class OrderLevel(WireModel):
     quantity: int = Field(...)
     source: str | None = Field(None)
 
-class OverrideResponse(WireModel):
-    accepted: bool = Field(...)
-
 class OwnedFacilityEntry(WireModel):
     arrears_owed: int | None = Field(None)
     base_id: str = Field(...)
@@ -2442,7 +2435,6 @@ class QueueSnapshot(WireModel):
     generation: int = Field(...)
     halt_reason: str | None = Field(None, alias='haltReason')
     halted: bool = Field(...)
-    interrupt_active: bool = Field(..., alias='interruptActive')
     owner: LaneOwner | None = Field(None)
     pending_actions: int = Field(..., alias='pendingActions')
     running_action: bool = Field(..., alias='runningAction')
@@ -2572,7 +2564,6 @@ class RunProgress(WireModel):
     action_id: str | None = Field(None, alias='actionId')
     action_index: int | None = Field(None, alias='actionIndex')
     disposition: Disposition = Field(...)
-    interrupt: bool = Field(...)
     native_success: bool | None = Field(None, alias='nativeSuccess')
     operation: str | None = Field(None)
     reason: ReceiptReason = Field(...)
@@ -2711,8 +2702,6 @@ class ScriptErrorKindDto(RootModel["Literal['runtime', 'user_halt', 'cancelled',
 
 class ScriptExecution(WireModel):
     current_line: int | None = Field(None, alias='currentLine')
-    frame_kind: str | None = Field(None, alias='frameKind')
-    frame_name: str | None = Field(None, alias='frameName')
     id: str = Field(...)
     last_line: int | None = Field(None, alias='lastLine')
     outcome: ScriptExecutionOutcome | None = Field(None)
@@ -2758,10 +2747,6 @@ class ScriptOutcomeDtoVariant2(WireModel):
 
 class ScriptOutcomeDto(RootModel['ScriptOutcomeDtoVariant1 | ScriptOutcomeDtoVariant2']):
     model_config = ConfigDict(frozen=True)
-
-class ScriptOverrideRequest(WireModel):
-    return_to_origin: bool | None = Field(None, alias='returnToOrigin')
-    script: str = Field(...)
 
 class ScriptRunOutcomeVariant1(WireModel):
     message: str | None = Field(None)
@@ -3562,7 +3547,6 @@ class WorldState(WireModel):
     wildlife: GalaxyWildlife | None = Field(None)
 
 Action.model_rebuild()
-ActionOverrideRequest.model_rebuild()
 ActionRunOutcome.model_rebuild()
 ActionRunReceipt.model_rebuild()
 ActionRunRequest.model_rebuild()
@@ -3745,7 +3729,6 @@ NearbyPlayer.model_rebuild()
 ObjectiveInfo.model_rebuild()
 ObjectiveProgressInfo.model_rebuild()
 OrderLevel.model_rebuild()
-OverrideResponse.model_rebuild()
 OwnedFacilityEntry.model_rebuild()
 OwnedShipDetail.model_rebuild()
 PackageJobResponse.model_rebuild()
@@ -3803,7 +3786,6 @@ ScriptExecution.model_rebuild()
 ScriptExecutionDto.model_rebuild()
 ScriptExecutionOutcome.model_rebuild()
 ScriptOutcomeDto.model_rebuild()
-ScriptOverrideRequest.model_rebuild()
 ScriptRunOutcome.model_rebuild()
 ScriptRunRequest.model_rebuild()
 ScriptRunResponse.model_rebuild()

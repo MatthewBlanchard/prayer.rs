@@ -57,8 +57,6 @@ sdk.shutdown().await?;
   reattachment, and cancellation.
 - `PrayerState` separates fleet snapshots from shared world knowledge and
   provides synchronous queries over a captured snapshot.
-- Action/script overrides can preempt normal work between atomic operations;
-  `OverrideOptions` controls optional best-effort return to origin.
 - `PrayerAdministration` exposes host-level virtual-order, crafting, and
   inventory-movement operations.
 

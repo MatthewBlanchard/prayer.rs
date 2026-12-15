@@ -165,8 +165,6 @@ pub enum RuntimeEvent {
     CommandSelected(ResolvedAction),
     /// Command completed.
     CommandCompleted(ResolvedAction),
-    /// Override fired.
-    OverrideTriggered(String),
 }
 
 /// Checkpointable PrayerLang producer state, independent of scheduler state.
@@ -373,28 +371,6 @@ impl Default for RuntimeEngine {
 }
 
 impl RuntimeEngine {
-    /// Parse and materialize a linear PrayerLang override against current state.
-    pub fn compile_override_script(
-        script: &str,
-        state: ExecutionReadContext<'_>,
-    ) -> Result<Vec<prayer_actions::Action>, EngineError> {
-        let parsed = AstProgram::parse(script)
-            .map_err(|diagnostics| EngineError::Parse(render_diags(script, &diagnostics)))?;
-        let normalized = parsed.normalize();
-        let parsed = AstProgram::parse(&normalized)
-            .map_err(|diagnostics| EngineError::Parse(render_diags(&normalized, &diagnostics)))?;
-        let diagnostics = parsed.validate(&ValidationContext::with_defaults());
-        if !diagnostics.is_empty() {
-            return Err(EngineError::Parse(render_diags(&normalized, &diagnostics)));
-        }
-        let analyzed = parsed
-            .analyze(&prayer_lang::catalog::default_command_catalog(), &crate::analysis_observation(Some(state)))
-            .map_err(|errors| EngineError::Parse(render_analyzer_errors(&normalized, &errors)))?;
-        let compiled = analyzed.compile().map_err(|error| EngineError::InvalidState(error.to_string()))?;
-        Ok(compiled.nodes.into_iter().map(|node| match node {
-            prayer_lang::PlanNode::Action(action) => action.materialize(),
-        }).collect())
-    }
     /// Create a new linear runtime.
     pub fn new() -> Self {
         Self {
@@ -454,41 +430,20 @@ impl RuntimeEngine {
         if self.producer.is_halted {
             return Ok(None);
         }
-        // The interrupt lane is checked between every executor step. A running
-        // orchestration command therefore yields after each atomic API action.
-        if let Some(command) = self.scheduled_running_command(Lane::Interrupt)? {
-            return Ok(Some(command));
-        }
-        if !self.scheduler.snapshot().interrupt_pending.is_empty() {
-            let destination = state.bot.effective_poi_id()
-                .map(|value| prayer_actions::GoTarget::Poi(value.to_owned()))
-                .or_else(|| state.bot.effective_system_id()
-                    .map(|value| prayer_actions::GoTarget::System(value.to_owned())));
-            let restoration = destination
-                .map(|destination| prayer_actions::Action::Go { destination })
-                .unwrap_or(prayer_actions::Action::Wait { ticks: 0 });
-            self.scheduler.replace_interrupt_actions_by_policy(
-                "client_return_to_origin",
-                "client_return_to_origin_ready",
-                restoration,
-            );
-            self.scheduler.start_next().map_err(|error| EngineError::InvalidState(error.to_string()))?;
-            return self.scheduled_running_command(Lane::Interrupt);
-        }
         if self.action_run.is_some() {
-            if let Some(command) = self.scheduled_running_command(Lane::Normal)? {
+            if let Some(command) = self.scheduled_running_command()? {
                 return Ok(Some(command));
             }
             self.scheduler.start_next().map_err(|error| EngineError::InvalidState(error.to_string()))?;
-            return self.scheduled_running_command(Lane::Normal);
+            return self.scheduled_running_command();
         }
-        if let Some(command) = self.scheduled_running_command(Lane::Normal)? {
+        if let Some(command) = self.scheduled_running_command()? {
             return Ok(Some(command));
         }
         match self.producer.decide(state)? {
             PrayerLangDecision::Command(command) => {
                 self.events.push(RuntimeEvent::CommandSelected(command.clone()));
-                self.schedule_command(&command, Lane::Normal)?;
+                self.schedule_command(&command)?;
                 Ok(Some(command))
             }
             PrayerLangDecision::Complete => {
@@ -504,13 +459,9 @@ impl RuntimeEngine {
         }
     }
 
-    fn scheduled_running_command(&self, lane: Lane) -> Result<Option<ResolvedAction>, EngineError> {
+    fn scheduled_running_command(&self) -> Result<Option<ResolvedAction>, EngineError> {
         let snapshot = self.scheduler.snapshot();
-        let running = match lane {
-            Lane::Normal => snapshot.running.as_ref(),
-            Lane::Interrupt => snapshot.interrupt.as_ref(),
-        };
-        let Some(running) = running else {
+        let Some(running) = snapshot.running.as_ref() else {
             return Ok(None);
         };
         let mut command = crate::action_resolution::resolve_action(running.envelope.action.clone())
@@ -519,13 +470,9 @@ impl RuntimeEngine {
         Ok(Some(command))
     }
 
-    fn schedule_command(&mut self, command: &ResolvedAction, lane: Lane) -> Result<(), EngineError> {
+    fn schedule_command(&mut self, command: &ResolvedAction) -> Result<(), EngineError> {
         let snapshot = self.scheduler.snapshot();
-        let already_running = match lane {
-            Lane::Normal => snapshot.running.as_ref(),
-            Lane::Interrupt => snapshot.interrupt.as_ref(),
-        }
-        .is_some_and(|running| {
+        let already_running = snapshot.running.as_ref().is_some_and(|running| {
             crate::action_resolution::materialize_action(command)
                 .is_ok_and(|action| running.envelope.action == action)
         });
@@ -534,17 +481,12 @@ impl RuntimeEngine {
         }
 
         self.action_sequence = self.action_sequence.saturating_add(1);
-        let origin = match lane {
-            Lane::Normal => ActionOrigin::PrayerLang {
-                run_id: self.queue_claim.as_ref().and_then(|claim| match &claim.owner {
-                    QueueOwner::PrayerLang { run_id } => Some(run_id.clone()),
-                    _ => None,
-                }).ok_or_else(|| EngineError::InvalidState("PrayerLang queue claim is missing".into()))?,
-                source: None,
-            },
-            Lane::Interrupt => ActionOrigin::Interrupt {
-                policy: "runtime".into(),
-            },
+        let origin = ActionOrigin::PrayerLang {
+            run_id: self.queue_claim.as_ref().and_then(|claim| match &claim.owner {
+                QueueOwner::PrayerLang { run_id } => Some(run_id.clone()),
+                _ => None,
+            }).ok_or_else(|| EngineError::InvalidState("PrayerLang queue claim is missing".into()))?,
+            source: None,
         };
         let action = crate::action_resolution::materialize_action(command)
             .map_err(|error| EngineError::InvalidState(error.to_string()))?;
@@ -553,20 +495,12 @@ impl RuntimeEngine {
             action,
             origin,
         );
-        match lane {
-            Lane::Normal => {
-                let claim = self.queue_claim.as_ref().ok_or_else(|| {
-                    EngineError::InvalidState("PrayerLang queue claim is missing".into())
-                })?;
-                self.scheduler
-                    .append(claim, [envelope])
-                    .map_err(|error| EngineError::InvalidState(error.to_string()))?;
-            }
-            Lane::Interrupt => self
-                .scheduler
-                .append_interrupt(envelope)
-                .map_err(|error| EngineError::InvalidState(error.to_string()))?,
-        }
+        let claim = self.queue_claim.as_ref().ok_or_else(|| {
+            EngineError::InvalidState("PrayerLang queue claim is missing".into())
+        })?;
+        self.scheduler
+            .append(claim, [envelope])
+            .map_err(|error| EngineError::InvalidState(error.to_string()))?;
         self.scheduler
             .start_next()
             .map_err(|error| EngineError::InvalidState(error.to_string()))?;
@@ -590,15 +524,10 @@ impl RuntimeEngine {
         state: ExecutionReadContext<'_>,
         receipt: Option<Box<spacemolt_lib_rs::schema::CraftJobResponse>>,
     ) {
-        let lane = if self.scheduler.snapshot().interrupt.is_some() {
-            Lane::Interrupt
-        } else {
-            Lane::Normal
-        };
         if result.completed {
             let _ = self
                 .scheduler
-                .complete(lane, prayer_actions::ActionOutcome::Succeeded);
+                .complete(prayer_actions::ActionOutcome::Succeeded);
         }
         if command.action.eq_ignore_ascii_case("halt") {
             self.halt("halt command");
@@ -619,26 +548,24 @@ impl RuntimeEngine {
         if result.completed {
             self.events
                 .push(RuntimeEvent::CommandCompleted(command.clone()));
-            if lane == Lane::Normal {
-                if let Some(frame) = self.producer.frames.first_mut() {
-                    frame.active_command = None;
-                }
-                if self.action_run.is_some() {
-                    let drained = self.scheduler.snapshot().pending.is_empty();
-                    if drained {
-                        if let Some(run) = self.action_run.as_mut() {
-                            run.outcome = Some(match receipt {
-                                Some(receipt) => ActionBatchOutcome::Queued { receipt },
-                                None => ActionBatchOutcome::Succeeded,
-                            });
-                        }
-                        if let Some(claim) = self.queue_claim.take() {
-                            let _ = self.scheduler.release(&claim);
-                        }
+            if let Some(frame) = self.producer.frames.first_mut() {
+                frame.active_command = None;
+            }
+            if self.action_run.is_some() {
+                let drained = self.scheduler.snapshot().pending.is_empty();
+                if drained {
+                    if let Some(run) = self.action_run.as_mut() {
+                        run.outcome = Some(match receipt {
+                            Some(receipt) => ActionBatchOutcome::Queued { receipt },
+                            None => ActionBatchOutcome::Succeeded,
+                        });
                     }
-                } else {
-                    self.finish_linear_run_if_drained();
+                    if let Some(claim) = self.queue_claim.take() {
+                        let _ = self.scheduler.release(&claim);
+                    }
                 }
+            } else {
+                self.finish_linear_run_if_drained();
             }
         }
 
@@ -663,9 +590,7 @@ impl RuntimeEngine {
     /// Continuation state of the currently-active multi-step command, if any.
     pub fn active_command_state(&self) -> Option<ActiveCommandState> {
         let scheduler = self.scheduler.snapshot();
-        if let Some(continuation) = scheduler.interrupt.as_ref().and_then(|r| r.continuation.as_ref())
-            .or_else(|| scheduler.running.as_ref().and_then(|r| r.continuation.as_ref()))
-        {
+        if let Some(continuation) = scheduler.running.as_ref().and_then(|r| r.continuation.as_ref()) {
             return serde_json::from_value(continuation.state.clone()).ok();
         }
         self.producer.frames.first().and_then(|frame| frame.active_command.clone())
@@ -676,20 +601,17 @@ impl RuntimeEngine {
     /// The owning frame is always the top frame while a command is in flight
     /// (commands never push frames), mirroring how `execute_result` clears it.
     pub fn set_active_command_state(&mut self, state: Option<ActiveCommandState>) {
-        let lane = if self.scheduler.snapshot().interrupt.is_some() { Lane::Interrupt } else { Lane::Normal };
         if let Some(value) = state.as_ref().and_then(|state| serde_json::to_value(state).ok()) {
-            let _ = self.scheduler.set_continuation(lane, ContinuationEnvelope {
+            let _ = self.scheduler.set_continuation(ContinuationEnvelope {
                 schema_version: 1,
                 executor: "prayer-runtime".into(),
                 state: value,
             });
         } else {
-            let _ = self.scheduler.clear_continuation(lane);
+            let _ = self.scheduler.clear_continuation();
         }
-        if lane == Lane::Normal {
-            if let Some(frame) = self.producer.frames.first_mut() {
-                frame.active_command = state;
-            }
+        if let Some(frame) = self.producer.frames.first_mut() {
+            frame.active_command = state;
         }
     }
 
@@ -738,16 +660,7 @@ impl RuntimeEngine {
         Ok(())
     }
 
-    /// Append a client-selected batch to the higher-precedence execution lane.
-    pub fn submit_action_override(&mut self, actions: Vec<ActionEnvelope>) -> Result<(), EngineError> {
-        if actions.is_empty() {
-            return Err(EngineError::InvalidState("override action batch must not be empty".into()));
-        }
-        self.scheduler.append_interrupts(actions)
-            .map_err(|error| EngineError::InvalidState(error.to_string()))
-    }
-
-    /// Stop only the failed producer, leaving interrupts and newer owners alone.
+    /// Stop only the failed producer, leaving newer owners alone.
     pub fn fail_script(&mut self, run_id: &RunId, message: &str) -> Result<(), EngineError> {
         let Some(claim) = self.queue_claim.as_ref() else {
             return Ok(());
@@ -784,10 +697,7 @@ impl RuntimeEngine {
             .is_some_and(|run| run.outcome.is_none())
             && {
                 let scheduler = self.scheduler.snapshot();
-                scheduler.running.is_some()
-                    || !scheduler.pending.is_empty()
-                    || scheduler.interrupt.is_some()
-                    || !scheduler.interrupt_pending.is_empty()
+                scheduler.running.is_some() || !scheduler.pending.is_empty()
             }
     }
 
@@ -880,14 +790,13 @@ impl RuntimeEngine {
         }
         if run.outcome.is_none() {
             let lane = self.scheduler.snapshot();
-            if lane.interrupt.is_some()
-                || !lane.pending.is_empty()
+            if !lane.pending.is_empty()
                 || lane.running.as_ref().map(|r| &r.envelope) != Some(action)
             {
                 return Ok(false);
             }
             self.scheduler
-                .complete(Lane::Normal, prayer_actions::ActionOutcome::Succeeded)
+                .complete(prayer_actions::ActionOutcome::Succeeded)
                 .map_err(|err| EngineError::InvalidState(err.to_string()))?;
             if let Some(claim) = self.queue_claim.take() {
                 self.scheduler
@@ -924,26 +833,19 @@ impl RuntimeEngine {
         self.scheduler.snapshot().claim
     }
 
-    pub fn override_lane_busy(&self) -> bool {
-        let snapshot = self.scheduler.snapshot();
-        snapshot.interrupt.is_some() || !snapshot.interrupt_pending.is_empty()
-    }
-
-
     pub fn producer_snapshot(&self) -> crate::execution::ProducerSnapshot {
         self.producer.producer_snapshot()
     }
 
     /// Authoritative combined execution projection for every external surface.
     pub fn execution_snapshot(&self) -> crate::execution::ExecutionSnapshot {
+        let queue_prayer = self.normal_scheduler_prayer_projection();
         crate::execution::ExecutionSnapshot {
             scheduler: self.scheduler_snapshot(),
             producer: self.producer_snapshot(),
-            interrupt_producer: None,
             source_prayer: self.producer.script_source.clone(),
-            queue_prayer: self.scheduler_prayer_projection(),
-            normal_queue_prayer: self.normal_scheduler_prayer_projection(),
-            override_queue_prayer: self.override_scheduler_prayer_projection(),
+            normal_queue_prayer: queue_prayer.clone(),
+            queue_prayer,
             active_continuation: self.active_command_state()
                 .and_then(|state| serde_json::to_value(state).ok()),
         }
@@ -952,14 +854,10 @@ impl RuntimeEngine {
     /// Render the scheduler's executable contents as PrayerLang.
     /// Ownership and lifecycle metadata remain available in the structured snapshot.
     pub fn scheduler_prayer_projection(&self) -> String {
-        [self.override_scheduler_prayer_projection(), self.normal_scheduler_prayer_projection()]
-            .into_iter()
-            .filter(|lane| !lane.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.normal_scheduler_prayer_projection()
     }
 
-    /// Render only the normal lane as PrayerLang.
+    /// Render the execution lane as PrayerLang.
     pub fn normal_scheduler_prayer_projection(&self) -> String {
         let snapshot = self.scheduler.snapshot();
         let mut lines = Vec::new();
@@ -967,17 +865,6 @@ impl RuntimeEngine {
             lines.push(prayer_lang::render_action(&running.envelope.action));
         }
         lines.extend(snapshot.pending.iter().map(|envelope| prayer_lang::render_action(&envelope.action)));
-        lines.join("\n")
-    }
-
-    /// Render only the higher-precedence override lane as PrayerLang.
-    pub fn override_scheduler_prayer_projection(&self) -> String {
-        let snapshot = self.scheduler.snapshot();
-        let mut lines = Vec::new();
-        if let Some(interrupt) = &snapshot.interrupt {
-            lines.push(prayer_lang::render_action(&interrupt.envelope.action));
-        }
-        lines.extend(snapshot.interrupt_pending.iter().map(|envelope| prayer_lang::render_action(&envelope.action)));
         lines.join("\n")
     }
 
@@ -2533,37 +2420,6 @@ unload_passenger all;"#
         );
     }
 }
-    #[test]
-    fn client_override_preempts_a_running_normal_command() {
-        let mut engine = RuntimeEngine::new();
-        let run_id = RunId("normal-wait".into());
-        let claim = engine.try_acquire_action_run(run_id.clone()).expect("claim");
-        engine.submit_action_batch(&claim, vec![ActionEnvelope::new(
-            "normal-wait",
-            prayer_actions::Action::Wait { ticks: 3 },
-            ActionOrigin::Manual { run_id },
-        )]).expect("submit wait action");
-        let normal = engine.decide_next(ExecutionReadContext::default()).expect("decide").expect("normal");
-        assert_eq!(normal.action, "wait");
-        engine.submit_action_override(vec![ActionEnvelope::new(
-            "override-dock",
-            prayer_actions::Action::Dock,
-            ActionOrigin::Interrupt { policy: "client".into() },
-        )]).expect("override");
-        let override_action = engine.decide_next(ExecutionReadContext::default()).expect("decide").expect("override");
-        assert_eq!(override_action.action, "dock");
-        assert!(engine.scheduler_snapshot().running.expect("normal remains").paused);
-        assert_eq!(engine.override_scheduler_prayer_projection(), "dock;");
-        assert_eq!(engine.normal_scheduler_prayer_projection(), "wait 3;");
-        engine.execute_result(
-            &override_action,
-            EngineExecutionResult::default(),
-            ExecutionReadContext::default(),
-        );
-        assert_eq!(engine.override_scheduler_prayer_projection(), "");
-        assert_eq!(engine.normal_scheduler_prayer_projection(), "wait 3;");
-    }
-
     #[test]
     fn unfinished_action_run_tracks_scheduler_work_until_terminal() {
         let mut engine = RuntimeEngine::new();

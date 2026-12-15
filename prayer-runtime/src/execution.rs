@@ -12,13 +12,10 @@ use crate::{read_context::ExecutionReadContext, PrayerLangRun};
 pub struct ExecutionSnapshot {
     pub scheduler: prayer_scheduler::SchedulerSnapshot,
     pub producer: ProducerSnapshot,
-    pub interrupt_producer: Option<ProducerSnapshot>,
     pub source_prayer: String,
     pub queue_prayer: String,
     #[serde(default)]
     pub normal_queue_prayer: String,
-    #[serde(default)]
-    pub override_queue_prayer: String,
     pub active_continuation: Option<Value>,
 }
 
@@ -273,52 +270,5 @@ mod tests {
 
         assert_eq!(restored.scheduler_snapshot(), expected_scheduler);
         assert_eq!(restored.active_command_state(), expected_continuation);
-    }
-
-    #[test]
-    fn execution_checkpoint_excludes_override_lane_and_resumes_normal_work() {
-        let mut engine = RuntimeEngine::new();
-        submit_wait_action(&mut engine, 3);
-        let normal = engine
-            .decide_next(ExecutionReadContext::default())
-            .expect("decide normal")
-            .expect("normal");
-        engine
-            .submit_action_override(vec![prayer_actions::ActionEnvelope::new(
-                "override-wait",
-                prayer_actions::Action::Wait { ticks: 1 },
-                prayer_actions::ActionOrigin::Interrupt {
-                    policy: "client".into(),
-                },
-            )])
-            .expect("override");
-        let override_action = engine
-            .decide_next(ExecutionReadContext::default())
-            .expect("decide override")
-            .expect("override action");
-        assert_eq!(override_action.action, "wait");
-
-        let checkpoint = engine.execution_checkpoint().expect("checkpoint");
-        assert!(checkpoint.scheduler.interrupt.is_none());
-        assert!(checkpoint.scheduler.interrupt_pending.is_empty());
-        assert!(
-            !checkpoint
-                .scheduler
-                .running
-                .as_ref()
-                .expect("normal running")
-                .paused
-        );
-
-        let mut restored = RuntimeEngine::new();
-        restored
-            .restore_execution_checkpoint(checkpoint)
-            .expect("restore");
-        assert!(!restored.override_lane_busy());
-        let resumed = restored
-            .decide_next(ExecutionReadContext::default())
-            .expect("decide resumed")
-            .expect("resumed normal");
-        assert_eq!(resumed, normal);
     }
 }

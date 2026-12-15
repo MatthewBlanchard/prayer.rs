@@ -6,7 +6,6 @@ import { PrayerApi } from "./generated/api.js";
 
 export interface SubmitOptions extends RequestOptions { idempotencyKey?: string }
 export interface ExecuteOptions extends SubmitOptions { pollMs?: number }
-export interface OverrideOptions extends RequestOptions { returnToOrigin?: boolean }
 export interface WaitOptions<T> extends RequestOptions { pollMs?: number; onStatus?: (status: T) => void | Promise<void> }
 export type ActionInput = Action | readonly Action[];
 export interface PrayerAdvanced { readonly api: PrayerApi }
@@ -16,7 +15,7 @@ export type AuthoritativeRoute = CachedRouteSelection;
 
 export interface Readiness { ready: boolean; revision: { name: string; generation: number; owner: string; schema: number }; failed: boolean }
 
-// The caller captures one immutable request. Never wrap registration, overrides,
+// The caller captures one immutable request. Never wrap registration,
 // cancellation, or an upstream command in this recovery policy.
 async function recover<T>(read: () => Promise<T>, options?: RequestOptions): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -159,7 +158,6 @@ export class Bot {
   }
   async queue(options?: RequestOptions): Promise<QueueResponse> { return this.api.getBotQueue(this.id, options); }
   async normalQueue(options?: RequestOptions): Promise<QueueLane> { return this.api.getBotNormalQueue(this.id, options); }
-  async overrideQueue(options?: RequestOptions): Promise<QueueLane> { return this.api.getBotOverrideQueue(this.id, options); }
   async halt(reason?: string, options?: RequestOptions): Promise<void> { await this.api.haltBot(this.id, reason ? { reason } : undefined, options); }
   async startActions(actions: ActionInput, options: SubmitOptions = {}): Promise<ActionRun> {
     const idempotencyKey = effectiveIdempotencyKey(options.idempotencyKey);
@@ -180,18 +178,6 @@ export class Bot {
   }
   async execute(actions: ActionInput, options: ExecuteOptions = {}): Promise<ActionRunResponse> {
     return (await this.startActions(actions, options)).wait(options);
-  }
-  async executeActionOverride(actions: ActionInput, options: OverrideOptions = {}): Promise<void> {
-    await this.api.executeActionOverride(this.id, {
-      actions: Array.isArray(actions) ? [...actions] : [actions as Action],
-      returnToOrigin: options.returnToOrigin ?? false,
-    }, options);
-  }
-  async executeScriptOverride(script: string, options: OverrideOptions = {}): Promise<void> {
-    await this.api.executeScriptOverride(this.id, {
-      script,
-      returnToOrigin: options.returnToOrigin ?? false,
-    }, options);
   }
   async startScript(script: string, options: SubmitOptions = {}): Promise<ScriptRun> {
     const idempotencyKey = effectiveIdempotencyKey(options.idempotencyKey);

@@ -51,7 +51,7 @@ test("projects running, successful, failed, stopped, and absent script execution
   const running = projectRunningScript(
     selectBotView(fleetEntry({ id: "e1", script: "go beta;", state: "running", currentLine: 3 } as FleetEntry["script_execution"])),
   );
-  assert.deepEqual(running, { script: "go beta;", currentLine: 3, isRunning: true, frameKind: "main", frameName: null });
+  assert.deepEqual(running, { script: "go beta;", currentLine: 3, isRunning: true });
 
   for (const outcome of [
     { status: "success" as const, message: "done" },

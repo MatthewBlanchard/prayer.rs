@@ -14,7 +14,6 @@ test("absence of busy flags is weaker than confirmed idle", () => {
     halted: false,
     runningAction: false,
     pendingActions: 0,
-    interruptActive: false,
   };
   assert.equal(queueFacts({ scheduler }).idle, true);
   assert.equal(
@@ -131,7 +130,6 @@ test("failure evidence rejects ambiguous progress and interrupted writes", () =>
   assert.equal(stoppedFailure(failed, "b", "r"), true);
   assert.equal(stoppedFailure(failed, "b", "x"), false);
   for (const patch of [
-    { interrupt: true },
     { nativeSuccess: true },
     { reason: "unknown_effect" },
     { disposition: "reconcile" },

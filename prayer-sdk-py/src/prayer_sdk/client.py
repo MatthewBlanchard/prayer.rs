@@ -164,8 +164,6 @@ class Bot:
         return _freeze(await self._prayer.advanced.api.get_bot_queue(self.id, options=options))
     async def normal_queue(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
         return _freeze(await self._prayer.advanced.api.get_bot_normal_queue(self.id, options=options))
-    async def override_queue(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        return _freeze(await self._prayer.advanced.api.get_bot_override_queue(self.id, options=options))
     async def halt(self, reason: str | None = None, *, options: RequestOptions | None = None) -> None:
         await self._prayer.advanced.api.halt_bot(self.id, {"reason": reason} if reason else None, options=options)
 
@@ -197,18 +195,6 @@ class Bot:
                       options: RequestOptions | None = None) -> Mapping[str, Any]:
         run = await self.start_actions(actions, idempotency_key=idempotency_key, options=options)
         return await run.wait(poll_interval=poll_interval, options=options)
-
-    async def execute_action_override(self, actions: Action | list[Action] | tuple[Action, ...], *,
-                                      return_to_origin: bool = False,
-                                      options: RequestOptions | None = None) -> None:
-        items = list(actions) if isinstance(actions, (list, tuple)) else [actions]
-        await self._prayer.advanced.api.execute_action_override(
-            self.id, {"actions": items, "returnToOrigin": return_to_origin}, options=options)
-
-    async def execute_script_override(self, script: str, *, return_to_origin: bool = False,
-                                      options: RequestOptions | None = None) -> None:
-        await self._prayer.advanced.api.execute_script_override(
-            self.id, {"script": script, "returnToOrigin": return_to_origin}, options=options)
 
     async def start_script(self, script: str, *, idempotency_key: str | None = None,
                            options: RequestOptions | None = None) -> ScriptRun:

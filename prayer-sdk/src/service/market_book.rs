@@ -59,8 +59,6 @@ impl RuntimeService {
             || scheduler.claim.is_some()
             || scheduler.running.is_some()
             || !scheduler.pending.is_empty()
-            || scheduler.interrupt.is_some()
-            || !scheduler.interrupt_pending.is_empty()
         {
             return Err(MarketOwnerUnavailable);
         }

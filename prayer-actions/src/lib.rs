@@ -599,9 +599,6 @@ pub enum ActionOrigin {
     Manual {
         run_id: RunId,
     },
-    Interrupt {
-        policy: String,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

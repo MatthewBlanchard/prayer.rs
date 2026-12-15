@@ -40,8 +40,6 @@ impl RuntimeService {
             || queue.claim.is_some()
             || queue.running.is_some()
             || !queue.pending.is_empty()
-            || queue.interrupt.is_some()
-            || !queue.interrupt_pending.is_empty()
         {
             return Err(FreshError::Conflict);
         }

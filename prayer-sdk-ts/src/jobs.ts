@@ -13,14 +13,12 @@ export function queueFacts(queue: QueueResponse) {
     s.owner ||
     s.halted ||
     s.runningAction ||
-    s.interruptActive ||
     s.pendingActions
   );
   const confirmedIdle =
     !s.owner &&
     s.halted === false &&
     s.runningAction === false &&
-    s.interruptActive === false &&
     s.pendingActions === 0;
   const script = queue.scriptExecution;
   return {
@@ -214,7 +212,6 @@ export function stoppedFailure(
     (!p ||
       (p.disposition === "stop" &&
         p.nativeSuccess !== true &&
-        !p.interrupt &&
         ["interrupted", "refused", "rejected"].includes(p.reason)))
   );
 }

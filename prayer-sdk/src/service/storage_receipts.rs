@@ -116,8 +116,7 @@ impl SessionStore {
         frame: &RawFrame,
     ) -> Option<bool> {
         let payload = frame.payload.as_ref()?;
-        if effect.interrupt
-            || frame.kind != "action_result"
+        if frame.kind != "action_result"
             || payload["command"] != "storage"
             || payload.as_object()?.len() != 3
             || payload["tick"].as_u64().is_none()
@@ -362,12 +361,7 @@ pub(super) fn stopped_transfer_prefix(
         }
     }
     let lane = session.engine.scheduler_snapshot();
-    if lane.claim.is_some()
-        || lane.running.is_some()
-        || !lane.pending.is_empty()
-        || lane.interrupt.is_some()
-        || !lane.interrupt_pending.is_empty()
-    {
+    if lane.claim.is_some() || lane.running.is_some() || !lane.pending.is_empty() {
         return false;
     }
     if batch.actions.iter().all(|a| {

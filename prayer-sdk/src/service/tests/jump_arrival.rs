@@ -26,15 +26,15 @@ fn fixture(id: Uuid, request: Uuid) -> (Value, Value) {
     );
     let hold = json!({"request_id":request,"index":0,"claim":claim,"action":actions[0],
         "player_id":"pilot","ship_id":"ship","base_id":null,"operation":"spacemolt/jump",
-        "arguments":{"id":"beta"},"started":Utc::now(),"interrupt":false});
+        "arguments":{"id":"beta"},"started":Utc::now()});
     let record = json!({"id":id,"label":"pilot","bot_id":"pilot","created_utc":Utc::now(),"last_updated_utc":Utc::now(),
         "hold":hold,"execution":{"schema_version":2,"active_continuation":null,
         "action_run":{"run_id":run,"actions":actions,"outcome":null},
         "producer":{"kind":"manual","checkpoint":{"schema_version":1,"run_id":run,"claim":claim}},
-        "scheduler":{"schema_version":1,"generation":7,"claim":claim,"running":{"paused":false,
+        "scheduler":{"schema_version":1,"generation":7,"claim":claim,"running":{
            "envelope":actions[0],"continuation":{"schema_version":1,"executor":"prayer-runtime",
               "state":{"Go":{"target":"port","resolved_system":"gamma","resolved_poi":"port","did_move":true,"origin":null}}}},
-           "pending":[actions[1]],"completed":[],"interrupt_pending":[],"interrupt":null,"halted":false,"halt_reason":null}}});
+           "pending":[actions[1]],"completed":[],"halted":false,"halt_reason":null}}});
     let wire = json!({"request_id":request,"type":"action_result","payload":{"command":"jump","tick":10,
         "result":{"details":{"action":"jumped","from_system":"Alpha","system":"Beta","system_id":"beta","poi":"belt","navigation_xp":1},
          "location":{"system_id":"beta","poi_id":"belt"},"ship":{"id":"ship"},"queue":{"has_pending":false}}}});

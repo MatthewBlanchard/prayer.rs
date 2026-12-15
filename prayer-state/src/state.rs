@@ -1137,8 +1137,6 @@ pub struct FleetScriptExecution {
     pub id: String,
     pub run_id: Option<prayer_actions::RunId>,
     pub script: Option<String>,
-    pub frame_kind: Option<String>,
-    pub frame_name: Option<String>,
     pub state: String,
     pub current_line: Option<usize>,
     pub last_line: Option<usize>,

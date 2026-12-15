@@ -40,21 +40,3 @@ test("session script projection falls back to the canonical last line", () => {
   assert.equal(projected?.currentLine, 1);
   assert.equal(projected?.isRunning, false);
 });
-
-test("session script projection preserves the override frame", () => {
-  const projected = projectRunningScript(
-    botWithExecution({
-      id: "run",
-      script: "go ramens_rest;\nrefuel;",
-      state: "running",
-      currentLine: 1,
-      lastLine: null,
-      outcome: null,
-      frameKind: "override",
-      frameName: null,
-    }),
-  );
-
-  assert.equal(projected?.frameKind, "override");
-  assert.equal(projected?.script, "go ramens_rest;\nrefuel;");
-});

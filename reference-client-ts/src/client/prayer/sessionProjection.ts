@@ -21,7 +21,5 @@ export function projectRunningScript(bot: BotView): RunningScript | null {
     script: execution.script,
     currentLine: execution.currentLine ?? execution.lastLine ?? null,
     isRunning: execution.state === "running",
-    frameKind: execution.frameKind ?? "main",
-    frameName: execution.frameName ?? null,
   };
 }
