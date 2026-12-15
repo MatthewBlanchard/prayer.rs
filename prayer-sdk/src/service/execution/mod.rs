@@ -525,8 +525,6 @@ impl RuntimeService {
                             session.dispatch.as_ref().is_none_or(|effect| {
                                 self.session_store
                                     .proof(id, effect)
-                                    .ok()
-                                    .flatten()
                                     .and_then(|frame| {
                                         if effect.action.action.is_shipment() {
                                             return effect.shipment_proof(session.bot_id.as_ref(), &frame);
@@ -873,19 +871,6 @@ impl RuntimeService {
                 session.last_state_refresh_completed_at = Some(Instant::now());
             }
         }
-        // Keep the pre-publication cursor until both the receipt and the
-        // new lane head are durable. A failed disk write must not expose a
-        // reusable terminal lane to the next caller.
-        let fence = session
-            .dispatch
-            .clone()
-            .map(|effect| {
-                session
-                    .engine
-                    .execution_checkpoint()
-                    .map(|cursor| (effect, cursor))
-            })
-            .transpose()?;
         let stopped_buy = local_stop.and_then(|stop| {
             let claim = job_claim.as_ref()?;
             let owner = queue_owner_run_id(&claim.owner);
@@ -906,8 +891,8 @@ impl RuntimeService {
         );
         // Publish the rejection with the lane release. A replacement run can
         // take the lane as soon as this lock drops.
-        let receipt_write = if uncertain {
-            self.session_store.mark_uncertain(id, &mut session)
+        if uncertain {
+            self.session_store.mark_uncertain(id, &mut session);
         } else if let Some(effect) = session.dispatch.take() {
             if let Some(claim) = &effect.claim {
                 if (result.completed && session.engine.terminal_action_run().is_some())
@@ -918,16 +903,10 @@ impl RuntimeService {
                         "last",
                         &queue_owner_run_id(&claim.owner).0,
                         &effect,
-                    )
-                } else {
-                    Ok(())
+                    );
                 }
-            } else {
-                Ok(())
             }
-        } else {
-            Ok(())
-        };
+        }
         if job_claim.is_some() {
             if let Some(error) = &step_error {
                 if let Some((owner, index, stop)) = stopped_buy {
@@ -975,14 +954,10 @@ impl RuntimeService {
             resume_after_ms,
             error: step_error,
         };
-        if let Err(error) = receipt_write.and_then(|_| self.session_store.commit(id, &session)) {
-            if let Some((_effect, cursor)) = fence {
-                session.engine.restore_execution_checkpoint(cursor)?;
-                session
-                    .engine
-                    .fail_action_run("Mutation receipt checkpoint failed".into())?;
-            }
-            return Err(error);
+        // The step already happened in the game; a roster write failure is
+        // reported but never rolls it back.
+        if let Err(error) = self.session_store.commit(id, &session) {
+            warn!(%id, %error, "session roster write failed after step");
         }
         drop(session);
         Ok(response)

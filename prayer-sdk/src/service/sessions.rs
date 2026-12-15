@@ -373,6 +373,7 @@ impl RuntimeService {
         &self,
         record: PersistedRuntimeSession,
     ) -> Result<Option<Uuid>, SdkError> {
+        self.session_store.seed_roster([record.clone()]);
         let mut session = SessionHandle::new(record.label);
         session.created_utc = record.created_utc;
         session.last_updated_utc = record.last_updated_utc;
@@ -1173,7 +1174,7 @@ impl RuntimeService {
         let session = self.get_session(id).await?;
         let mut session = session.lock().await;
         let reason = reason.unwrap_or_else(|| "halt requested".to_string());
-        self.session_store.mark_uncertain(id, &mut session)?;
+        self.session_store.mark_uncertain(id, &mut session);
         session.engine.clear(&reason);
         let active = self.active_script_runs.lock().get(&id).cloned();
         session.push_status(reason);
@@ -1253,7 +1254,7 @@ impl RuntimeService {
                 generation: claim.generation,
             });
         }
-        self.archive_terminal(id, &session)?;
+        self.archive_terminal(id, &session);
         let claim = session.engine.try_acquire_action_run(run_id)?;
         drop(session);
         if let Err(err) = self.persist_required(id).await {
@@ -1294,7 +1295,7 @@ impl RuntimeService {
         if let Some(run) = session.engine.action_run(run_id) {
             return Ok(Some(run));
         }
-        self.session_store.read(id, "action", &run_id.0)
+        Ok(self.session_store.read(id, "action", &run_id.0))
     }
 
     pub async fn cancel_action_run(
@@ -1312,19 +1313,18 @@ impl RuntimeService {
             .and_then(|e| e.claim.as_ref())
             .is_some_and(|c| queue_owner_run_id(&c.owner) == *run_id)
         {
-            self.session_store.mark_uncertain(id, &mut session)?;
+            self.session_store.mark_uncertain(id, &mut session);
         }
         self.session_store.commit(id, &session)?;
 
         Ok(result)
     }
 
-    fn archive_terminal(&self, id: Uuid, session: &SessionHandle) -> Result<(), SdkError> {
+    /// Keep the replaced terminal run readable for the rest of this process.
+    fn archive_terminal(&self, id: Uuid, session: &SessionHandle) {
         if let Some(run) = session.engine.terminal_action_run() {
-            self.session_store
-                .archive(id, "action", &run.run_id.0, run)?;
+            self.session_store.archive(id, "action", &run.run_id.0, run);
         }
-        Ok(())
     }
 
     /// Restore checkpoint.

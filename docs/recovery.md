@@ -50,14 +50,22 @@ body. Other metadata requests retain their usual response. Write
 
 ## Durable state and recovery
 
-Back up the session and knowledge files, legacy API index, and all sibling
-`.lanes`, `.receipts`, `.admin-receipts`, `.aliases` and `.keys` directories together while
-quiescent. Keep the reference job file with that backup. Existing session and
-API index files remain readable. Per-session lane files supersede legacy
-entries. Each new API binding and displaced execution has a separate record.
-Receipt history has no automatic expiry. Monitor disk space and retain
-history while any key may recur. Older binaries that only understand the
-legacy files cannot safely take over these directories.
+Prayer persists only two files: the session roster (`runtime-sessions.json`,
+or `sessions.json` under an SDK state directory) and the world knowledge
+cache. The roster holds each bot's ID, label, SpaceMolt account selector,
+base URL and timestamps; it is rewritten atomically (temp file, fsync,
+rename) when a bot is added or its identity changes, and in full on
+shutdown. Execution state — lane claims, running and pending actions,
+continuations, action runs and receipts — lives in memory only. After a
+restart every bot is idle and earlier run IDs are no longer found.
+
+Upgrading from a build that wrote per-session `.lanes/*.json` checkpoints is
+automatic: startup merges those files into the roster (newer
+`last_updated_utc` wins, the roster file wins ties), ignores their in-flight
+fields and skips unreadable files with a warning. The `.lanes` and
+`.receipts` directories are no longer written; they are left in place so
+the previous build can still roll back, and can be deleted once you no longer
+need that rollback.
 
 Use a stable bot ID and a unique key per business intent. Save the key and
 original payload before submission. Embedded Rust callers can use
@@ -92,13 +100,8 @@ forward QUERY with its body and authorization header. The OpenAPI 3.1
 document describes the standard GET endpoint. The TypeScript SDK supplies
 the additional method through `lookupRun`.
 
-The owner checks the index, session lanes, receipts and administrative
-checkpoint before initialization and on readiness probes. Checks include
-directory write access and scale with retained history. Startup preserves a
-disconnected session's runner until attachment with matching identity and
-checkpoint. Superseded or held queues cannot resume this way. Use Tokio's
-multithread runtime so synchronous checkpoints can yield the worker to
-other lanes. Single-thread runtimes still block during filesystem commits.
+The owner checks that the roster loads and its directory is writable before
+initialization and on readiness probes.
 
 A mutation is recorded in memory before transport dispatch. The request UUID
 correlates native evidence. SpaceMolt does not promise deduplication of a new

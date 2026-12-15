@@ -675,13 +675,11 @@ impl RuntimeService {
             shutdown_notify: Notify::new(),
             step_gate: tokio::sync::RwLock::new(()),
             background_workers: ParkingMutex::new(Vec::new()),
-            session_store: Arc::new(SessionStore {
-                sessions: Arc::clone(&sessions),
-                session_state_path: session_state_path.clone(),
-                persistence_telemetry: Arc::clone(&persistence_telemetry),
-                #[cfg(test)]
-                writer: Mutex::new(()),
-            }),
+            session_store: Arc::new(SessionStore::new(
+                Arc::clone(&sessions),
+                session_state_path.clone(),
+                Arc::clone(&persistence_telemetry),
+            )),
             sessions,
             commander_state_sequence: AtomicU64::new(1),
             roster_sequence: AtomicU64::new(1),

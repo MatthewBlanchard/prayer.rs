@@ -627,7 +627,8 @@ impl Dispatch {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-/// Durable roster entry. Legacy files may still carry `dispatch`, `hold`,
+/// Durable roster entry: who the bot is and how to reach its SpaceMolt
+/// account. Legacy files may still carry `execution`, `dispatch`, `hold`,
 /// `pending_write` or other in-flight fields; serde drops them on load.
 pub struct PersistedRuntimeSession {
     pub id: Uuid,
@@ -636,8 +637,6 @@ pub struct PersistedRuntimeSession {
     pub bot_id: Option<String>,
     pub created_utc: DateTime<Utc>,
     pub last_updated_utc: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution: Option<PersistedExecutionRun>,
     #[serde(default)]
     pub current_control_input: Option<String>,
     #[serde(default)]
@@ -1125,8 +1124,17 @@ mod knowledge_schema_tests {
     }
 }
 
+/// Load the durable session roster.
+///
+/// `runtime-sessions.json` is the only file this build writes. Older builds
+/// kept one checkpoint per session under the sibling `.lanes` directory,
+/// and on an upgraded host that directory may be the only copy of a bot's
+/// roster entry. Merge both, keeping the newer `last_updated_utc` per
+/// session (the roster file wins ties). An unreadable lane file is skipped
+/// with a warning rather than failing startup. In-flight execution fields in
+/// either source are ignored.
 pub fn load_runtime_sessions(path: &Path) -> Result<Vec<PersistedRuntimeSession>, io::Error> {
-    let mut records = HashMap::new();
+    let mut records: HashMap<Uuid, PersistedRuntimeSession> = HashMap::new();
     for record in load_legacy(path)? {
         if records.insert(record.id, record).is_some() {
             return Err(io::Error::other("duplicate session"));
@@ -1134,24 +1142,38 @@ pub fn load_runtime_sessions(path: &Path) -> Result<Vec<PersistedRuntimeSession>
     }
     let root = path.with_extension("lanes");
     if root.try_exists()? {
-        for file in fs::read_dir(root)? {
+        for file in fs::read_dir(&root)? {
             let file = file?.path();
             if file.extension() != Some(std::ffi::OsStr::new("json")) {
                 continue;
             }
-            let record: PersistedRuntimeSession = serde_json::from_slice(&fs::read(&file)?)?;
+            let record = fs::read(&file)
+                .map_err(io::Error::other)
+                .and_then(|bytes| {
+                    serde_json::from_slice::<PersistedRuntimeSession>(&bytes)
+                        .map_err(io::Error::other)
+                });
+            let record = match record {
+                Ok(record) => record,
+                Err(error) => {
+                    warn!(path = %file.display(), %error, "skipping unreadable legacy lane file");
+                    continue;
+                }
+            };
             if file.file_stem() != Some(std::ffi::OsStr::new(&record.id.to_string())) {
-                return Err(io::Error::other("session identity mismatch"));
+                warn!(path = %file.display(), id = %record.id, "skipping legacy lane file with mismatched session id");
+                continue;
             }
-            if let Some(old) = records.insert(record.id, record.clone()) {
-                if old.bot_id.is_some() && old.bot_id != record.bot_id {
-                    return Err(io::Error::other("conflicting bot identity"));
+            match records.get(&record.id) {
+                Some(current) if current.last_updated_utc >= record.last_updated_utc => {}
+                _ => {
+                    records.insert(record.id, record);
                 }
             }
         }
     }
     let mut records: Vec<_> = records.into_values().collect();
-    records.sort_by_key(|record| record.created_utc);
+    records.sort_by_key(|record| (record.created_utc, record.id));
     Ok(records)
 }
 
@@ -1260,10 +1282,8 @@ pub fn save_knowledge_state(path: &Path, state: &WorldState) -> Result<(), io::E
     Ok(())
 }
 
-// The lane head is replaced atomically. Receipts are immutable and addressed
-// independently, so an admission never rewrites another pilot or its history.
 fn durable_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let write = || sync_checkpoint(path, bytes);
+    let write = || sync_write(path, bytes);
     if tokio::runtime::Handle::try_current()
         .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
     {
@@ -1272,24 +1292,19 @@ fn durable_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         write()
     }
 }
-fn sync_checkpoint(path: &Path, bytes: &[u8]) -> io::Result<()> {
+
+fn sync_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(test)]
     if path.file_name().is_some_and(|v| v == "delayed-sync.json") {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    let parent = path.parent().unwrap();
-    if !parent.try_exists()? {
-        fs::create_dir_all(parent)?;
-        #[cfg(unix)]
-        fs::File::open(
-            parent
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new(".")),
-        )?
-        .sync_all()?;
-    }
-    let tmp = path.with_extension("tmp");
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    // Unique per write so independent writers never share a temp file.
+    let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let mut file = fs::File::create(&tmp)?;
     io::Write::write_all(&mut file, bytes)?;
     file.sync_all()?;
@@ -1299,110 +1314,174 @@ fn sync_checkpoint(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn checkpoint_error(error: impl std::fmt::Display) -> SdkError {
-    SdkError::InvalidRuntimeState(format!("session checkpoint failed: {error}"))
+fn roster_error(error: impl std::fmt::Display) -> SdkError {
+    SdkError::InvalidRuntimeState(format!("session roster write failed: {error}"))
 }
 
 pub(super) type SessionMap = Arc<RwLock<HashMap<Uuid, Arc<Mutex<SessionHandle>>>>>;
 
-// Guards can outlive their caller. Share the same writer with their exit path
-// so an older snapshot cannot overwrite a terminal checkpoint.
+/// In-process receipts for recent runs: wire frames by request ID and the
+/// last, uncertain, confirmed or refused dispatch and terminal action run by
+/// run ID. Nothing here survives a restart; restarted bots start idle.
+#[derive(Default)]
+pub(super) struct ReceiptCache {
+    sequence: u64,
+    entries: HashMap<(Uuid, String, String), (u64, serde_json::Value)>,
+}
+
+const RECEIPT_CACHE_LIMIT: usize = 50_000;
+
+impl ReceiptCache {
+    fn insert(&mut self, key: (Uuid, String, String), value: serde_json::Value) {
+        self.sequence += 1;
+        self.entries.insert(key, (self.sequence, value));
+        if self.entries.len() > RECEIPT_CACHE_LIMIT {
+            let mut order: Vec<u64> = self.entries.values().map(|(seq, _)| *seq).collect();
+            order.sort_unstable();
+            let cutoff = order[RECEIPT_CACHE_LIMIT / 10];
+            self.entries.retain(|_, (seq, _)| *seq > cutoff);
+        }
+    }
+}
+
 pub(super) struct SessionStore {
     pub(super) sessions: SessionMap,
     pub(super) session_state_path: PathBuf,
     pub(super) persistence_telemetry: Arc<PersistenceTelemetry>,
-    #[cfg(test)]
-    pub(super) writer: Mutex<()>,
+    /// Last known roster entry per session, including entries loaded from
+    /// disk that are not (yet) live. Every roster write is the full map, so
+    /// one session's update never drops another session's entry.
+    pub(super) roster: ParkingMutex<std::collections::BTreeMap<Uuid, PersistedRuntimeSession>>,
+    pub(super) receipts: ParkingMutex<ReceiptCache>,
 }
 
 impl SessionStore {
-    async fn records(&self, except: Option<Uuid>) -> Vec<PersistedRuntimeSession> {
+    pub(super) fn new(
+        sessions: SessionMap,
+        session_state_path: PathBuf,
+        persistence_telemetry: Arc<PersistenceTelemetry>,
+    ) -> Self {
+        Self {
+            sessions,
+            session_state_path,
+            persistence_telemetry,
+            roster: Default::default(),
+            receipts: Default::default(),
+        }
+    }
+
+    async fn records(&self) -> Vec<PersistedRuntimeSession> {
         let entries: Vec<(Uuid, Arc<Mutex<SessionHandle>>)> = self
             .sessions
             .read()
             .iter()
-            .filter(|(id, _)| Some(**id) != except)
             .map(|(id, session)| (*id, session.clone()))
             .collect();
         let mut out = Vec::with_capacity(entries.len());
         for (id, session) in entries {
-            let session = session.lock().await;
-            match Self::record(id, &session) {
-                Ok(record) => out.push(record),
-                Err(error) => {
-                    warn!(session_id = %id, %error, "skipping session with invalid execution checkpoint")
-                }
-            }
+            out.push(Self::record(id, &*session.lock().await));
         }
         out
     }
 
-    fn record(id: Uuid, session: &SessionHandle) -> Result<PersistedRuntimeSession, SdkError> {
-        Ok(PersistedRuntimeSession {
+    fn record(id: Uuid, session: &SessionHandle) -> PersistedRuntimeSession {
+        PersistedRuntimeSession {
             id,
             label: session.label.clone(),
             bot_id: session.bot_id.as_ref().map(ToString::to_string),
             created_utc: session.created_utc,
             last_updated_utc: session.last_updated_utc,
-            execution: Some(session.engine.execution_checkpoint()?),
             current_control_input: session.current_control_input.clone(),
             status_lines: session.status_lines.clone(),
             spacemolt_account_selector: session.spacemolt_account_selector.clone(),
             spacemolt_base_url: session.spacemolt_base_url.clone(),
-        })
+        }
     }
 
-    fn archive_path(&self, id: Uuid, kind: &str, key: &str) -> PathBuf {
-        use sha2::{Digest, Sha256};
-        self.session_state_path
-            .with_extension("receipts")
-            .join(format!("{id}-{kind}-{:x}.json", Sha256::digest(key)))
-    }
     pub(super) fn read<T: serde::de::DeserializeOwned>(
         &self,
         id: Uuid,
         kind: &str,
         key: &str,
-    ) -> Result<Option<T>, SdkError> {
-        match fs::read(self.archive_path(id, kind, key)) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(checkpoint_error),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(checkpoint_error(e)),
+    ) -> Option<T> {
+        let value = self
+            .receipts
+            .lock()
+            .entries
+            .get(&(id, kind.to_owned(), key.to_owned()))
+            .map(|(_, value)| value.clone())?;
+        serde_json::from_value(value).ok()
+    }
+
+    pub(super) fn archive(&self, id: Uuid, kind: &str, key: &str, value: &impl serde::Serialize) {
+        match serde_json::to_value(value) {
+            Ok(value) => self
+                .receipts
+                .lock()
+                .insert((id, kind.to_owned(), key.to_owned()), value),
+            Err(error) => warn!(%id, kind, %error, "cannot record receipt"),
         }
     }
-    pub(super) fn archive(
-        &self,
-        id: Uuid,
-        kind: &str,
-        key: &str,
-        value: &impl serde::Serialize,
-    ) -> Result<(), SdkError> {
-        let path = self.archive_path(id, kind, key);
-        let bytes = serde_json::to_vec(value).map_err(checkpoint_error)?;
-        if path.try_exists().map_err(checkpoint_error)? {
-            let old: serde_json::Value = self
-                .read(id, kind, key)?
-                .ok_or_else(|| checkpoint_error("missing receipt"))?;
-            if old != serde_json::to_value(value).map_err(checkpoint_error)? {
-                return Err(checkpoint_error("conflicting immutable receipt"));
-            }
-            return Ok(());
+
+    /// Seed the roster with records loaded at startup so the first write
+    /// carries every known bot, live or not.
+    pub(super) fn seed_roster(&self, records: impl IntoIterator<Item = PersistedRuntimeSession>) {
+        let mut roster = self.roster.lock();
+        for record in records {
+            roster.entry(record.id).or_insert(record);
         }
-        durable_write(&path, &bytes).map_err(checkpoint_error)
     }
-    // Caller holds this session's mutex through publication, including terminal
-    // transitions. Never acquire a second session or the fleet writer here.
+
+    /// Update this session's roster entry. Disk is written only when a durable
+    /// identity field changes; status churn is flushed on shutdown.
     pub(super) fn commit(&self, id: Uuid, session: &SessionHandle) -> Result<(), SdkError> {
-        let value = Self::record(id, session)?;
-        let bytes = serde_json::to_vec(&value).map_err(checkpoint_error)?;
-        let path = self
-            .session_state_path
-            .with_extension("lanes")
-            .join(format!("{id}.json"));
-        durable_write(&path, &bytes).map_err(checkpoint_error)
+        let record = Self::record(id, session);
+        let mut roster = self.roster.lock();
+        let changed = roster.get(&id).is_none_or(|old| {
+            (
+                &old.label,
+                &old.bot_id,
+                old.created_utc,
+                &old.current_control_input,
+                &old.spacemolt_account_selector,
+                &old.spacemolt_base_url,
+            ) != (
+                &record.label,
+                &record.bot_id,
+                record.created_utc,
+                &record.current_control_input,
+                &record.spacemolt_account_selector,
+                &record.spacemolt_base_url,
+            )
+        });
+        roster.insert(id, record);
+        if changed {
+            self.write_roster(&roster)?;
+        }
+        Ok(())
     }
+
+    pub(super) fn flush(&self) -> Result<(), SdkError> {
+        let roster = self.roster.lock();
+        self.write_roster(&roster)
+    }
+
+    fn write_roster(&self, roster: &std::collections::BTreeMap<Uuid, PersistedRuntimeSession>) -> Result<(), SdkError> {
+        let mut sessions: Vec<_> = roster.values().cloned().collect();
+        sessions.sort_by_key(|record| (record.created_utc, record.id));
+        let bytes = serde_json::to_vec(&PersistedRuntimeSessionsV1 {
+            session_schema_version: SESSION_SCHEMA_VERSION,
+            sessions,
+        })
+        .map_err(roster_error)?;
+        durable_write(&self.session_state_path, &bytes).map_err(|error| {
+            self.persistence_telemetry
+                .save_failures
+                .fetch_add(1, Ordering::Relaxed);
+            roster_error(error)
+        })
+    }
+
     pub(super) async fn fence(
         &self,
         id: Uuid,
@@ -1424,7 +1503,7 @@ impl SessionStore {
         let snapshot = session.engine.scheduler_snapshot();
         let action = snapshot
             .running
-            .ok_or_else(|| checkpoint_error("no active action"))?
+            .ok_or_else(|| SdkError::InvalidRuntimeState("no active action".into()))?
             .envelope;
         if facility
             && !claim
@@ -1453,10 +1532,6 @@ impl SessionStore {
             arguments,
             started: Utc::now(),
         });
-        if let Err(error) = self.commit(id, &session) {
-            session.dispatch = None;
-            return Err(error);
-        }
         Ok(Some(request_id))
     }
 
@@ -1464,38 +1539,26 @@ impl SessionStore {
         let store = Arc::downgrade(self);
         account.tracked_mutation(request, move |frame| {
             if let Some(store) = store.upgrade() {
-                if let Err(error) = store.archive(id, "wire", &request.to_string(), frame) {
-                    warn!(%id,%error,"cannot persist native receipt");
-                }
+                store.archive(id, "wire", &request.to_string(), frame);
             }
         })
     }
 
-    pub(super) fn proof(
-        &self,
-        id: Uuid,
-        effect: &Dispatch,
-    ) -> Result<Option<spacemolt_lib_rs::protocol::RawFrame>, SdkError> {
-        let frame: Option<spacemolt_lib_rs::protocol::RawFrame> =
+    pub(super) fn proof(&self, id: Uuid, effect: &Dispatch) -> Option<spacemolt_lib_rs::protocol::RawFrame> {
+        let frame: spacemolt_lib_rs::protocol::RawFrame =
             self.read(id, "wire", &effect.request_id.to_string())?;
-        if let Some(value) = &frame {
-            if value.request_id != Some(effect.request_id.to_string()) {
-                return Err(checkpoint_error("receipt identity mismatch"));
-            }
-        }
-        Ok(frame)
+        (frame.request_id == Some(effect.request_id.to_string())).then_some(frame)
     }
 
     /// Record an in-flight mutation whose outcome is unknown. This never
     /// blocks the lane: the run fails, progress reports `unknown_effect`, and
     /// a late upstream receipt can still settle the reported outcome.
-    pub(super) fn mark_uncertain(&self, id: Uuid, session: &mut SessionHandle) -> Result<(), SdkError> {
+    pub(super) fn mark_uncertain(&self, id: Uuid, session: &mut SessionHandle) {
         if let Some(effect) = session.dispatch.take() {
             if let Some(claim) = &effect.claim {
-                self.archive(id, "uncertain", &queue_owner_run_id(&claim.owner).0, &effect)?;
+                self.archive(id, "uncertain", &queue_owner_run_id(&claim.owner).0, &effect);
             }
         }
-        Ok(())
     }
 }
 
@@ -1513,18 +1576,18 @@ impl RuntimeService {
                 .as_ref()
                 .is_some_and(|c| queue_owner_run_id(&c.owner) == *run)
         };
-        let confirmed: Option<Dispatch> = self.session_store.read(id, "confirmed", &run.0)?;
-        let refused: Option<Dispatch> = self.session_store.read(id, "refused", &run.0)?;
+        let confirmed: Option<Dispatch> = self.session_store.read(id, "confirmed", &run.0);
+        let refused: Option<Dispatch> = self.session_store.read(id, "refused", &run.0);
         let unknown: Option<Dispatch> = self
             .session_store
-            .read(id, "uncertain", &run.0)?
+            .read::<Dispatch>(id, "uncertain", &run.0)
             .filter(|_| confirmed.is_none() && refused.is_none());
         let mut progress = crate::RunProgress::new(reason);
         if progress.reason == crate::ReceiptReason::Rejected && unknown.is_none() {
             use prayer_runtime::execution::{ActionBatchOutcome, LocalBuyStop, PersistedActionRun};
             let saved = match session.engine.action_run(run) {
                 Some(active) => Some(active),
-                None => self.session_store.read::<PersistedActionRun>(id, "action", &run.0)?,
+                None => self.session_store.read::<PersistedActionRun>(id, "action", &run.0),
             };
             if let Some(PersistedActionRun {
                 run_id, actions, local_buy_stop: Some(stop),
@@ -1543,7 +1606,7 @@ impl RuntimeService {
                 }
             }
         }
-        let last: Option<Dispatch> = self.session_store.read(id, "last", &run.0)?;
+        let last: Option<Dispatch> = self.session_store.read(id, "last", &run.0);
         let Some(effect) = unknown
             .as_ref()
             .or(confirmed.as_ref())
@@ -1562,7 +1625,7 @@ impl RuntimeService {
         {
             progress.transfer = Some(intent.clone());
         }
-        let frame = self.session_store.proof(id, effect)?;
+        let frame = self.session_store.proof(id, effect);
         if let Some(frame) = &frame {
             progress.native_success = if effect.action.action.is_shipment() {
                 effect.shipment_proof(session.bot_id.as_ref(), frame)
@@ -1612,7 +1675,7 @@ impl RuntimeService {
         Ok(progress)
     }
     pub async fn persisted_session_records(&self) -> Vec<PersistedRuntimeSession> {
-        let mut records = self.session_store.records(None).await;
+        let mut records = self.session_store.records().await;
         records.sort_by_key(|record| record.created_utc);
         records
     }
@@ -1622,20 +1685,14 @@ impl RuntimeService {
         let session = handle.lock().await;
         self.session_store.commit(id, &session)
     }
+
+    /// Write the full roster, including status lines, in one atomic save.
     pub async fn persist_sessions(&self, context: &'static str) -> Result<(), SdkError> {
-        let mut result = Ok(());
-        let ids: Vec<_> = self.sessions.read().keys().copied().collect();
-        for id in ids {
-            if let Err(err) = self.persist_required(id).await {
-                self.session_store
-                    .persistence_telemetry
-                    .save_failures
-                    .fetch_add(1, Ordering::Relaxed);
-                warn!(%id,%err,context,"session checkpoint failed");
-                result = Err(err);
-            }
-        }
-        result
+        let records = self.session_store.records().await;
+        self.session_store.roster.lock().extend(records.into_iter().map(|r| (r.id, r)));
+        self.session_store.flush().inspect_err(|err| {
+            warn!(%err, context, "session roster write failed");
+        })
     }
 
     /// Restore the persisted session roster. Every restored bot starts idle.
@@ -1658,6 +1715,7 @@ impl RuntimeService {
             }
         };
 
+        self.session_store.seed_roster(records.iter().cloned());
         if records.is_empty() {
             info!(
                 path = %self.session_state_path.display(),
@@ -1873,78 +1931,21 @@ impl RuntimeService {
 }
 
 impl RuntimeService {
+    /// Readiness check: the roster loads and its directory is writable.
     pub(crate) fn validate_journals(&self) -> io::Result<()> {
         let path = &self.options.session_state_path;
         if path.try_exists()? && fs::read(path)?.iter().all(u8::is_ascii_whitespace) {
             return Err(io::Error::other("empty session store"));
         }
         load_runtime_sessions(path)?;
-        for extension in ["lanes", "receipts"] {
-            let dir = path.with_extension(extension);
-            fs::create_dir_all(&dir)?;
-            let probe = dir.join(format!("{}.tmp", Uuid::new_v4()));
-            fs::File::create_new(&probe)?;
-            fs::remove_file(probe)?;
-            for entry in fs::read_dir(dir)? {
-                let file = entry?.path();
-                if file.extension().is_some_and(|v| v == "tmp") {
-                    continue;
-                }
-                if file.extension().is_none_or(|v| v != "json") {
-                    return Err(io::Error::other("unexpected journal file"));
-                }
-                if extension == "lanes" {
-                    continue;
-                }
-                let stem = file
-                    .file_stem()
-                    .and_then(|v| v.to_str())
-                    .ok_or(io::Error::other("invalid receipt"))?;
-                let (name, hash) = stem
-                    .rsplit_once('-')
-                    .ok_or(io::Error::other("invalid receipt"))?;
-                if hash.len() != 64
-                    || !hash.bytes().all(|v| v.is_ascii_hexdigit())
-                    || name
-                        .get(..36)
-                        .and_then(|v| Uuid::parse_str(v).ok())
-                        .is_none()
-                {
-                    return Err(io::Error::other("invalid receipt identity"));
-                }
-                let bytes = fs::read(file.as_path())?;
-                let key = match name.get(37..) {
-                    Some("action") => {
-                        serde_json::from_slice::<prayer_runtime::execution::PersistedActionRun>(
-                            &bytes,
-                        )?
-                        .run_id
-                        .0
-                    }
-                    Some("jump-step") => {
-                        serde_json::from_slice::<Dispatch>(&bytes)?.request_id.to_string()
-                    }
-                    Some("wire") => {
-                        serde_json::from_slice::<spacemolt_lib_rs::protocol::RawFrame>(&bytes)?
-                            .request_id
-                            .ok_or(io::Error::other("missing request"))?
-                    }
-                    Some("last" | "uncertain" | "confirmed" | "refused") => {
-                        let effect = serde_json::from_slice::<Dispatch>(&bytes)?;
-                        queue_owner_run_id(
-                            &effect.claim.ok_or(io::Error::other("missing claim"))?.owner,
-                        )
-                        .0
-                    }
-                    _ => return Err(io::Error::other("invalid journal kind")),
-                };
-                use sha2::{Digest, Sha256};
-                if key.trim().is_empty() || format!("{:x}", Sha256::digest(key)) != hash {
-                    return Err(io::Error::other("incorrect receipt identity"));
-                }
-            }
-        }
-        Ok(())
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(dir)?;
+        let probe = dir.join(format!(".{}.probe", Uuid::new_v4()));
+        fs::File::create_new(&probe)?;
+        fs::remove_file(probe)
     }
 }
 

@@ -402,82 +402,7 @@ async fn facility_job_add_interrupted_after_send_never_replays() {
 }
 
 #[tokio::test]
-async fn facility_job_add_checkpoint_failure_releases_lane_without_sending() {
-    let (sdk, bot, _id, socket) = script_bot().await;
-    std::fs::create_dir_all(
-        sdk.service()
-            .options
-            .session_state_path
-            .with_extension("lanes")
-            .join(format!("{_id}.tmp")),
-    )
-    .unwrap();
-    let result = bot.start_actions([facility_action()]).await;
-    assert!(
-        matches!(result,Err(crate::SdkError::InvalidRuntimeState(message)) if message.contains("checkpoint failed"))
-    );
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    assert!(!socket.sent().iter().any(|r| r.action == "job_add"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn hundred_independent_lane_writes_do_not_copy_history() {
-    let sdk = Arc::new(isolated_sdk());
-    let service = sdk.service();
-    let path = service.options.session_state_path.clone();
-    let mut ids = Vec::new();
-    for _ in 0..100 {
-        let id = service.create_session();
-        service
-            .session_store
-            .archive(id, "sample", "cold", &"x".repeat(65536))
-            .unwrap();
-        ids.push(id);
-    }
-    let start = Instant::now();
-    let mut tasks = tokio::task::JoinSet::new();
-    for id in ids {
-        let sdk = sdk.clone();
-        tasks.spawn(async move {
-            let now = Instant::now();
-            let service = sdk.service();
-            let run = prayer_actions::RunId(id.to_string());
-            let claim = service
-                .try_acquire_action_lane(id, run.clone())
-                .await
-                .unwrap();
-            service
-                .submit_action_batch(
-                    id,
-                    &claim,
-                    crate::action_envelopes(&run, vec![Action::Wait { ticks: 0 }]),
-                )
-                .await
-                .unwrap();
-            now.elapsed()
-        });
-    }
-    let mut times = Vec::new();
-    while let Some(t) = tasks.join_next().await {
-        times.push(t.unwrap());
-    }
-    times.sort();
-    let elapsed = start.elapsed();
-    let files = std::fs::read_dir(path.with_extension("lanes"))
-        .unwrap()
-        .map(|e| e.unwrap().metadata().unwrap().len())
-        .collect::<Vec<_>>();
-    assert_eq!(files.len(), 100);
-    assert!(files.iter().all(|n| *n < 65536));
-    assert_eq!(
-        super::super::load_runtime_sessions(&path).unwrap().len(),
-        100
-    );
-    eprintln!("100 pilots, 200 commits, cold bytes 6553600, final bytes {}, p50 {:?}, p95 {:?}, max {:?}, total {:?}",files.iter().sum::<u64>(),times[49],times[94],times[99],elapsed);
-}
-
-#[tokio::test]
-async fn cold_displaced_actions_keep_original_receipts() {
+async fn displaced_actions_keep_original_receipts_in_process() {
     let (sdk, bot, _, socket) = script_bot().await;
     let batch = bot
         .start_actions([Action::Wait { ticks: 0 }])
@@ -497,23 +422,7 @@ async fn cold_displaced_actions_keep_original_receipts() {
         .await
         .unwrap();
     second.wait().await.unwrap();
-    let restored = PrayerSdk::new(
-        PrayerSdkOptions::new(
-            Arc::new(crate::SpacemoltClient::default()),
-            "http://example.invalid",
-        )
-        .with_state_directory(sdk.service().options.session_state_path.parent().unwrap()),
-    );
-    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
-    restored
-        .service()
-        .restore_persisted_session(record)
-        .await
-        .unwrap();
-    let cold = restored.bot("test").await.unwrap();
+    let cold = sdk.bot("test").await.unwrap();
     assert_eq!(
         cold.action_run(batch.id().clone())
             .await
@@ -1712,4 +1621,101 @@ async fn immediate_buy_uses_current_depth_and_checkpoints_local_stops() {
             assert!(proof.request_id.is_none());
         }
     }
+}
+
+/// An upgraded host may hold its only roster copy in per-session legacy
+/// `.lanes/*.json` checkpoints, including bricking `hold`/`pending_write`
+/// fields and in-flight execution. Every bot must come back, idle.
+#[tokio::test]
+async fn legacy_lane_checkpoints_migrate_every_bot_idle() {
+    use serde_json::json;
+    let directory = std::env::temp_dir().join(format!("roster-migration-{}", Uuid::new_v4()));
+    let path = directory.join("sessions.json");
+    let lanes = path.with_extension("lanes");
+    std::fs::create_dir_all(&lanes).unwrap();
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let row = |id: Uuid, label: &str, bot: &str, updated: &str| {
+        json!({
+            "id": id, "label": label, "bot_id": bot,
+            "created_utc": "2026-01-01T00:00:00Z", "last_updated_utc": updated,
+            "spacemolt_account_selector": bot, "spacemolt_base_url": "https://game.example",
+        })
+    };
+    let in_flight = |mut v: Value| {
+        let held = json!({"request_id": Uuid::new_v4(), "operation": "spacemolt_storage/deposit"});
+        v["hold"] = held.clone();
+        v["dispatch"] = held;
+        v["pending_write"] = json!({"action": "spacemolt_storage/deposit", "payload": {"quantity": 2}});
+        v["execution"] = json!({"scheduler": {"claim": {"owner": "x"}, "running": {}, "pending": [{}]},
+            "action_run": {"run_id": "stale", "actions": []}, "active_continuation": {"opaque": true}});
+        v
+    };
+    // a: roster file is older than its lane; c: roster file is newer.
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({"session_schema_version": 3, "sessions": [
+            row(a, "alpha-old", "pilot-a", "2026-01-02T00:00:00Z"),
+            row(c, "gamma", "pilot-c", "2026-01-05T00:00:00Z"),
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    for (id, value) in [
+        (a, in_flight(row(a, "alpha", "pilot-a", "2026-01-03T00:00:00Z"))),
+        (b, in_flight(row(b, "beta", "pilot-b", "2026-01-03T00:00:00Z"))),
+        (c, in_flight(row(c, "gamma-stale", "pilot-c", "2026-01-04T00:00:00Z"))),
+    ] {
+        std::fs::write(lanes.join(format!("{id}.json")), serde_json::to_vec(&value).unwrap())
+            .unwrap();
+    }
+    std::fs::write(lanes.join(format!("{}.json", Uuid::new_v4())), b"{truncated").unwrap();
+
+    let mut options = PrayerSdkOptions::new(
+        Arc::new(crate::SpacemoltClient::default()),
+        "http://example.invalid",
+    )
+    .with_state_directory(&directory);
+    options.runtime.session_state_path = path.clone();
+    let sdk = PrayerSdk::new(options);
+    let service = sdk.service().clone();
+    service.validate_journals().unwrap();
+    service.clone().restore_persisted_sessions_on_startup().await.unwrap();
+
+    let mut labels = Vec::new();
+    for id in [a, b, c] {
+        let handle = service.get_session(id).await.unwrap();
+        let session = handle.lock().await;
+        let lane = session.engine.scheduler_snapshot();
+        assert!(session.dispatch.is_none(), "{id}");
+        assert!(lane.claim.is_none() && lane.running.is_none() && lane.pending.is_empty());
+        assert!(!session.engine.has_unfinished_action_run());
+        assert_eq!(session.spacemolt_base_url.as_deref(), Some("https://game.example"));
+        labels.push(session.label.clone());
+    }
+    assert_eq!(labels, ["alpha", "beta", "gamma"]);
+    service
+        .try_acquire_action_lane(b, prayer_actions::RunId("after-upgrade".into()))
+        .await
+        .unwrap();
+
+    // The merged roster is now in the roster file alone, without in-flight
+    // fields, and the legacy directory is left for rollback.
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let sessions = saved["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 3);
+    for row in sessions {
+        for field in ["hold", "dispatch", "pending_write", "execution"] {
+            assert!(row.get(field).is_none(), "{field}");
+        }
+    }
+    std::fs::remove_dir_all(&lanes).unwrap();
+    let mut reloaded = super::super::load_runtime_sessions(&path)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.label)
+        .collect::<Vec<_>>();
+    reloaded.sort();
+    assert_eq!(reloaded, ["alpha", "beta", "gamma"]);
+    assert!(!path.with_extension("receipts").exists());
+    let _ = std::fs::remove_dir_all(directory);
 }

@@ -1,6 +1,6 @@
 //! Native action results group deposits and withdrawals under "storage".
 //! Bind that envelope to the original dispatch before trusting any delta.
-use super::persistence::{load_runtime_sessions, Dispatch, SessionStore};
+use super::persistence::{Dispatch, SessionStore};
 use prayer_actions::{Action, TransferEndpoint as Endpoint, TransferSubject};
 use serde_json::{json, Value};
 use spacemolt_lib_rs::protocol::RawFrame;
@@ -16,7 +16,7 @@ impl SessionStore {
         {
             return None;
         }
-        let records = load_runtime_sessions(&self.session_state_path).ok()?;
+        let records: Vec<_> = self.roster.lock().values().cloned().collect();
         let mut candidates = records.iter().filter(|row| {
             row.bot_id.as_deref() == Some(target)
                 || row
