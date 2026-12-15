@@ -269,7 +269,6 @@ impl IntoResponse for V1Error {
         let body = V1ErrorEnvelope {
             error: V1ErrorDetail {
                 disposition: match code {
-                    "unresolved_effect" => prayer_sdk::Disposition::Reconcile,
                     "lane_busy" => prayer_sdk::Disposition::WaitForOwner,
                     _ if retryable => prayer_sdk::Disposition::RetrySameKey,
                     _ => prayer_sdk::Disposition::Stop,
@@ -293,13 +292,6 @@ impl IntoResponse for V1Error {
 fn map_sdk_error(error: SdkError) -> (StatusCode, &'static str, String, bool, Option<Value>) {
     let message = error.to_string();
     match error {
-        SdkError::UnresolvedEffect => (
-            StatusCode::CONFLICT,
-            "unresolved_effect",
-            message,
-            false,
-            None,
-        ),
         SdkError::BotNotFound { .. } => {
             (StatusCode::NOT_FOUND, "bot_not_found", message, false, None)
         }

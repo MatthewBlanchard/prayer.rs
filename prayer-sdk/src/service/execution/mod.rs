@@ -907,7 +907,7 @@ impl RuntimeService {
         // Publish the rejection with the lane release. A replacement run can
         // take the lane as soon as this lock drops.
         let receipt_write = if uncertain {
-            self.session_store.quarantine(id, &mut session)
+            self.session_store.mark_uncertain(id, &mut session)
         } else if let Some(effect) = session.dispatch.take() {
             if let Some(claim) = &effect.claim {
                 if (result.completed && session.engine.terminal_action_run().is_some())
@@ -976,8 +976,7 @@ impl RuntimeService {
             error: step_error,
         };
         if let Err(error) = receipt_write.and_then(|_| self.session_store.commit(id, &session)) {
-            if let Some((effect, cursor)) = fence {
-                session.hold = Some(effect);
+            if let Some((_effect, cursor)) = fence {
                 session.engine.restore_execution_checkpoint(cursor)?;
                 session
                     .engine

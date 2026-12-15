@@ -59,17 +59,6 @@ async fn fresh_idle_merges_waiters_and_publishes_exact_version() {
     assert_eq!(socket.sent().len(), 1);
 }
 #[tokio::test]
-async fn fresh_idle_rejects_hold_without_wire() {
-    let (s, id, socket) = setup().await;
-    let session = s.get_session(id).await.unwrap();
-    session.lock().await.pending_write = Some(json!({}));
-    assert_eq!(
-        s.fresh_idle(id, "pilot").await.unwrap_err(),
-        FreshError::Conflict
-    );
-    assert!(socket.sent().is_empty());
-}
-#[tokio::test]
 async fn fresh_idle_rejects_races_and_incomplete_status_without_stamp() {
     for case in [
         "pilot",
@@ -77,7 +66,6 @@ async fn fresh_idle_rejects_races_and_incomplete_status_without_stamp() {
         "queue",
         "movement",
         "missing",
-        "hold",
         "delta",
         "replacement",
         "version",
@@ -106,7 +94,6 @@ async fn fresh_idle_rejects_races_and_incomplete_status_without_stamp() {
                 "wrong_balance" => v["credits"] = json!(99),
                 "malformed_tick" => v["tick"] = json!("late"),
                 "expired_tick" => v["tick"] = json!(3),
-                "hold" => session.lock().await.pending_write = Some(json!({})),
                 "replacement" => {
                     session.lock().await.spacemolt_account =
                         Some(seeded_test_account(sample()).await)

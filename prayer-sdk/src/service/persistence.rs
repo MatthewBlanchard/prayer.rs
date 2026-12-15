@@ -1,5 +1,3 @@
-#[path = "jump_arrival.rs"]
-mod jump_arrival;
 use super::knowledge::WorldState;
 use super::sessions::SessionHandle;
 use super::*;
@@ -629,16 +627,9 @@ impl Dispatch {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// Durable roster entry. Legacy files may still carry `dispatch`, `hold`,
+/// `pending_write` or other in-flight fields; serde drops them on load.
 pub struct PersistedRuntimeSession {
-    #[serde(default)]
-    pub(super) dispatch: Option<Dispatch>,
-    #[serde(default)]
-    pub(super) hold: Option<Dispatch>,
-    // An imported, unacknowledged write may predate typed dispatch records.
-    // Preserve it opaquely until the exact effect has been reconciled.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) pending_write: Option<serde_json::Value>,
-
     pub id: Uuid,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1348,10 +1339,6 @@ impl SessionStore {
 
     fn record(id: Uuid, session: &SessionHandle) -> Result<PersistedRuntimeSession, SdkError> {
         Ok(PersistedRuntimeSession {
-            dispatch: session.dispatch.clone(),
-            hold: session.hold.clone(),
-            pending_write: session.pending_write.clone(),
-
             id,
             label: session.label.clone(),
             bot_id: session.bot_id.as_ref().map(ToString::to_string),
@@ -1434,10 +1421,6 @@ impl SessionStore {
         if &session.engine.normal_lane_claim() != claim {
             return Ok(None);
         }
-        self.reconcile(id, &mut session)?;
-        if session.hold.is_some() || session.pending_write.is_some() {
-            return Err(checkpoint_error("unresolved effect on this account"));
-        }
         let snapshot = session.engine.scheduler_snapshot();
         let action = snapshot
             .running
@@ -1483,22 +1466,6 @@ impl SessionStore {
             if let Some(store) = store.upgrade() {
                 if let Err(error) = store.archive(id, "wire", &request.to_string(), frame) {
                     warn!(%id,%error,"cannot persist native receipt");
-                } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    runtime.spawn(async move {
-                        let handle = store.sessions.read().get(&id).cloned();
-                        if let Some(handle) = handle {
-                            let mut session = handle.lock().await;
-                            if session
-                                .hold
-                                .as_ref()
-                                .is_some_and(|e| e.request_id == request)
-                            {
-                                if let Err(err) = store.reconcile(id, &mut session) {
-                                    warn!(%id,%err,"receipt remains held")
-                                }
-                            }
-                        }
-                    });
                 }
             }
         })
@@ -1519,114 +1486,17 @@ impl SessionStore {
         Ok(frame)
     }
 
-    pub(super) fn quarantine(&self, id: Uuid, session: &mut SessionHandle) -> Result<(), SdkError> {
+    /// Record an in-flight mutation whose outcome is unknown. This never
+    /// blocks the lane: the run fails, progress reports `unknown_effect`, and
+    /// a late upstream receipt can still settle the reported outcome.
+    pub(super) fn mark_uncertain(&self, id: Uuid, session: &mut SessionHandle) -> Result<(), SdkError> {
         if let Some(effect) = session.dispatch.take() {
-            session.hold = Some(effect.clone());
             if let Some(claim) = &effect.claim {
-                self.archive(
-                    id,
-                    "uncertain",
-                    &queue_owner_run_id(&claim.owner).0,
-                    &effect,
-                )?;
+                self.archive(id, "uncertain", &queue_owner_run_id(&claim.owner).0, &effect)?;
             }
         }
         Ok(())
     }
-
-    pub(super) fn reconcile(&self, id: Uuid, session: &mut SessionHandle) -> Result<(), SdkError> {
-        let Some(effect) = session.hold.clone() else {
-            return Ok(());
-        };
-        let Some(claim) = effect.claim.as_ref() else {
-            return Ok(());
-        };
-        let run = queue_owner_run_id(&claim.owner);
-        if let Some(marker) = &session.pending_write {
-            // Older markers carry no request ID. Require both the complete
-            // command and its separately journaled dispatch before retiring one.
-            let expected =
-                serde_json::json!({"action": effect.operation, "payload": effect.arguments});
-            if marker != &expected
-                || session.dispatch.is_some()
-                || effect.player_id.is_none()
-                || effect.player_id != session.bot_id.as_ref().map(ToString::to_string)
-                || effect.index.is_none_or(|index| {
-                    session.engine.action_run(&run)
-                        .is_none_or(|r| r.actions.get(index) != Some(&effect.action))
-                })
-                || self.read::<serde_json::Value>(id, "uncertain", &run.0)?
-                    != Some(serde_json::to_value(&effect).map_err(checkpoint_error)?)
-            {
-                return Ok(());
-            }
-        }
-        let Some(frame) = self.proof(id, &effect)? else {
-            return Ok(());
-        };
-        let Some(success) = effect.transfer_proof(&frame).or_else(|| {
-            let index = effect.index?;
-            let current = session.engine.action_run(&run)?;
-            if current.actions.get(index) != Some(&effect.action) || session.dispatch.is_some() {
-                return None;
-            }
-            if effect.action.action.is_shipment() {
-                if current.actions.len() != 1 {
-                    return None;
-                }
-                return effect.shipment_proof(session.bot_id.as_ref(), &frame);
-            }
-            self.native_storage_receipt(&effect, session.bot_id.as_ref(), &frame)
-        }) else {
-            return Ok(());
-        };
-        let before = session.engine.execution_checkpoint()?;
-        if success {
-            if !session
-                .engine
-                .reconcile_final_receipt(&run, &effect.action)?
-                && !(frame
-                    .payload
-                    .as_ref()
-                    .is_some_and(|p| p["command"] == "storage")
-                    && super::storage_receipts::stopped_transfer_prefix(session, &effect, &run))
-            {
-                return Ok(());
-            }
-        } else {
-            let Some(current) = session.engine.action_run(&run) else {
-                return Ok(());
-            };
-            if current.outcome.is_none() {
-                session
-                    .engine
-                    .fail_action_run(if effect.action.action.is_shipment() {
-                        "Shipment refused by upstream".into()
-                    } else {
-                        "Transfer refused by upstream".into()
-                    })?;
-            }
-        }
-        if let Err(error) = self.archive(
-            id,
-            if success { "confirmed" } else { "refused" },
-            &run.0,
-            &effect,
-        ) {
-            session.engine.restore_execution_checkpoint(before)?;
-            return Err(error);
-        }
-        session.hold = None;
-        let marker = session.pending_write.take();
-        if let Err(err) = self.commit(id, session) {
-            session.pending_write = marker;
-            session.hold = Some(effect);
-            session.engine.restore_execution_checkpoint(before)?;
-            return Err(err);
-        }
-        Ok(())
-    }
-
 }
 
 impl RuntimeService {
@@ -1643,23 +1513,14 @@ impl RuntimeService {
                 .as_ref()
                 .is_some_and(|c| queue_owner_run_id(&c.owner) == *run)
         };
-        let hold = session.hold.as_ref().filter(matches);
         let confirmed: Option<Dispatch> = self.session_store.read(id, "confirmed", &run.0)?;
         let refused: Option<Dispatch> = self.session_store.read(id, "refused", &run.0)?;
-        let unknown: Option<Dispatch> = self.session_store.read(id, "uncertain", &run.0)?;
-        let mut progress = crate::RunProgress::new(
-            if hold.is_some()
-                || (session.pending_write.is_some() && session.engine.action_run(run).is_some())
-                || (unknown.is_some() && confirmed.is_none() && refused.is_none())
-            {
-                crate::ReceiptReason::UnknownEffect
-            } else {
-                reason
-            },
-        );
-        if progress.reason == crate::ReceiptReason::Rejected && hold.is_none()
-            && unknown.is_none() && session.pending_write.is_none()
-        {
+        let unknown: Option<Dispatch> = self
+            .session_store
+            .read(id, "uncertain", &run.0)?
+            .filter(|_| confirmed.is_none() && refused.is_none());
+        let mut progress = crate::RunProgress::new(reason);
+        if progress.reason == crate::ReceiptReason::Rejected && unknown.is_none() {
             use prayer_runtime::execution::{ActionBatchOutcome, LocalBuyStop, PersistedActionRun};
             let saved = match session.engine.action_run(run) {
                 Some(active) => Some(active),
@@ -1683,54 +1544,70 @@ impl RuntimeService {
             }
         }
         let last: Option<Dispatch> = self.session_store.read(id, "last", &run.0)?;
-        if let Some(effect) = hold
+        let Some(effect) = unknown
+            .as_ref()
             .or(confirmed.as_ref())
             .or(refused.as_ref())
-            .or(unknown.as_ref())
             .or(session.dispatch.as_ref().filter(matches))
             .or(last.as_ref())
+        else {
+            return Ok(progress);
+        };
+        progress.action_id = Some(effect.action.id.0.clone());
+        progress.action_index = effect.index;
+        progress.operation = Some(effect.operation.clone());
+        progress.request_id = Some(effect.request_id);
+        if let prayer_actions::Action::Transfer(intent)
+        | prayer_actions::Action::TransferAt { transfer: intent, .. } = &effect.action.action
         {
-            progress.action_id = Some(effect.action.id.0.clone());
-            progress.action_index = effect.index;
-            progress.operation = Some(effect.operation.clone());
-            progress.request_id = Some(effect.request_id);
-            if let prayer_actions::Action::Transfer(intent)
-                | prayer_actions::Action::TransferAt { transfer: intent, .. } = &effect.action.action
-            {
-                progress.transfer = Some(intent.clone());
+            progress.transfer = Some(intent.clone());
+        }
+        let frame = self.session_store.proof(id, effect)?;
+        if let Some(frame) = &frame {
+            progress.native_success = if effect.action.action.is_shipment() {
+                effect.shipment_proof(session.bot_id.as_ref(), frame)
+            } else {
+                effect.transfer_proof(frame).or_else(|| {
+                    self.session_store
+                        .native_storage_receipt(effect, session.bot_id.as_ref(), frame)
+                })
+            };
+            if effect.action.action.is_shipment() && progress.native_success == Some(true) {
+                progress.shipment_details = frame
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.pointer("/result/details"))
+                    .cloned();
             }
-            if hold.is_some() && session.pending_write.is_some() {
-                // The marker is still unresolved even if a wire row exists.
-                return Ok(progress);
+            if let Some(payload) = &frame.payload {
+                progress.tick = payload.get("tick").and_then(|v| v.as_u64());
+                progress.upstream_code = payload
+                    .get("code")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
             }
-            if let Some(frame) = self.session_store.proof(id, effect)? {
-                progress.native_success = effect.transfer_proof(&frame).or_else(|| {
-                    self.session_store.native_storage_receipt(
-                        effect,
-                        session.bot_id.as_ref(),
-                        &frame,
-                    )
-                });
-                if effect.action.action.is_shipment() {
-                    progress.native_success = effect.shipment_proof(session.bot_id.as_ref(), &frame);
-                    if progress.native_success == Some(true) {
-                        progress.shipment_details = frame.payload.as_ref()
-                            .and_then(|p| p.pointer("/result/details")).cloned();
-                    }
-                }
-                if progress.native_success == Some(false)
-                    && progress.reason == crate::ReceiptReason::Rejected
-                {
-                    progress.reason = crate::ReceiptReason::Refused;
-                }
-                if let Some(payload) = frame.payload {
-                    progress.tick = payload.get("tick").and_then(|v| v.as_u64());
-                    progress.upstream_code = payload
-                        .get("code")
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
-                }
-            }
+        }
+        // An unconfirmed mutation is reported, never held. A late receipt
+        // settles the report; otherwise callers must look before retrying.
+        if unknown.is_some() {
+            // Only the final step of a batch can complete the whole run.
+            let final_step = effect.index.is_some_and(|index| {
+                session
+                    .engine
+                    .action_run(run)
+                    .is_some_and(|r| r.run_id == *run && index + 1 == r.actions.len())
+            });
+            let native = progress.native_success;
+            progress = progress.with_reason(match native {
+                Some(true) if final_step => crate::ReceiptReason::Confirmed,
+                Some(true) => crate::ReceiptReason::Rejected,
+                Some(false) => crate::ReceiptReason::Refused,
+                None => crate::ReceiptReason::UnknownEffect,
+            });
+        } else if progress.native_success == Some(false)
+            && progress.reason == crate::ReceiptReason::Rejected
+        {
+            progress.reason = crate::ReceiptReason::Refused;
         }
         Ok(progress)
     }
@@ -1761,7 +1638,7 @@ impl RuntimeService {
         result
     }
 
-    /// Restore persisted runtime sessions and kick non-halted scripts once.
+    /// Restore the persisted session roster. Every restored bot starts idle.
     pub async fn restore_persisted_sessions_on_startup(self: Arc<Self>) -> Result<(), SdkError> {
         let records = match load_runtime_sessions(&self.session_state_path) {
             Ok(records) => records,
@@ -1781,7 +1658,6 @@ impl RuntimeService {
             }
         };
 
-        let mut startup_runs = Vec::new();
         if records.is_empty() {
             info!(
                 path = %self.session_state_path.display(),
@@ -1815,8 +1691,7 @@ impl RuntimeService {
 
                 match self.restore_persisted_session(record).await {
                     Ok(Some(id)) => {
-                        info!(%id, "startup session hydration: restored automation awaiting live account reconciliation");
-                        startup_runs.push(id);
+                        info!(%id, "startup session hydration: restored idle session");
                     }
                     Ok(None) => {
                         info!(
@@ -1876,87 +1751,11 @@ impl RuntimeService {
             Arc::clone(&self).spawn_canonical_data_hydration();
         }
 
-        for id in startup_runs {
-            self.resume_attached_runner(id).await?;
-        }
-
         let _ = self.persist_sessions("after startup account reconciliation")
             .await;
 
         info!("startup session hydration: complete");
         Ok(())
-    }
-
-    pub(super) async fn resume_attached_runner(
-        self: &Arc<Self>,
-        id: Uuid,
-    ) -> Result<bool, SdkError> {
-        let handle = self.get_session(id).await?;
-        let _guard = self.admission_guard(id).await?;
-        let (expected, account, arrival) = {
-            let s = handle.lock().await;
-            let Some(expected) = s.restored_runner.clone() else {
-                return Ok(false);
-            };
-            let arrival = self.session_store.arrived_jump(id, &s);
-            if self.is_shutting_down()
-                || s.dispatch.is_some()
-                || s.pending_write.is_some()
-                || (s.hold.is_some() && arrival.is_none())
-                || self.active_script_runs.lock().contains_key(&id)
-                || ((!self.options.local_auth_bypass || arrival.is_some())
-                    && !s.spacemolt_account.as_ref().is_some_and(Account::ready))
-                || serde_json::to_value(s.engine.execution_checkpoint()?).map_err(checkpoint_error)?
-                    != expected
-            {
-                return Ok(false);
-            }
-            (expected, s.spacemolt_account.clone(), arrival)
-        };
-        if let Some(step) = &arrival {
-            let Some(account) = &account else { return Ok(false) };
-            let Ok(Ok(reply)) = tokio::time::timeout(
-                Duration::from_secs(15),
-                account.commands().spacemolt().get_status(),
-            ).await else { return Ok(false) };
-            if !reply.into_typed().is_ok_and(|status| step.observed(&status)) {
-                return Ok(false);
-            }
-        }
-        if !self.clone().prepare_restored_session_for_resume(id).await {
-            return Ok(false);
-        }
-        let mut s = handle.lock().await;
-        if self.is_shutting_down()
-            || s.restored_runner.as_ref() != Some(&expected)
-            || s.dispatch.is_some()
-            || s.pending_write.is_some()
-            || s.hold.is_some() != arrival.is_some()
-            || self.session_store.arrived_jump(id, &s) != arrival
-            || self.active_script_runs.lock().contains_key(&id)
-            || account.as_ref().is_some_and(|a| !a.ready()
-                || !s.spacemolt_account.as_ref().is_some_and(|b| a.same_handle(b)))
-            || serde_json::to_value(s.engine.execution_checkpoint()?).map_err(checkpoint_error)?
-                != expected
-        {
-            return Ok(false);
-        }
-        if let Some(step) = arrival {
-            if !step.projected(&s) {
-                return Ok(false);
-            }
-            self.session_store.finish_jump(id, &mut s, &step)?;
-        }
-        let origin = if s.engine.has_unfinished_action_run() {
-            "sdk action restore"
-        } else {
-            "startup restore"
-        };
-        let guard = self.begin_script_run_locked(id, origin, &handle, &mut s)?;
-        s.restored_runner = None;
-        drop(s);
-        self.spawn_registered_runner(id, origin, guard);
-        Ok(true)
     }
 
     pub async fn connect_owned_spacemolt_accounts_on_startup(
@@ -1971,8 +1770,7 @@ impl RuntimeService {
         let mut attached_ids = HashSet::new();
         for handle in handles {
             let session = handle.lock().await;
-            if session.restored_runner.is_none()
-                && session
+            if session
                     .spacemolt_account
                     .as_ref()
                     .is_some_and(Account::ready)
@@ -2021,11 +1819,7 @@ impl RuntimeService {
                     let refresh_limit = Arc::clone(&refresh_limit);
                     refreshes.spawn(async move {
                         let _permit = refresh_limit.acquire_owned().await.expect("semaphore open");
-                        let result = service.refresh_state(id).await;
-                        if let Err(e) = service.resume_attached_runner(id).await {
-                            return (id, Err(e));
-                        }
-                        (id, result)
+                        (id, service.refresh_state(id).await)
                     });
                 }
                 info!(
@@ -2075,20 +1869,6 @@ impl RuntimeService {
             "startup owned account connect: runtime sessions installed"
         );
         Ok(())
-    }
-
-    pub async fn prepare_restored_session_for_resume(self: Arc<Self>, id: Uuid) -> bool {
-        info!(%id, "startup session hydration: refreshing restored session state");
-        if let Err(err) = self.refresh_state(id).await {
-            warn!(%id, error = %err, "startup restored session refresh failed");
-            return false;
-        } else {
-            info!(
-                id = %id,
-                "startup session hydration: state refresh complete"
-            );
-        }
-        true
     }
 }
 

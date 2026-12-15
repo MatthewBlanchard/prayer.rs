@@ -100,24 +100,23 @@ checkpoint. Superseded or held queues cannot resume this way. Use Tokio's
 multithread runtime so synchronous checkpoints can yield the worker to
 other lanes. Single-thread runtimes still block during filesystem commits.
 
-A mutation is fenced before transport dispatch. The request UUID correlates
-native evidence. SpaceMolt does not promise deduplication of a new command
-using that UUID. A crash between the fence and send can therefore leave a
-hold even if nothing happened. Uncertain results never authorize resubmission.
-The host can promote a final, matching normal transfer using a validated native
-receipt. A confirmed refusal is distinct from missing proof. Partial batches,
-interrupts, unsupported results, missing evidence and conflicts stay unresolved
-when safe completion cannot be established. A durable hold blocks further
-mutations on the affected account. Inspect the original receipt and reconcile
-with authoritative evidence before releasing custody or making a new intent.
-Balances and prose alone cannot establish which command took effect.
+A mutation is recorded in memory before transport dispatch. The request UUID
+correlates native evidence. SpaceMolt does not promise deduplication of a new
+command using that UUID. When the result is ambiguous (lost reply, network
+error, `action_pending`, cancellation or halt mid-send) the run fails and its
+progress reports `unknown_effect` with disposition `reconcile`. Nothing is
+held: the bot's lane is released immediately and new work is admitted. A late
+native receipt for the same request settles the report to `confirmed`,
+`refused`, or (for a non-final batch step) a stopped run with
+`nativeSuccess: true`. Callers must check authoritative game state before
+resubmitting an intent whose outcome was unknown.
 
 Confirmation checks the typed intent, operation, endpoints, subject and
 quantities. Supported proof includes personal and faction item movements,
 faction credits, player gifts with exact station, source and recipient, and
 complete bulk results with a target and one successful line per requested
 item. Unsupported shapes, ambiguous all-cargo transfers and contradictory
-proof stay on hold. Refusal requires a recognized rejection code.
+proof stay `unknown_effect`. Refusal requires a recognized rejection code.
 
 A one-line item list uses scalar evidence. An action result can include
 typed player, ship, cargo and credit changes beside its details. Conflicting
@@ -141,7 +140,7 @@ administrative writer and retain the complete directory.
 Use `progress.reason`, `disposition`, `requestId`, `actionId`, `actionIndex`,
 `operation`, `tick`, `upstreamCode` and `interrupt` for monitoring. `transfer`
 describes the intent. `nativeSuccess` reports the validated native result.
-An unresolved disposition takes precedence over a terminal local failure.
+An `unknown_effect` disposition takes precedence over a terminal local failure.
 Read the same run again after a late receipt. Status callbacks coalesce
 unchanged observations. Retryable transport failures use bounded backoff on
 reads and keyed admissions. Cancellation and registration never
@@ -254,7 +253,7 @@ listener and temporary state. It needs no game login.
 ```sh
 (cd prayer-sdk-ts && npm run build)
 cargo test --workspace --lib compiled_recovery_drill -- --ignored --nocapture
-cargo test --workspace --lib -- revision_swap hundred_independent restart_at_dispatch delayed_native --nocapture
+cargo test --workspace --lib -- revision_swap hundred_independent in_flight_dispatch delayed_native --nocapture
 cargo test --workspace -- --include-ignored
 (cd prayer-sdk-ts && npm test)
 (cd prayer-sdk-py && python -m pytest)

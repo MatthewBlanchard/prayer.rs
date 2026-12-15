@@ -28,10 +28,7 @@ impl RuntimeService {
             || s.bot_id.as_ref().map(|b| b.as_str()) != Some(bot)
             || s.actor.observed.player.id.as_deref() != Some(bot)
             || s.dispatch.is_some()
-            || s.hold.is_some()
-            || s.pending_write.is_some()
             || s.active_movement_id.is_some()
-            || s.restored_runner.is_some()
             || s.actor.observed.location.in_transit == Some(true)
             || s.actor.observed.in_battle
             || s.combat.status.battle.is_some()

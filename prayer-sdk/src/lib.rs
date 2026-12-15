@@ -139,13 +139,21 @@ pub struct RunProgress {
     pub native_success: Option<bool>,
 }
 impl RunProgress {
-    fn new(reason: ReceiptReason) -> Self {
-        let disposition = match reason {
+    fn disposition(reason: ReceiptReason) -> Disposition {
+        match reason {
             ReceiptReason::InProgress => Disposition::AwaitReceipt,
             ReceiptReason::Confirmed => Disposition::Complete,
             ReceiptReason::UnknownEffect => Disposition::Reconcile,
             _ => Disposition::Stop,
-        };
+        }
+    }
+    fn with_reason(mut self, reason: ReceiptReason) -> Self {
+        self.reason = reason;
+        self.disposition = Self::disposition(reason);
+        self
+    }
+    fn new(reason: ReceiptReason) -> Self {
+        let disposition = Self::disposition(reason);
         Self {
             reason,
             disposition,
@@ -510,8 +518,6 @@ impl From<BotId> for BotSelector {
 /// Transport-neutral SDK failure.
 #[derive(Debug, Error)]
 pub enum SdkError {
-    #[error("an unresolved mutation holds this account")]
-    UnresolvedEffect,
     #[error("no stable idle eligible market owner")]
     MarketOwnerUnavailable,
     #[error("invalid upstream item book")]
