@@ -3979,6 +3979,37 @@
         ],
         "type": "object"
       },
+      "ChatDelta": {
+        "description": "Keyed changes since `base_version`: replace `upsert` entries, delete `remove` keys.",
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upsert": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ChatMessageData"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "remove",
+          "upsert"
+        ],
+        "type": "object"
+      },
       "ChatMessageData": {
         "description": "Canonical cached chat record independent of the upstream transport schema.",
         "properties": {
@@ -4881,6 +4912,34 @@
           "quantity",
           "remaining",
           "side"
+        ],
+        "type": "object"
+      },
+      "FacilitiesDelta": {
+        "description": "Keyed changes since `base_version`: replace `upsert` entries, delete `remove` keys.",
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upsert": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PoiFacilitiesSnapshot"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "remove",
+          "upsert"
         ],
         "type": "object"
       },
@@ -8238,6 +8297,34 @@
         ],
         "type": "string"
       },
+      "FactionDelta": {
+        "description": "Keyed changes since `base_version`: replace `upsert` entries, delete `remove` keys.",
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upsert": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FactionSnapshotData"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "remove",
+          "upsert"
+        ],
+        "type": "object"
+      },
       "FactionMemberData": {
         "properties": {
           "online": {
@@ -8531,6 +8618,34 @@
         },
         "required": [
           "targets"
+        ],
+        "type": "object"
+      },
+      "FleetDelta": {
+        "description": "Keyed changes since `base_version`: replace `upsert` entries, delete `remove` keys.",
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upsert": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FleetEntry"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "remove",
+          "upsert"
         ],
         "type": "object"
       },
@@ -9665,6 +9780,48 @@
           "name",
           "type",
           "type_id"
+        ],
+        "type": "object"
+      },
+      "MapDelta": {
+        "description": "Map changes since `base_version`, keyed by system and known-POI id.",
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "knownPois": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeGalaxyKnownPoiInfoDto"
+            },
+            "type": "array"
+          },
+          "removeKnownPois": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "removeSystems": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "systems": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeGalaxySystemInfoDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "knownPois",
+          "removeKnownPois",
+          "removeSystems",
+          "systems"
         ],
         "type": "object"
       },
@@ -15353,6 +15510,16 @@
               }
             ]
           },
+          "fleetDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FleetDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "versions": {
             "$ref": "#/components/schemas/StateVersions"
           },
@@ -15680,6 +15847,7 @@
         "type": "object"
       },
       "StationMarketDelta": {
+        "description": "Keyed changes since `base_version`: replace `upsert` entries, delete `remove` keys.",
         "properties": {
           "baseVersion": {
             "format": "uint64",
@@ -18209,6 +18377,16 @@
               "null"
             ]
           },
+          "chatMessagesBySessionDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "facilitiesByPoi": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PoiFacilitiesSnapshot"
@@ -18218,6 +18396,16 @@
               "null"
             ]
           },
+          "facilitiesByPoiDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FacilitiesDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "factionBySession": {
             "additionalProperties": {
               "$ref": "#/components/schemas/FactionSnapshotData"
@@ -18225,6 +18413,16 @@
             "type": [
               "object",
               "null"
+            ]
+          },
+          "factionBySessionDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FactionDelta"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "factionStorageByFactionPoi": {
@@ -18247,6 +18445,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/GalaxyMap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mapDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MapDelta"
               },
               {
                 "type": "null"
@@ -21169,6 +21377,13 @@
       "get": {
         "operationId": "getState",
         "parameters": [
+          {
+            "in": "query",
+            "name": "keyed_deltas",
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "in": "query",
             "name": "fleet_version",

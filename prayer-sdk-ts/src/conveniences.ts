@@ -5,6 +5,10 @@ import type {
   StateVersions,
   StationMarketDelta,
   WorldState,
+  MapDelta,
+  FacilitiesDelta,
+  ChatDelta,
+  FactionDelta,
 } from "./generated/types.js";
 
 type StationMarkets = Record<string, StationMarketData>;
@@ -21,6 +25,10 @@ export interface StateSnapshot {
 export type WorldStateUpdate = Partial<WorldState> & {
   stationMarkets?: StationMarkets | null;
   stationMarketDelta?: StationMarketDelta | null;
+  mapDelta?: MapDelta | null;
+  facilitiesByPoiDelta?: FacilitiesDelta | null;
+  chatMessagesBySessionDelta?: ChatDelta | null;
+  factionBySessionDelta?: FactionDelta | null;
 };
 
 /** Higher-level navigation target accepted by the action helper. */

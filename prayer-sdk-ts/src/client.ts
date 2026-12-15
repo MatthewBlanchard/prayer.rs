@@ -1,4 +1,4 @@
-import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse, WorldState } from "./generated/types.js";
+import type { GalaxyMap, MapDelta, StateResponse, FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse, WorldState } from "./generated/types.js";
 import type { StateSnapshot, WorldStateUpdate } from "./conveniences.js";
 import { PrayerTimeoutError, PrayerAbortError, PrayerCompatibilityError, PrayerConnectionError, PrayerApiError } from "./errors.js";
 import { Transport, type RequestOptions, type TransportOptions } from "./transport.js";
@@ -89,30 +89,23 @@ export class Prayer {
     return next;
   }
   private async loadState(options?: RequestOptions): Promise<StateSnapshot> {
-    const versions = this.stateCache?.versions;
-    const response = await this.api.getState(versions && {
-      fleetVersion: versions.fleet, worldVersion: versions.world, mapVersion: versions.map,
+    const cached = this.stateCache;
+    const versions = cached?.versions;
+    const response = await this.api.getState(versions ? {
+      keyedDeltas: true, fleetVersion: versions.fleet, worldVersion: versions.world, mapVersion: versions.map,
       resourcesVersion: versions.resources,
       wildlifeVersion: versions.wildlife, marketsVersion: versions.markets,
       storageVersion: versions.storage, facilitiesVersion: versions.facilities,
       observationsVersion: versions.observations, communicationsVersion: versions.communications,
       factionsVersion: versions.factions, catalogVersion: versions.catalog,
-    }, options);
-    const fleet = response.fleet ?? this.stateCache?.fleet;
-    let world: WorldState | undefined;
+    } : { keyedDeltas: true }, options);
     try {
-      world = response.world ? applyWorldUpdate(this.stateCache?.world, this.stateCache?.versions.markets, response.world) : this.stateCache?.world;
+      this.stateCache = deepFreeze(mergeState(cached, response));
     } catch (error) {
-      if (!(error instanceof PrayerCompatibilityError) || !response.world?.stationMarketDelta) throw error;
-      const recovered = await this.api.getState({}, options);
-      if (!recovered.fleet || !recovered.world || !recovered.catalog) throw error;
-      const recoveredWorld = applyWorldUpdate(undefined, undefined, recovered.world);
-      this.stateCache = deepFreeze({ versions: recovered.versions, fleet: recovered.fleet, world: recoveredWorld, catalog: recovered.catalog });
-      return this.stateCache;
+      // A delta that does not match the cache means our base is unusable: start over.
+      if (!(error instanceof PrayerCompatibilityError) || !cached) throw error;
+      this.stateCache = deepFreeze(mergeState(undefined, await this.api.getState({ keyedDeltas: true }, options)));
     }
-    const catalog = response.catalog ?? this.stateCache?.catalog;
-    if (!fleet || !world || !catalog) throw new PrayerCompatibilityError("Prayer API returned an incomplete initial state snapshot");
-    this.stateCache = deepFreeze({ versions: response.versions, fleet, world, catalog });
     return this.stateCache;
   }
   async bot(selector: string, options?: RequestOptions): Promise<Bot> {
@@ -120,22 +113,57 @@ export class Prayer {
   }
 }
 
-function applyWorldUpdate(previous: WorldState | undefined, previousMarketVersion: number | undefined, update: WorldStateUpdate): WorldState {
-  let stationMarkets = update.stationMarkets ?? undefined;
-  if (!stationMarkets) {
-    if (update.stationMarketDelta) {
-      if (!previous) throw new PrayerCompatibilityError("Prayer API returned a market delta without a cached base snapshot");
-      if (update.stationMarketDelta.baseVersion !== previousMarketVersion) {
-        throw new PrayerCompatibilityError(`Prayer API market delta base ${update.stationMarketDelta.baseVersion} does not match cached markets ${previousMarketVersion}`);
-      }
-      stationMarkets = { ...previous.stationMarkets, ...update.stationMarketDelta.upsert };
-      for (const stationId of update.stationMarketDelta.remove) delete stationMarkets[stationId];
-    } else {
-      stationMarkets = previous?.stationMarkets ?? undefined;
-    }
+interface KeyedDelta<T> { baseVersion: number; upsert: Record<string, T>; remove: string[] }
+
+function mergeState(cached: StateSnapshot | undefined, response: StateResponse): StateSnapshot {
+  const fleet = response.fleet
+    ?? (response.fleetDelta ? { bots: applyKeyed(cached?.fleet.bots, cached?.versions.fleet, response.fleetDelta, "fleet") } : cached?.fleet);
+  const world = response.world ? applyWorldUpdate(cached?.world, cached?.versions, response.world) : cached?.world;
+  const catalog = response.catalog ?? cached?.catalog;
+  if (!fleet || !world || !catalog) throw new PrayerCompatibilityError("Prayer API returned an incomplete initial state snapshot");
+  return { versions: response.versions, fleet, world, catalog };
+}
+
+function applyKeyed<T>(previous: Readonly<Record<string, T>> | null | undefined, previousVersion: number | undefined, delta: KeyedDelta<T>, domain: string): Record<string, T> {
+  if (!previous || delta.baseVersion !== previousVersion) {
+    throw new PrayerCompatibilityError(`Prayer API ${domain} delta base ${delta.baseVersion} does not match cached ${domain} ${previousVersion}`);
   }
-  const { stationMarketDelta: _delta, ...world } = update;
-  const merged = { ...previous, ...world, stationMarkets };
+  const next = { ...previous, ...delta.upsert };
+  for (const key of delta.remove) delete next[key];
+  return next;
+}
+
+function mergeById<T extends { id: string }>(items: readonly T[], upsert: readonly T[], remove: readonly string[]): T[] {
+  const replaced = new Map(upsert.map((item) => [item.id, item]));
+  const gone = new Set(remove);
+  const merged = items.filter((item) => !gone.has(item.id)).map((item) => {
+    const next = replaced.get(item.id);
+    if (!next) return item;
+    replaced.delete(item.id);
+    return next;
+  });
+  return [...merged, ...replaced.values()];
+}
+
+function applyMapDelta(previous: GalaxyMap | null | undefined, previousVersion: number | undefined, delta: MapDelta): GalaxyMap {
+  if (!previous || delta.baseVersion !== previousVersion) {
+    throw new PrayerCompatibilityError(`Prayer API map delta base ${delta.baseVersion} does not match cached map ${previousVersion}`);
+  }
+  return {
+    ...previous,
+    systems: mergeById(previous.systems, delta.systems, delta.removeSystems),
+    knownPois: mergeById(previous.knownPois, delta.knownPois, delta.removeKnownPois),
+  };
+}
+
+function applyWorldUpdate(previous: WorldState | undefined, versions: StateSnapshot["versions"] | undefined, update: WorldStateUpdate): WorldState {
+  const { stationMarketDelta, mapDelta, facilitiesByPoiDelta, chatMessagesBySessionDelta, factionBySessionDelta, ...world } = update;
+  const merged: Partial<WorldState> = { ...previous, ...world };
+  if (stationMarketDelta) merged.stationMarkets = applyKeyed(previous?.stationMarkets, versions?.markets, stationMarketDelta, "market");
+  if (mapDelta) merged.map = applyMapDelta(previous?.map, versions?.map, mapDelta);
+  if (facilitiesByPoiDelta) merged.facilitiesByPoi = applyKeyed(previous?.facilitiesByPoi, versions?.facilities, facilitiesByPoiDelta, "facilities");
+  if (chatMessagesBySessionDelta) merged.chatMessagesBySession = applyKeyed(previous?.chatMessagesBySession, versions?.communications, chatMessagesBySessionDelta, "communications");
+  if (factionBySessionDelta) merged.factionBySession = applyKeyed(previous?.factionBySession, versions?.factions, factionBySessionDelta, "factions");
   if (!merged.map || !merged.resources || !merged.wildlife || !merged.stationMarkets || !merged.storageByPlayer || !merged.factionStorageByFactionPoi || !merged.facilitiesByPoi || !merged.ownedFacilitiesByPlayer || !merged.ownedFacilitiesByFaction || !merged.stationPassengers || !merged.salvageByPoi || !merged.agentSightings || !merged.chatMessagesBySession || !merged.factionBySession || !merged.updatedAtUtc) {
     throw new PrayerCompatibilityError("Prayer API returned an incomplete initial world snapshot");
   }

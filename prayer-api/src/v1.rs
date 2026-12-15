@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
@@ -27,7 +27,6 @@ const MAX_ACTIONS: usize = 256;
 struct V1State {
     sdk: Arc<PrayerSdk>,
     idempotency: IdempotencyStore,
-    world_history: Arc<Mutex<VecDeque<CachedWorldRevision>>>,
     world_domains: Arc<Mutex<WorldDomainCache>>,
 }
 
@@ -36,19 +35,211 @@ type SharedWorldState = prayer_state::WorldState<
     prayer_api_contracts::RuntimeVirtualCraftOrderDto,
 >;
 
-struct CachedWorldRevision {
-    version: u64,
-    state: Arc<SharedWorldState>,
+/// Keys changed by each observed domain transition, oldest first. A client at
+/// any recorded base version is brought current with the union of keys changed
+/// since that base; payloads always come from the current snapshot.
+const KEY_HISTORY_LEN: usize = 512;
+
+#[derive(Default)]
+struct KeyHistory(VecDeque<(u64, Vec<String>)>);
+
+impl KeyHistory {
+    fn record(&mut self, base: u64, keys: Vec<String>) {
+        self.0.push_back((base, keys));
+        while self.0.len() > KEY_HISTORY_LEN {
+            self.0.pop_front();
+        }
+    }
+
+    fn since(&self, base: Option<u64>) -> Option<BTreeSet<String>> {
+        let base = base?;
+        let start = self.0.iter().position(|(version, _)| *version == base)?;
+        Some(
+            self.0
+                .iter()
+                .skip(start)
+                .flat_map(|(_, keys)| keys.iter().cloned())
+                .collect(),
+        )
+    }
+}
+
+/// Moves a domain to `next` when it changed, remembering which keys changed.
+fn advance(
+    history: &mut KeyHistory,
+    version: &mut u64,
+    next: u64,
+    initial: bool,
+    changed: bool,
+    keys: Vec<String>,
+) {
+    if initial {
+        *version = next;
+    } else if changed {
+        history.record(*version, keys);
+        *version = next;
+    }
+}
+
+fn changed_keys<T: PartialEq>(old: &HashMap<String, T>, new: &HashMap<String, T>) -> Vec<String> {
+    new.iter()
+        .filter(|(key, value)| old.get(*key) != Some(*value))
+        .map(|(key, _)| key.clone())
+        .chain(old.keys().filter(|key| !new.contains_key(*key)).cloned())
+        .collect()
+}
+
+fn keyed_delta<'a, T: Clone + 'a>(
+    base_version: u64,
+    keys: &BTreeSet<String>,
+    current: impl IntoIterator<Item = (&'a str, &'a T)>,
+) -> V1KeyedDelta<T> {
+    let upsert = current
+        .into_iter()
+        .filter(|(key, _)| keys.contains(*key))
+        .map(|(key, value)| (key.to_owned(), value.clone()))
+        .collect::<HashMap<_, _>>();
+    let remove = keys
+        .iter()
+        .filter(|key| !upsert.contains_key(*key))
+        .cloned()
+        .collect();
+    V1KeyedDelta {
+        base_version,
+        upsert,
+        remove,
+    }
+}
+
+fn str_keyed<T>(map: &HashMap<String, T>) -> impl Iterator<Item = (&str, &T)> {
+    map.iter().map(|(key, value)| (key.as_str(), value))
+}
+
+fn fingerprint(value: &impl Serialize) -> Result<u64, V1Error> {
+    use std::hash::{Hash, Hasher};
+    let bytes = serde_json::to_vec(value).map_err(|error| V1Error::Internal(error.to_string()))?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Ok(hasher.finish())
+}
+
+fn map_fingerprints(
+    map: &prayer_api_contracts::RuntimeGalaxyMapSnapshotDto,
+) -> Result<HashMap<String, u64>, V1Error> {
+    let mut out = HashMap::with_capacity(map.systems.len() + map.known_pois.len());
+    for system in &map.systems {
+        out.insert(format!("s:{}", system.id), fingerprint(system)?);
+    }
+    for poi in &map.known_pois {
+        out.insert(format!("p:{}", poi.id), fingerprint(poi)?);
+    }
+    Ok(out)
+}
+
+fn map_delta(
+    base_version: u64,
+    keys: &BTreeSet<String>,
+    map: &prayer_api_contracts::RuntimeGalaxyMapSnapshotDto,
+) -> V1MapDelta {
+    let systems: Vec<_> = map
+        .systems
+        .iter()
+        .filter(|system| keys.contains(&format!("s:{}", system.id)))
+        .cloned()
+        .collect();
+    let known_pois: Vec<_> = map
+        .known_pois
+        .iter()
+        .filter(|poi| keys.contains(&format!("p:{}", poi.id)))
+        .cloned()
+        .collect();
+    let present: BTreeSet<String> = systems
+        .iter()
+        .map(|system| format!("s:{}", system.id))
+        .chain(known_pois.iter().map(|poi| format!("p:{}", poi.id)))
+        .collect();
+    let mut remove_systems = Vec::new();
+    let mut remove_known_pois = Vec::new();
+    for key in keys.difference(&present) {
+        if let Some(id) = key.strip_prefix("s:") {
+            remove_systems.push(id.to_owned());
+        } else if let Some(id) = key.strip_prefix("p:") {
+            remove_known_pois.push(id.to_owned());
+        }
+    }
+    V1MapDelta {
+        base_version,
+        systems,
+        known_pois,
+        remove_systems,
+        remove_known_pois,
+    }
+}
+
+/// Fleet revisions start at a random JS-safe value so a restarted process never
+/// answers a pre-restart version, and stay below 2^53 so JavaScript clients can
+/// echo them back exactly.
+const FLEET_VERSION_START_MASK: u64 = (1_u64 << 52) - 1;
+
+fn fleet_fingerprints(fleet: &prayer_state::FleetSnapshot) -> HashMap<String, (u64, bool)> {
+    fleet
+        .bots
+        .iter()
+        .map(|(id, bot)| {
+            (
+                id.as_str().to_owned(),
+                (
+                    bot.version,
+                    bot.connection == prayer_state::BotConnectionState::Connected,
+                ),
+            )
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct DomainHistories {
+    fleet: KeyHistory,
+    map: KeyHistory,
+    markets: KeyHistory,
+    facilities: KeyHistory,
+    communications: KeyHistory,
+    factions: KeyHistory,
 }
 
 #[derive(Default)]
 struct WorldDomainCache {
     observed_world_version: Option<u64>,
     state: Option<Arc<SharedWorldState>>,
-    map_json: Vec<u8>,
+    map: Option<Arc<prayer_api_contracts::RuntimeGalaxyMapSnapshotDto>>,
+    map_fingerprints: HashMap<String, u64>,
+    resources: Option<Arc<prayer_api_contracts::RuntimeGalaxyResourcesDto>>,
     resources_json: Vec<u8>,
+    wildlife: Option<Arc<prayer_api_contracts::RuntimeGalaxyWildlifeDto>>,
     wildlife_json: Vec<u8>,
     versions: WorldDomainVersions,
+    fleet_version: u64,
+    fleet_fingerprints: Option<HashMap<String, (u64, bool)>>,
+    histories: DomainHistories,
+}
+
+impl WorldDomainCache {
+    fn observe_fleet(&mut self, fleet: &prayer_state::FleetSnapshot) -> u64 {
+        let current = fleet_fingerprints(fleet);
+        match &self.fleet_fingerprints {
+            None => self.fleet_version = Uuid::new_v4().as_u128() as u64 & FLEET_VERSION_START_MASK,
+            Some(previous) => {
+                let keys = changed_keys(previous, &current);
+                if keys.is_empty() {
+                    return self.fleet_version;
+                }
+                self.histories.fleet.record(self.fleet_version, keys);
+                self.fleet_version += 1;
+            }
+        }
+        self.fleet_fingerprints = Some(current);
+        self.fleet_version
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -318,6 +509,9 @@ struct PersistedIdempotencyRecord {
 
 #[derive(Debug, Default, Deserialize)]
 struct V1StateQuery {
+    /// Opt in to keyed deltas for fleet, map, facilities, chat, and factions.
+    #[serde(default)]
+    keyed_deltas: bool,
     fleet_version: Option<u64>,
     world_version: Option<u64>,
     map_version: Option<u64>,
@@ -353,21 +547,25 @@ pub(crate) struct V1StateVersions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
-    map: Option<prayer_api_contracts::RuntimeGalaxyMapSnapshotDto>,
+    map: Option<Arc<prayer_api_contracts::RuntimeGalaxyMapSnapshotDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    resources: Option<prayer_api_contracts::RuntimeGalaxyResourcesDto>,
+    map_delta: Option<V1MapDelta>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    wildlife: Option<prayer_api_contracts::RuntimeGalaxyWildlifeDto>,
+    resources: Option<Arc<prayer_api_contracts::RuntimeGalaxyResourcesDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wildlife: Option<Arc<prayer_api_contracts::RuntimeGalaxyWildlifeDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     station_markets: Option<HashMap<String, prayer_state::StationMarketData>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    station_market_delta: Option<V1StationMarketDelta>,
+    station_market_delta: Option<V1KeyedDelta<prayer_state::StationMarketData>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     storage_by_player: Option<HashMap<String, HashMap<String, HashMap<String, i64>>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     faction_storage_by_faction_poi: Option<HashMap<String, HashMap<String, HashMap<String, i64>>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     facilities_by_poi: Option<HashMap<String, prayer_state::PoiFacilitiesSnapshot>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    facilities_by_poi_delta: Option<V1KeyedDelta<prayer_state::PoiFacilitiesSnapshot>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owned_facilities_by_player:
         Option<HashMap<String, prayer_api_contracts::CanonicalFacilityResponse>>,
@@ -383,74 +581,32 @@ pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_messages_by_session: Option<HashMap<String, Vec<prayer_state::ChatMessageData>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    chat_messages_by_session_delta: Option<V1KeyedDelta<Vec<prayer_state::ChatMessageData>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     faction_by_session: Option<HashMap<String, prayer_state::FactionSnapshotData>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    faction_by_session_delta: Option<V1KeyedDelta<prayer_state::FactionSnapshotData>>,
     updated_at_utc: chrono::DateTime<chrono::Utc>,
 }
 
+/// Keyed changes since `base_version`: replace `upsert` entries, delete `remove` keys.
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct V1StationMarketDelta {
+pub(crate) struct V1KeyedDelta<T> {
     base_version: u64,
-    upsert: HashMap<String, prayer_state::StationMarketData>,
+    upsert: HashMap<String, T>,
     remove: Vec<String>,
 }
 
-fn station_market_delta(
+/// Map changes since `base_version`, keyed by system and known-POI id.
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct V1MapDelta {
     base_version: u64,
-    previous: &HashMap<String, prayer_state::StationMarketData>,
-    current: &HashMap<String, prayer_state::StationMarketData>,
-) -> V1StationMarketDelta {
-    let upsert = current
-        .iter()
-        .filter(|(id, market)| previous.get(*id) != Some(*market))
-        .map(|(id, market)| (id.clone(), market.clone()))
-        .collect();
-    let mut remove = previous
-        .keys()
-        .filter(|id| !current.contains_key(*id))
-        .cloned()
-        .collect::<Vec<_>>();
-    remove.sort();
-    V1StationMarketDelta {
-        base_version,
-        upsert,
-        remove,
-    }
-}
-
-/// Produces an opaque fleet revision that changes when either bot membership or
-/// any bot's state revision changes. Taking only the maximum bot revision makes
-/// an empty fleet indistinguishable from a newly connected version-zero bot and
-/// can also miss removals when the highest-version bot remains.
-fn fleet_version(fleet: &prayer_state::FleetSnapshot) -> u64 {
-    fleet_version_for(fleet.bots.iter().map(|(id, bot)| {
-        (
-            id.as_str(),
-            bot.version.wrapping_mul(2)
-                + u64::from(bot.connection == prayer_state::BotConnectionState::Connected),
-        )
-    }))
-}
-
-fn fleet_version_for<'a>(bots: impl IntoIterator<Item = (&'a str, u64)>) -> u64 {
-    let mut bots = bots.into_iter().collect::<Vec<_>>();
-    bots.sort_unstable_by(|left, right| left.0.cmp(right.0));
-
-    // Stable FNV-1a over length-delimited ids and bot revisions. This value is
-    // only an equality token for conditional reads; it need not be sequential.
-    let mut hash = 0xcbf29ce484222325_u64;
-    for (id, version) in bots {
-        for byte in (id.len() as u64)
-            .to_le_bytes()
-            .into_iter()
-            .chain(id.bytes())
-            .chain(version.to_le_bytes())
-        {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    hash
+    systems: Vec<prayer_api_contracts::RuntimeGalaxySystemInfoDto>,
+    known_pois: Vec<prayer_api_contracts::RuntimeGalaxyKnownPoiInfoDto>,
+    remove_systems: Vec<String>,
+    remove_known_pois: Vec<String>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -458,6 +614,8 @@ fn fleet_version_for<'a>(bots: impl IntoIterator<Item = (&'a str, u64)>) -> u64 
 pub(crate) struct V1StateResponse {
     versions: V1StateVersions,
     fleet: Option<prayer_state::FleetSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fleet_delta: Option<V1KeyedDelta<prayer_state::FleetEntry>>,
     world: Option<V1WorldState>,
     catalog: Option<prayer_api_contracts::RuntimeGalaxyCatalogDto>,
 }
@@ -681,7 +839,6 @@ fn router_with_store(
     let state = V1State {
         sdk,
         idempotency,
-        world_history: Arc::new(Mutex::new(VecDeque::new())),
         world_domains: Arc::new(Mutex::new(WorldDomainCache::default())),
     };
     // The other v1 routes allow tokenless loopback access. Receipts require a token.
@@ -910,112 +1067,134 @@ async fn get_state(
         .version
         .clone()
         .unwrap_or_default();
-    let fleet_version = fleet_version(&snapshot.fleet);
     let world_version = snapshot.world.version;
+    let keyed = query.keyed_deltas;
+    let world_state = &snapshot.world.state;
 
-    let mut projected = None;
-    let (domain_versions, market_changed) = {
-        let mut domains = state.world_domains.lock().await;
-        let changed = domains.observed_world_version != Some(world_version);
-        let mut market_changed = false;
-        if changed {
-            let next = prayer_sdk::state_mapping::map_shared_runtime_world_state(
-                snapshot.world.state.catalog.as_ref(),
-                snapshot.world.state.galaxy.as_ref(),
-                &snapshot.world.state.wildlife_by_poi,
+    let mut domains = state.world_domains.lock().await;
+    let fleet_version = domains.observe_fleet(&snapshot.fleet);
+    if domains.observed_world_version != Some(world_version) {
+        let previous = domains.state.clone();
+        let initial = previous.is_none();
+        let galaxy_changed = previous
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(&old.galaxy, &world_state.galaxy));
+        if galaxy_changed {
+            let map = prayer_sdk::state_mapping::map_shared_galaxy_map(&world_state.galaxy)?;
+            let fingerprints = map_fingerprints(&map)?;
+            let keys = changed_keys(&domains.map_fingerprints, &fingerprints);
+            let changed = !keys.is_empty();
+            let cache = &mut *domains;
+            advance(
+                &mut cache.histories.map,
+                &mut cache.versions.map,
+                world_version,
+                initial,
+                changed,
+                keys,
+            );
+            cache.map_fingerprints = fingerprints;
+            cache.map = Some(Arc::new(map));
+
+            let resources = prayer_sdk::state_mapping::map_galaxy_resources(
+                &world_state.galaxy,
+                None,
+                &HashMap::new(),
             )?;
-            let map_json = serde_json::to_vec(&next.map)
+            let resources_json = serde_json::to_vec(&resources)
                 .map_err(|error| V1Error::Internal(error.to_string()))?;
-            let resources_json = serde_json::to_vec(&next.resources)
-                .map_err(|error| V1Error::Internal(error.to_string()))?;
-            let wildlife_json = serde_json::to_vec(&next.wildlife)
-                .map_err(|error| V1Error::Internal(error.to_string()))?;
-            let initial = domains.state.is_none();
-            let map_changed = initial || domains.map_json != map_json;
-            let resources_changed = initial || domains.resources_json != resources_json;
-            let wildlife_changed = initial || domains.wildlife_json != wildlife_json;
-            market_changed = initial
-                || domains.state.as_ref().is_none_or(|previous| {
-                    previous.station_markets != snapshot.world.state.station_markets
-                });
-            let storage_changed = initial
-                || domains.state.as_ref().is_none_or(|previous| {
-                    previous.storage_by_player != snapshot.world.state.storage_by_player
-                        || previous.faction_storage_by_faction_poi
-                            != snapshot.world.state.faction_storage_by_faction_poi
-                });
-            let facilities_changed = initial
-                || domains.state.as_ref().is_none_or(|previous| {
-                    previous.facilities_by_poi != snapshot.world.state.facilities_by_poi
-                        || previous.owned_facilities_by_player
-                            != snapshot.world.state.owned_facilities_by_player
-                        || previous.owned_facilities_by_faction
-                            != snapshot.world.state.owned_facilities_by_faction
-                });
-            let observations_changed = initial
-                || domains.state.as_ref().is_none_or(|previous| {
-                    previous.station_passengers != snapshot.world.state.station_passengers
-                        || previous.salvage_by_poi != snapshot.world.state.salvage_by_poi
-                        || previous.agent_sightings != snapshot.world.state.agent_sightings
-                });
-            let communications_changed = initial
-                || domains.state.as_ref().is_none_or(|previous| {
-                    previous.chat_messages_by_session
-                        != snapshot.world.state.chat_messages_by_session
-                });
-            let factions_changed = initial
-                || domains.state.as_ref().is_none_or(|previous| {
-                    previous.faction_by_session != snapshot.world.state.faction_by_session
-                });
-            if map_changed {
-                domains.versions.map = world_version;
+            if initial || cache.resources_json != resources_json {
+                cache.versions.resources = world_version;
+                cache.resources_json = resources_json;
+                cache.resources = Some(Arc::new(resources));
             }
-            if resources_changed {
-                domains.versions.resources = world_version;
-            }
-            if wildlife_changed {
+        }
+        let wildlife_changed = previous
+            .as_ref()
+            .is_none_or(|old| old.wildlife_by_poi != world_state.wildlife_by_poi);
+        if wildlife_changed {
+            let wildlife =
+                prayer_sdk::state_mapping::map_shared_galaxy_wildlife(&world_state.wildlife_by_poi);
+            let wildlife_json = serde_json::to_vec(&wildlife)
+                .map_err(|error| V1Error::Internal(error.to_string()))?;
+            if initial || domains.wildlife_json != wildlife_json {
                 domains.versions.wildlife = world_version;
-            }
-            if market_changed {
-                domains.versions.markets = world_version;
-            }
-            if storage_changed {
-                domains.versions.storage = world_version;
-            }
-            if facilities_changed {
-                domains.versions.facilities = world_version;
-            }
-            if observations_changed {
-                domains.versions.observations = world_version;
-            }
-            if communications_changed {
-                domains.versions.communications = world_version;
-            }
-            if factions_changed {
-                domains.versions.factions = world_version;
-            }
-            domains.observed_world_version = Some(world_version);
-            domains.state = Some(Arc::clone(&snapshot.world.state));
-            domains.map_json = map_json;
-            domains.resources_json = resources_json;
-            domains.wildlife_json = wildlife_json;
-            projected = Some(next);
-        }
-        (domains.versions, market_changed)
-    };
-
-    if market_changed {
-        let mut history = state.world_history.lock().await;
-        if history.back().map(|entry| entry.version) != Some(domain_versions.markets) {
-            history.push_back(CachedWorldRevision {
-                version: domain_versions.markets,
-                state: Arc::clone(&snapshot.world.state),
-            });
-            while history.len() > 2 {
-                history.pop_front();
+                domains.wildlife_json = wildlife_json;
+                domains.wildlife = Some(Arc::new(wildlife));
             }
         }
+        let cache = &mut *domains;
+        let versions = &mut cache.versions;
+        let histories = &mut cache.histories;
+        if let Some(old) = previous.as_ref() {
+            let keys = changed_keys(&old.station_markets, &world_state.station_markets);
+            let changed = !keys.is_empty();
+            advance(
+                &mut histories.markets,
+                &mut versions.markets,
+                world_version,
+                false,
+                changed,
+                keys,
+            );
+            let keys = changed_keys(&old.facilities_by_poi, &world_state.facilities_by_poi);
+            let changed = !keys.is_empty()
+                || old.owned_facilities_by_player != world_state.owned_facilities_by_player
+                || old.owned_facilities_by_faction != world_state.owned_facilities_by_faction;
+            advance(
+                &mut histories.facilities,
+                &mut versions.facilities,
+                world_version,
+                false,
+                changed,
+                keys,
+            );
+            let keys = changed_keys(
+                &old.chat_messages_by_session,
+                &world_state.chat_messages_by_session,
+            );
+            let changed = !keys.is_empty();
+            advance(
+                &mut histories.communications,
+                &mut versions.communications,
+                world_version,
+                false,
+                changed,
+                keys,
+            );
+            let keys = changed_keys(&old.faction_by_session, &world_state.faction_by_session);
+            let changed = !keys.is_empty();
+            advance(
+                &mut histories.factions,
+                &mut versions.factions,
+                world_version,
+                false,
+                changed,
+                keys,
+            );
+            if old.storage_by_player != world_state.storage_by_player
+                || old.faction_storage_by_faction_poi != world_state.faction_storage_by_faction_poi
+            {
+                versions.storage = world_version;
+            }
+            if old.station_passengers != world_state.station_passengers
+                || old.salvage_by_poi != world_state.salvage_by_poi
+                || old.agent_sightings != world_state.agent_sightings
+            {
+                versions.observations = world_version;
+            }
+        } else {
+            versions.markets = world_version;
+            versions.facilities = world_version;
+            versions.communications = world_version;
+            versions.factions = world_version;
+            versions.storage = world_version;
+            versions.observations = world_version;
+        }
+        cache.observed_world_version = Some(world_version);
+        cache.state = Some(Arc::clone(world_state));
     }
+    let domain_versions = domains.versions;
 
     let requested_map = query.map_version.or(query.world_version);
     let requested_resources = query.resources_version.or(query.world_version);
@@ -1045,68 +1224,138 @@ async fn get_state(
         || include_communications
         || include_factions;
 
-    if include_world && projected.is_none() {
-        projected = Some(prayer_sdk::state_mapping::map_shared_runtime_world_state(
-            snapshot.world.state.catalog.as_ref(),
-            snapshot.world.state.galaxy.as_ref(),
-            &snapshot.world.state.wildlife_by_poi,
-        )?);
-    }
+    let histories = &domains.histories;
+    let since = |wanted: bool, history: &KeyHistory, base: Option<u64>| {
+        (wanted && keyed).then(|| history.since(base)).flatten()
+    };
+    let fleet_changed = query.fleet_version != Some(fleet_version);
+    let fleet_keys = since(fleet_changed, &histories.fleet, query.fleet_version);
+    let map_keys = since(include_map, &histories.map, requested_map);
+    // Market deltas predate keyed_deltas and stay available to every client.
+    let market_keys = include_markets
+        .then(|| histories.markets.since(requested_markets))
+        .flatten();
+    let facility_keys = since(
+        include_facilities,
+        &histories.facilities,
+        requested_facilities,
+    );
+    let chat_keys = since(
+        include_communications,
+        &histories.communications,
+        requested_communications,
+    );
+    let faction_keys = since(include_factions, &histories.factions, requested_factions);
+    let map = domains.map.clone();
+    let resources = domains.resources.clone();
+    let wildlife = domains.wildlife.clone();
+    drop(domains);
 
-    let market_update = if include_markets {
-        let history = state.world_history.lock().await;
-        let base = requested_markets.and_then(|version| {
-            history
-                .iter()
-                .find(|entry| entry.version == version)
-                .map(|entry| Arc::clone(&entry.state))
-        });
-        Some(match base {
-            Some(base) => (
+    let (fleet, fleet_delta) = match (fleet_changed, fleet_keys) {
+        (false, _) => (None, None),
+        (true, Some(keys)) => (
+            None,
+            Some(keyed_delta(
+                query.fleet_version.expect("delta has a base"),
+                &keys,
+                snapshot
+                    .fleet
+                    .bots
+                    .iter()
+                    .map(|(id, bot)| (id.as_str(), bot)),
+            )),
+        ),
+        (true, None) => (Some(snapshot.fleet.clone()), None),
+    };
+    let world = if include_world {
+        let (map, map_delta) = match (include_map, map_keys) {
+            (false, _) => (None, None),
+            (true, Some(keys)) => (
                 None,
-                Some(station_market_delta(
-                    requested_markets.expect("cached market base has a version"),
-                    &base.station_markets,
-                    &snapshot.world.state.station_markets,
+                Some(map_delta(
+                    requested_map.expect("delta has a base"),
+                    &keys,
+                    map.as_deref().expect("observed map"),
                 )),
             ),
-            None => (Some(snapshot.world.state.station_markets.clone()), None),
-        })
-    } else {
-        None
-    };
-
-    let fleet = (query.fleet_version != Some(fleet_version)).then(|| snapshot.fleet.clone());
-    let world = if include_world {
-        let projected = projected.expect("included world has a projection");
-        let (station_markets, station_market_delta) = market_update.unwrap_or((None, None));
+            (true, None) => (map, None),
+        };
+        let (station_markets, station_market_delta) = match (include_markets, market_keys) {
+            (false, _) => (None, None),
+            (true, Some(keys)) => (
+                None,
+                Some(keyed_delta(
+                    requested_markets.expect("delta has a base"),
+                    &keys,
+                    str_keyed(&world_state.station_markets),
+                )),
+            ),
+            (true, None) => (Some(world_state.station_markets.clone()), None),
+        };
+        let (facilities_by_poi, facilities_by_poi_delta) = match (include_facilities, facility_keys)
+        {
+            (false, _) => (None, None),
+            (true, Some(keys)) => (
+                None,
+                Some(keyed_delta(
+                    requested_facilities.expect("delta has a base"),
+                    &keys,
+                    str_keyed(&world_state.facilities_by_poi),
+                )),
+            ),
+            (true, None) => (Some(world_state.facilities_by_poi.clone()), None),
+        };
+        let (chat_messages_by_session, chat_messages_by_session_delta) =
+            match (include_communications, chat_keys) {
+                (false, _) => (None, None),
+                (true, Some(keys)) => (
+                    None,
+                    Some(keyed_delta(
+                        requested_communications.expect("delta has a base"),
+                        &keys,
+                        str_keyed(&world_state.chat_messages_by_session),
+                    )),
+                ),
+                (true, None) => (Some(world_state.chat_messages_by_session.clone()), None),
+            };
+        let (faction_by_session, faction_by_session_delta) = match (include_factions, faction_keys)
+        {
+            (false, _) => (None, None),
+            (true, Some(keys)) => (
+                None,
+                Some(keyed_delta(
+                    requested_factions.expect("delta has a base"),
+                    &keys,
+                    str_keyed(&world_state.faction_by_session),
+                )),
+            ),
+            (true, None) => (Some(world_state.faction_by_session.clone()), None),
+        };
         Some(V1WorldState {
-            map: include_map.then_some(projected.map),
-            resources: include_resources.then_some(projected.resources),
-            wildlife: include_wildlife.then_some(projected.wildlife),
+            map,
+            map_delta,
+            resources: resources.filter(|_| include_resources),
+            wildlife: wildlife.filter(|_| include_wildlife),
             station_markets,
             station_market_delta,
-            storage_by_player: include_storage
-                .then(|| snapshot.world.state.storage_by_player.clone()),
+            storage_by_player: include_storage.then(|| world_state.storage_by_player.clone()),
             faction_storage_by_faction_poi: include_storage
-                .then(|| snapshot.world.state.faction_storage_by_faction_poi.clone()),
-            facilities_by_poi: include_facilities
-                .then(|| snapshot.world.state.facilities_by_poi.clone()),
+                .then(|| world_state.faction_storage_by_faction_poi.clone()),
+            facilities_by_poi,
+            facilities_by_poi_delta,
             owned_facilities_by_player: include_facilities
-                .then(|| snapshot.world.state.owned_facilities_by_player.clone()),
+                .then(|| world_state.owned_facilities_by_player.clone()),
             owned_facilities_by_faction: include_facilities
-                .then(|| snapshot.world.state.owned_facilities_by_faction.clone()),
+                .then(|| world_state.owned_facilities_by_faction.clone()),
             station_passengers: include_observations
-                .then(|| snapshot.world.state.station_passengers.clone()),
-            salvage_by_poi: include_observations
-                .then(|| snapshot.world.state.salvage_by_poi.clone()),
-            agent_sightings: include_observations
-                .then(|| snapshot.world.state.agent_sightings.clone()),
-            chat_messages_by_session: include_communications
-                .then(|| snapshot.world.state.chat_messages_by_session.clone()),
-            faction_by_session: include_factions
-                .then(|| snapshot.world.state.faction_by_session.clone()),
-            updated_at_utc: projected.updated_at_utc,
+                .then(|| world_state.station_passengers.clone()),
+            salvage_by_poi: include_observations.then(|| world_state.salvage_by_poi.clone()),
+            agent_sightings: include_observations.then(|| world_state.agent_sightings.clone()),
+            chat_messages_by_session,
+            chat_messages_by_session_delta,
+            faction_by_session,
+            faction_by_session_delta,
+            updated_at_utc: chrono::Utc::now(),
         })
     } else {
         None
@@ -1135,6 +1384,7 @@ async fn get_state(
             catalog: catalog_version,
         },
         fleet,
+        fleet_delta,
         world,
         catalog,
     };
@@ -2228,7 +2478,7 @@ mod tests {
     }
 
     #[test]
-    fn station_market_delta_upserts_changes_and_removes_missing_stations() {
+    fn keyed_delta_upserts_changes_and_removes_missing_stations() {
         let unchanged = prayer_state::StationMarketData {
             observed_at_unix: Some(1),
             ..Default::default()
@@ -2248,7 +2498,8 @@ mod tests {
             ("added".to_string(), changed),
         ]);
 
-        let delta = station_market_delta(7, &previous, &current);
+        let keys = changed_keys(&previous, &current).into_iter().collect();
+        let delta = keyed_delta(7, &keys, str_keyed(&current));
         assert_eq!(delta.base_version, 7);
         assert_eq!(delta.upsert.len(), 2);
         assert!(delta.upsert.contains_key("changed"));
@@ -2258,23 +2509,33 @@ mod tests {
     }
 
     #[test]
-    fn fleet_version_distinguishes_empty_fleet_from_version_zero_bot() {
-        let empty = fleet_version_for(std::iter::empty());
-        let connected = fleet_version_for([("bot-1", 0)]);
+    fn key_history_unions_every_change_since_an_older_base() {
+        let mut history = KeyHistory::default();
+        history.record(10, vec!["a".into()]);
+        history.record(11, vec!["b".into()]);
+        history.record(12, vec!["a".into(), "c".into()]);
 
-        assert_ne!(empty, connected);
+        let keys = |base| {
+            history
+                .since(Some(base))
+                .map(|keys| keys.into_iter().collect::<Vec<_>>())
+        };
+        assert_eq!(keys(10), Some(vec!["a".into(), "b".into(), "c".into()]));
+        assert_eq!(keys(12), Some(vec!["a".into(), "c".into()]));
+        assert_eq!(keys(9), None, "unknown bases fall back to a full snapshot");
+        assert_eq!(history.since(None), None);
     }
 
     #[test]
-    fn fleet_version_tracks_membership_and_bot_revisions_independent_of_order() {
-        let both = fleet_version_for([("bot-a", 7), ("bot-b", 2)]);
-        let reordered = fleet_version_for([("bot-b", 2), ("bot-a", 7)]);
-        let removed = fleet_version_for([("bot-a", 7)]);
-        let updated = fleet_version_for([("bot-a", 8), ("bot-b", 2)]);
-
-        assert_eq!(both, reordered);
-        assert_ne!(both, removed);
-        assert_ne!(both, updated);
+    fn fleet_versions_are_exact_in_javascript_and_only_move_on_change() {
+        let mut cache = WorldDomainCache::default();
+        let fleet = prayer_state::FleetSnapshot::default();
+        let first = cache.observe_fleet(&fleet);
+        assert!(
+            first < (1_u64 << 53),
+            "fleet version {first} must survive JSON.parse"
+        );
+        assert_eq!(cache.observe_fleet(&fleet), first);
     }
 
     #[test]
@@ -2292,7 +2553,8 @@ mod tests {
             .collect::<HashMap<_, _>>();
         let mut current = previous.clone();
         current.get_mut("station-42").unwrap().observed_at_unix = Some(2);
-        let delta = station_market_delta(1, &previous, &current);
+        let keys = changed_keys(&previous, &current).into_iter().collect();
+        let delta = keyed_delta(1, &keys, str_keyed(&current));
         let delta_bytes = serde_json::to_vec(&delta).unwrap().len();
         let full_bytes = serde_json::to_vec(&current).unwrap().len();
         assert!(

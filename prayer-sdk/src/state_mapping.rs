@@ -481,7 +481,7 @@ fn map_salvage_value(salvage: &prayer_state::SalvageData) -> RuntimeSalvageState
     }
 }
 
-fn map_shared_galaxy_wildlife(
+pub fn map_shared_galaxy_wildlife(
     wildlife_by_poi: &HashMap<String, WildlifePoiSnapshotData>,
 ) -> RuntimeGalaxyWildlifeDto {
     let mut pois = wildlife_by_poi

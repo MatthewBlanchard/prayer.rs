@@ -487,7 +487,7 @@ export declare class ScriptRun extends Run<ScriptRunResponse> {
 export {};
 
 // conveniences.d.ts
-import type { FleetSnapshot, GalaxyCatalog, StationMarketData, StateVersions, StationMarketDelta, WorldState } from "./generated/types.js";
+import type { FleetSnapshot, GalaxyCatalog, StationMarketData, StateVersions, StationMarketDelta, WorldState, MapDelta, FacilitiesDelta, ChatDelta, FactionDelta } from "./generated/types.js";
 type StationMarkets = Record<string, StationMarketData>;
 /** A fully resolved state response after conditional updates have been merged. */
 export interface StateSnapshot {
@@ -500,6 +500,10 @@ export interface StateSnapshot {
 export type WorldStateUpdate = Partial<WorldState> & {
     stationMarkets?: StationMarkets | null;
     stationMarketDelta?: StationMarketDelta | null;
+    mapDelta?: MapDelta | null;
+    facilitiesByPoiDelta?: FacilitiesDelta | null;
+    chatMessagesBySessionDelta?: ChatDelta | null;
+    factionBySessionDelta?: FactionDelta | null;
 };
 /** Higher-level navigation target accepted by the action helper. */
 export type GoTarget = {
@@ -650,6 +654,7 @@ export declare class PrayerApi {
     selectRoutes(body: RouteBatchRequest, options?: RequestOptions): Promise<RouteBatchResponse>;
     quoteFuelRoutes(body: FuelQuoteRequest, options?: RequestOptions): Promise<FuelQuoteList>;
     getState(query?: {
+        keyedDeltas?: boolean;
         fleetVersion?: number;
         worldVersion?: number;
         mapVersion?: number;
@@ -1364,6 +1369,11 @@ export interface CatalogShipMobileBase {
     "storage_capacity_per_item": number;
     "weapon_mounts": number;
 }
+export interface ChatDelta {
+    "baseVersion": number;
+    "remove": Array<string>;
+    "upsert": Record<string, Array<ChatMessageData>>;
+}
 export interface ChatMessageData {
     "channel": string;
     "content": string;
@@ -1521,6 +1531,11 @@ export interface ExchangeOrder {
     "quantity": number;
     "remaining": number;
     "side": string;
+}
+export interface FacilitiesDelta {
+    "baseVersion": number;
+    "remove": Array<string>;
+    "upsert": Record<string, PoiFacilitiesSnapshot>;
 }
 export interface FacilityAccessRequest {
     "access": string;
@@ -2101,6 +2116,11 @@ export interface FacilityUpgradesResponse {
     "upgrades": Array<FacilityUpgradeEntry>;
 }
 export type FacilityUpgradesResponseAction = "upgrades";
+export interface FactionDelta {
+    "baseVersion": number;
+    "remove": Array<string>;
+    "upsert": Record<string, FactionSnapshotData>;
+}
 export interface FactionMemberData {
     "online": boolean;
     "player_id": string;
@@ -2156,6 +2176,11 @@ export type FieldWorkshopViewPauseReason = "not_active" | "docked" | "moving" | 
 export type FieldWorkshopViewState = "idle" | "running" | "paused";
 export interface FindRequest {
     "targets": Array<string>;
+}
+export interface FleetDelta {
+    "baseVersion": number;
+    "remove": Array<string>;
+    "upsert": Record<string, FleetEntry>;
 }
 export interface FleetEntry {
     "active_route"?: ActiveRoute | null;
@@ -2353,6 +2378,13 @@ export interface LootedModule {
     "name": string;
     "type": string;
     "type_id": string;
+}
+export interface MapDelta {
+    "baseVersion": number;
+    "knownPois": Array<RuntimeGalaxyKnownPoiInfoDto>;
+    "removeKnownPois": Array<string>;
+    "removeSystems": Array<string>;
+    "systems": Array<RuntimeGalaxySystemInfoDto>;
 }
 export interface MarketBookRequest {
     "baseId": string;
@@ -3331,6 +3363,7 @@ export interface StarSighting {
 export interface StateResponse {
     "catalog"?: GalaxyCatalog | null;
     "fleet"?: FleetSnapshot | null;
+    "fleetDelta"?: FleetDelta | null;
     "versions": StateVersions;
     "world"?: WorldState | null;
 }
@@ -3805,10 +3838,14 @@ export interface WatchedMarketBook {
 export interface WorldState {
     "agentSightings": Record<string, AgentSightingData> | Record<string, AgentSightingData>;
     "chatMessagesBySession": Record<string, Array<ChatMessageData>> | Record<string, Array<ChatMessageData>>;
+    "chatMessagesBySessionDelta": ChatDelta | null;
     "facilitiesByPoi": Record<string, PoiFacilitiesSnapshot> | Record<string, PoiFacilitiesSnapshot>;
+    "facilitiesByPoiDelta": FacilitiesDelta | null;
     "factionBySession": Record<string, FactionSnapshotData> | Record<string, FactionSnapshotData>;
+    "factionBySessionDelta": FactionDelta | null;
     "factionStorageByFactionPoi": Record<string, Record<string, Record<string, number>>> | Record<string, Record<string, Record<string, number>>>;
     "map": GalaxyMap | null;
+    "mapDelta": MapDelta | null;
     "ownedFacilitiesByFaction": Record<string, FacilityResponse> | Record<string, FacilityResponse>;
     "ownedFacilitiesByPlayer": Record<string, FacilityResponse> | Record<string, FacilityResponse>;
     "resources": GalaxyResources | null;
