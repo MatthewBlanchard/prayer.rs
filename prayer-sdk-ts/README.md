@@ -36,7 +36,7 @@ const state = await bot.state(); // immutable, cache-aware aggregate state
 console.log(state.id);
 
 const run = await bot.startActions(wait(1));
-console.log(run.id, run.prayerlang, run.idempotencyKey);
+console.log(run.id);
 const terminal = await run.wait({
   onStatus: (snapshot) => console.log(snapshot.status),
 });
@@ -56,38 +56,16 @@ frozen snapshot. Select bots by stable bot id whenever it is available.
 
 ## Runs, cancellation, and recovery
 
-Use `startActions(action)` or `startActions([action, ...])` for typed actions,
-and `startScript(prayerlang)` for PrayerLang. Handles expose `id`, rendered
-`prayerlang`, the current `snapshot`, `status()`, `wait()`, `cancel()`, and an
-`errorMessage` convenience over structured terminal outcomes.
+Use `startActions(action)` or `startActions([action, ...])` for typed actions.
+Handles expose `id`, the current `snapshot`, `status()`, `wait()`, `cancel()`,
+and an `errorMessage` convenience over structured terminal outcomes.
 
-Recover after restart with `bot.actionRun(runId)` or `bot.scriptRun(runId)`.
+Recover after restart with `bot.actionRun(runId)`.
 `wait()` returns every terminal status rather than throwing for a run-level
 failure. Network and HTTP failures still throw structured SDK errors.
 
-Starts generate a UUID idempotency key by default. Save `run.idempotencyKey`
-when durable coordination matters. Retry an uncertain submission with the same
-explicit key; use a new key only to intentionally create new work. Recover
-known work by run id instead of submitting it again. Blank keys are rejected
-before network I/O.
-
-For a lost submission response, `prayer.lookupRun(botId, "actions", key, actions)`
-or `prayer.lookupRun(botId, "script", key, script)` verifies the original
-payload without admitting work. Supply the stable bot ID and a bearer token.
-The host and any proxy must support authenticated HTTP QUERY with a JSON
-body. A missing receipt returns null. A conflicting payload raises a 409
-error. Keep the claim until the original intent is verified. The previous
-key-only lookup signature cannot establish intent.
-
-Client-owned interruption policy can enqueue higher-precedence work with
-`bot.executeActionOverride(actions)` or
-`bot.executeScriptOverride(prayerlang)`. Pass `{ returnToOrigin: true }` for a
-best-effort return to the interruption location; the default is `false`.
-
 ```ts
-const run = await bot.startScript("wait 1;", {
-  idempotencyKey: "deployment-42-step-1",
-});
+const run = await bot.startActions(wait(1));
 await run.cancel("operator request");
 ```
 
@@ -152,14 +130,8 @@ semver-governed when the package leaves alpha.
 ### Job helpers
 
 Use `queueFacts(await bot.queue())` to distinguish an explicitly idle scheduler
-from incomplete telemetry. A snapshot does not reserve a bot. Use
-`recoverAction(prayer, bot.id, savedKey, originalActions, {signal})` to wait for
-a known action without starting a new one. A missing receipt returns null and
-does not authorize another write. If a supervisor owns the dispatch, supply a
-join callback that only reattaches and validate the saved slot after lookup.
+from incomplete telemetry. A snapshot does not reserve a bot.
 
 `readHistory` takes a one-based page reader and a completion predicate.
 `historyBetween` uses inclusive Unix millisecond bounds on newest-first ISO
-timestamps. Incomplete evidence returns undefined. For inventory claims,
-`reserveMovement` persists an accepted ID before returning. On checkpoint
-failure retain the original key for reconciliation.
+timestamps. Incomplete evidence returns undefined.

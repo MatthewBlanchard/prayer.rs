@@ -5,7 +5,7 @@
 //! runtime or SpaceMolt account transport directly.
 //!
 //! The normal path is [`PrayerSdk::connect`] → [`PrayerSdk::bot`] → typed
-//! actions or PrayerLang runs. See the `bot_bootstrap` and `run_handles`
+//! action runs. See the `bot_bootstrap` and `run_handles`
 //! examples for complete lifecycle and recovery flows. Common imports are
 //! collected in [`prelude`]. HTTP wire records live in `prayer-api-contracts`.
 
@@ -84,16 +84,6 @@ pub struct WatchedMarketBook {
     pub book: spacemolt_lib_rs::commands::MarketDepthResponse,
 }
 
-/// Execution semantics for a client-submitted override.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct OverrideOptions {
-    #[serde(default)]
-    pub return_to_origin: bool,
-}
-
 /// Recovery decisions are part of the wire contract. Never infer them from messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -137,7 +127,6 @@ pub struct RunProgress {
     pub action_id: Option<String>,
     pub operation: Option<String>,
     pub request_id: Option<Uuid>,
-    pub interrupt: bool,
     pub tick: Option<u64>,
     pub upstream_code: Option<String>,
     pub action_index: Option<usize>,
@@ -150,20 +139,27 @@ pub struct RunProgress {
     pub native_success: Option<bool>,
 }
 impl RunProgress {
-    fn new(reason: ReceiptReason) -> Self {
-        let disposition = match reason {
+    fn disposition(reason: ReceiptReason) -> Disposition {
+        match reason {
             ReceiptReason::InProgress => Disposition::AwaitReceipt,
             ReceiptReason::Confirmed => Disposition::Complete,
             ReceiptReason::UnknownEffect => Disposition::Reconcile,
             _ => Disposition::Stop,
-        };
+        }
+    }
+    fn with_reason(mut self, reason: ReceiptReason) -> Self {
+        self.reason = reason;
+        self.disposition = Self::disposition(reason);
+        self
+    }
+    fn new(reason: ReceiptReason) -> Self {
+        let disposition = Self::disposition(reason);
         Self {
             reason,
             disposition,
             action_id: None,
             operation: None,
             request_id: None,
-            interrupt: false,
             tick: None,
             upstream_code: None,
             action_index: None,
@@ -194,31 +190,6 @@ pub enum ActionRunOutcome {
         receipt: Box<spacemolt_lib_rs::schema::CraftJobResponse>,
     },
 }
-/// Terminal result of a submitted PrayerLang script.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum ScriptRunOutcome {
-    Success {
-        message: Option<String>,
-    },
-    Error {
-        kind: ScriptErrorKind,
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ScriptErrorKind {
-    Runtime,
-    UserHalt,
-    Cancelled,
-    Replaced,
-    Shutdown,
-    RunnerExited,
-    Internal,
-}
-
 impl From<ActionBatchOutcome> for ActionRunOutcome {
     fn from(value: ActionBatchOutcome) -> Self {
         match value {
@@ -237,39 +208,12 @@ impl From<ActionBatchOutcome> for ActionRunOutcome {
     }
 }
 
-impl From<ScriptOutcomeDto> for ScriptRunOutcome {
-    fn from(value: ScriptOutcomeDto) -> Self {
-        match value {
-            ScriptOutcomeDto::Success { message } => Self::Success { message },
-            ScriptOutcomeDto::Error { kind, message } => Self::Error {
-                kind: kind.into(),
-                message,
-            },
-        }
-    }
-}
-
-impl From<ScriptErrorKindDto> for ScriptErrorKind {
-    fn from(value: ScriptErrorKindDto) -> Self {
-        match value {
-            ScriptErrorKindDto::Runtime => Self::Runtime,
-            ScriptErrorKindDto::UserHalt => Self::UserHalt,
-            ScriptErrorKindDto::Cancelled => Self::Cancelled,
-            ScriptErrorKindDto::Replaced => Self::Replaced,
-            ScriptErrorKindDto::Shutdown => Self::Shutdown,
-            ScriptErrorKindDto::RunnerExited => Self::RunnerExited,
-            ScriptErrorKindDto::Internal => Self::Internal,
-        }
-    }
-}
-
 /// Common application-facing imports.
 pub mod prelude {
     pub use crate::{
         Action, ActionRunHandle, ActionRunOutcome, BotHandle, BotSelector, BotState, BotStateEntry,
         Catalog, Galaxy, GoTarget, LaneOwner, PrayerSdk, PrayerSdkOptions, PrayerState,
-        QueueSnapshot, RunId, RunStatus, ScriptErrorKind, ScriptRunHandle, ScriptRunOutcome,
-        SdkClientError, SdkError, SdkExecutionError, StartupAccountStatus, StartupReport,
+        QueueSnapshot, RunId, RunStatus, SdkClientError, SdkError, SdkExecutionError, StartupAccountStatus, StartupReport,
         StationMarket, WaitOptions,
     };
 }
@@ -457,7 +401,6 @@ pub struct StartupReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LaneOwner {
-    PrayerLang,
     Controller { controller_kind: String },
     Manual,
 }
@@ -465,7 +408,6 @@ pub enum LaneOwner {
 impl From<&QueueOwner> for LaneOwner {
     fn from(owner: &QueueOwner) -> Self {
         match owner {
-            QueueOwner::PrayerLang { .. } => Self::PrayerLang,
             QueueOwner::Controller { kind, .. } => Self::Controller {
                 controller_kind: kind.clone(),
             },
@@ -576,10 +518,6 @@ impl From<BotId> for BotSelector {
 /// Transport-neutral SDK failure.
 #[derive(Debug, Error)]
 pub enum SdkError {
-    #[error("an unresolved mutation holds this account")]
-    UnresolvedEffect,
-    #[error("key belongs to a different intent")]
-    KeyConflict,
     #[error("no stable idle eligible market owner")]
     MarketOwnerUnavailable,
     #[error("invalid upstream item book")]
@@ -704,7 +642,7 @@ pub struct BotHandle {
 /// is synchronous and never performs transport I/O or takes runtime locks.
 #[derive(Debug, Clone)]
 pub struct PrayerState {
-    inner: prayer_state::StateSnapshot<RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>,
+    inner: prayer_state::StateSnapshot,
 }
 
 impl PrayerState {
@@ -747,8 +685,7 @@ impl PrayerState {
 }
 
 impl std::ops::Deref for PrayerState {
-    type Target =
-        prayer_state::StateSnapshot<RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>;
+    type Target = prayer_state::StateSnapshot;
     fn deref(&self) -> &Self::Target {
         &self.inner
     }
@@ -779,11 +716,8 @@ pub struct QueueSnapshot {
     pub owner: Option<LaneOwner>,
     pub running_action: bool,
     pub pending_actions: usize,
-    pub interrupt_active: bool,
     pub halted: bool,
     pub halt_reason: Option<String>,
-    #[serde(skip)]
-    prayerlang: String,
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -791,7 +725,6 @@ pub struct QueueSnapshot {
 pub struct QueueLaneSnapshot {
     pub active: bool,
     pub pending_actions: usize,
-    pub prayerlang: String,
 }
 
 /// One cached galaxy route lookup.
@@ -829,26 +762,11 @@ pub struct RouteSelection {
     pub safe: bool,
 }
 
-impl QueueSnapshot {
-    pub fn rendered_prayerlang(&self) -> &str {
-        &self.prayerlang
-    }
-}
-
 #[derive(Clone)]
 pub struct ActionRunHandle {
     session_id: SessionId,
     run_id: RunId,
     service: Arc<RuntimeService>,
-    prayerlang: String,
-}
-
-#[derive(Clone)]
-pub struct ScriptRunHandle {
-    session_id: SessionId,
-    run_id: RunId,
-    service: Arc<RuntimeService>,
-    prayerlang: String,
 }
 
 #[cfg(test)]
@@ -1090,10 +1008,7 @@ impl PrayerSdk {
 
     /// Raw host projection input. Application code should use [`Self::state`].
     #[doc(hidden)]
-    pub async fn host_state(
-        &self,
-    ) -> prayer_state::StateSnapshot<RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>
-    {
+    pub async fn host_state(&self) -> prayer_state::StateSnapshot {
         self.service.state_snapshot().await
     }
 
@@ -1209,12 +1124,6 @@ impl PrayerSdk {
 
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
-    pub fn inject_market_depth(&self) {
-        self.service.inject_market_depth()
-    }
-
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
     pub async fn rename_test_bot(&self, id: &str, name: &str) -> Result<(), SdkError> {
         let session = self.service.session_for_bot_selector(id).await?;
         self.service
@@ -1320,117 +1229,15 @@ impl BotHandle {
         self.inner.halt(reason).await
     }
 
-    /// Returns the current or most recent PrayerLang execution for this bot.
-    pub async fn script_execution(&self) -> Result<Option<ScriptExecutionDto>, SdkError> {
-        self.inner
-            .service
-            .script_execution(self.inner.id.into_uuid())
-            .await
-    }
-
-    /// Persist an intent key with the original batch. Dropping the caller
-    /// cannot cancel admission once the task owns it.
-    pub async fn start_keyed_actions(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        key: String,
-    ) -> Result<ActionRunHandle, SdkError> {
-        let bot = self.clone();
-        let actions: Vec<_> = actions.into_iter().collect();
-        tokio::spawn(async move {
-            bot.start_keyed_actions_with_reservation(actions, key, |_| async { Ok(()) })
-                .await
-        })
-        .await
-        .map_err(|err| SdkError::InvalidRuntimeState(err.to_string()))?
-    }
-
-    /// The host must drive the reservation future to completion.
-    #[doc(hidden)]
-    pub async fn start_keyed_actions_with_reservation<F, Fut>(
-        &self,
-        actions: Vec<Action>,
-        key: String,
-        reserve: F,
-    ) -> Result<ActionRunHandle, SdkError>
-    where
-        F: FnOnce(RunId) -> Fut,
-        Fut: std::future::Future<Output = Result<(), SdkError>>,
-    {
-        let key = key.trim();
-        if key.is_empty() || key.len() > 255 {
-            return Err(SdkError::BadRequest("invalid action key".into()));
-        }
-        let id = self.inner.id.into_uuid();
-        let service = &self.inner.service;
-        let _guard = service.admission_guard(id).await?;
-        if let Some(run) = service.action_binding(id, key, &actions)? {
-            let existing = self.action_run(run.clone()).await?;
-            reserve(run).await?;
-            return Ok(existing);
-        }
-        self.start_reserved_actions(actions.clone(), true, |run| async move {
-            reserve(run.clone()).await?;
-            service.bind_actions(id, key, &actions, &run)
-        })
-        .await
-    }
-
     pub async fn start_actions(
         &self,
         actions: impl IntoIterator<Item = Action>,
     ) -> Result<ActionRunHandle, SdkError> {
-        self.start_actions_with_reservation(actions, |_| async { Ok(()) })
-            .await
-    }
-
-    /// Reserve an idempotency mapping after validation and lane acquisition,
-    /// before any runner can see the batch. The host must drive this to completion.
-    pub async fn start_actions_with_reservation<F, Fut>(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        reserve: F,
-    ) -> Result<ActionRunHandle, SdkError>
-    where
-        F: FnOnce(RunId) -> Fut,
-        Fut: std::future::Future<Output = Result<(), SdkError>>,
-    {
-        self.start_reserved_actions(actions, false, reserve).await
-    }
-
-    async fn start_reserved_actions<F, Fut>(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        keyed: bool,
-        reserve: F,
-    ) -> Result<ActionRunHandle, SdkError>
-    where
-        F: FnOnce(RunId) -> Fut,
-        Fut: std::future::Future<Output = Result<(), SdkError>>,
-    {
         self.inner.ensure_running()?;
         let actions: Vec<Action> = actions.into_iter().collect();
-        if !keyed && actions.iter().any(Action::is_shipment) {
-            return Err(SdkError::BadRequest("shipment requires an idempotency key".into()));
-        }
         validate_action_batch(&actions)?;
         let lane = self.inner.try_acquire_action_lane().await?;
         let run_id = lane.run_id();
-        if let Err(error) = reserve(run_id.clone()).await {
-            lane.service
-                .cancel_action_run(
-                    lane.session_id.into_uuid(),
-                    &run_id,
-                    "action reservation failed".into(),
-                )
-                .await?;
-            return Err(error);
-        }
-        let prayerlang = actions
-            .iter()
-            .map(prayer_lang::render_action)
-            .collect::<Vec<_>>()
-            .join("\n");
         let envelopes = action_envelopes(&run_id, actions);
         if let Err(error) = lane
             .service
@@ -1467,7 +1274,6 @@ impl BotHandle {
             session_id,
             run_id,
             service: Arc::clone(&lane.service),
-            prayerlang,
         })
     }
 
@@ -1478,44 +1284,8 @@ impl BotHandle {
         self.start_actions(actions).await?.wait().await
     }
 
-    /// Enqueue typed work on the higher-precedence lane.
-    pub async fn execute_action_override(
-        &self,
-        actions: impl IntoIterator<Item = Action>,
-        options: OverrideOptions,
-    ) -> Result<(), SdkError> {
-        self.inner.ensure_running()?;
-        let actions = actions.into_iter().collect::<Vec<_>>();
-        validate_action_batch(&actions)?;
-        if actions.iter().any(Action::is_shipment) {
-            return Err(SdkError::BadRequest("shipment requires a keyed action run".into()));
-        }
-        if matches!(actions.as_slice(), [Action::FacilityJobAdd(_)]) {
-            return Err(SdkError::BadRequest(
-                "facility_job_add requires an action run".into(),
-            ));
-        }
-        self.inner
-            .service
-            .submit_action_override(self.inner.id.into_uuid(), actions, options)
-            .await
-    }
-
-    /// Parse a linear PrayerLang plan and enqueue it on the override lane.
-    pub async fn execute_script_override(
-        &self,
-        script: impl Into<String>,
-        options: OverrideOptions,
-    ) -> Result<(), SdkError> {
-        self.inner.ensure_running()?;
-        self.inner
-            .service
-            .submit_script_override(self.inner.id.into_uuid(), script.into(), options)
-            .await
-    }
-
     pub async fn action_run(&self, run_id: RunId) -> Result<ActionRunHandle, SdkError> {
-        let run = self
+        let _run = self
             .inner
             .service
             .action_run(self.inner.id.into_uuid(), &run_id)
@@ -1523,90 +1293,13 @@ impl BotHandle {
             .ok_or_else(|| SdkError::RunNotFound {
                 run_id: run_id.clone(),
             })?;
-        let prayerlang = run
-            .actions
-            .iter()
-            .map(|envelope| prayer_lang::render_action(&envelope.action))
-            .collect::<Vec<_>>()
-            .join("\n");
         Ok(ActionRunHandle {
             session_id: self.inner.id,
             run_id,
             service: Arc::clone(&self.inner.service),
-            prayerlang,
         })
     }
 
-    pub async fn start_script(
-        &self,
-        source: impl Into<String>,
-    ) -> Result<ScriptRunHandle, SdkError> {
-        let source = source.into();
-        let (run_id, prayerlang) = self.inner.try_start_script_details(source).await?;
-        Ok(ScriptRunHandle {
-            session_id: self.inner.id,
-            run_id,
-            service: Arc::clone(&self.inner.service),
-            prayerlang,
-        })
-    }
-
-    /// Read the session checkpoint when the HTTP index was interrupted.
-    #[doc(hidden)]
-    pub async fn receipt_binding(
-        &self,
-        key: &str,
-        script: bool,
-    ) -> Result<Option<(String, RunId)>, SdkError> {
-        self.inner
-            .service
-            .receipt_binding(self.inner.id.into_uuid(), key, script)
-            .await
-    }
-
-    /// Submit a script with a durable per-bot intent key.
-    pub async fn start_keyed_script(
-        &self,
-        source: String,
-        key: String,
-    ) -> Result<ScriptRunHandle, SdkError> {
-        self.inner.ensure_running()?;
-        let key = key.trim().to_owned();
-        if key.is_empty() || key.len() > 255 {
-            return Err(SdkError::BadRequest("invalid script key".into()));
-        }
-        let (run_id, prayerlang) = self
-            .inner
-            .service
-            .start_keyed_script(self.inner.id.into_uuid(), source, Some(key))
-            .await?;
-        Ok(ScriptRunHandle {
-            session_id: self.inner.id,
-            run_id,
-            service: Arc::clone(&self.inner.service),
-            prayerlang,
-        })
-    }
-
-    pub async fn script_run(&self, run_id: RunId) -> Result<ScriptRunHandle, SdkError> {
-        let execution = self
-            .inner
-            .service
-            .script_receipt(self.inner.id.into_uuid(), &run_id)
-            .await?
-            .filter(|execution| execution.run_id.as_ref() == Some(&run_id))
-            .ok_or_else(|| SdkError::RunNotFound {
-                run_id: run_id.clone(),
-            })?;
-        let prayerlang = execution.script.clone().unwrap_or_default();
-        debug_assert_eq!(execution.run_id.as_ref(), Some(&run_id));
-        Ok(ScriptRunHandle {
-            session_id: self.inner.id,
-            run_id,
-            service: Arc::clone(&self.inner.service),
-            prayerlang,
-        })
-    }
 
     pub async fn queue(&self) -> Result<QueueSnapshot, SdkError> {
         let scheduler = self
@@ -1614,28 +1307,13 @@ impl BotHandle {
             .service
             .scheduler_snapshot(self.inner.id.into_uuid())
             .await?;
-        let override_active =
-            scheduler.interrupt.is_some() || !scheduler.interrupt_pending.is_empty();
-        let prayerlang = if override_active {
-            self.inner
-                .service
-                .override_scheduler_prayer(self.inner.id.into_uuid())
-                .await?
-        } else {
-            self.inner
-                .service
-                .normal_scheduler_prayer(self.inner.id.into_uuid())
-                .await?
-        };
         Ok(QueueSnapshot {
             generation: scheduler.generation,
             owner: scheduler.claim.as_ref().map(|claim| (&claim.owner).into()),
             running_action: scheduler.running.is_some(),
             pending_actions: scheduler.pending.len(),
-            interrupt_active: override_active,
             halted: scheduler.halted,
             halt_reason: scheduler.halt_reason,
-            prayerlang,
         })
     }
 
@@ -1648,28 +1326,6 @@ impl BotHandle {
         Ok(QueueLaneSnapshot {
             active: scheduler.running.is_some(),
             pending_actions: scheduler.pending.len(),
-            prayerlang: self
-                .inner
-                .service
-                .normal_scheduler_prayer(self.inner.id.into_uuid())
-                .await?,
-        })
-    }
-
-    pub async fn override_queue(&self) -> Result<QueueLaneSnapshot, SdkError> {
-        let scheduler = self
-            .inner
-            .service
-            .scheduler_snapshot(self.inner.id.into_uuid())
-            .await?;
-        Ok(QueueLaneSnapshot {
-            active: scheduler.interrupt.is_some(),
-            pending_actions: scheduler.interrupt_pending.len(),
-            prayerlang: self
-                .inner
-                .service
-                .override_scheduler_prayer(self.inner.id.into_uuid())
-                .await?,
         })
     }
 }
@@ -1693,9 +1349,6 @@ impl ActionRunHandle {
     }
     pub fn id(&self) -> &RunId {
         &self.run_id
-    }
-    pub fn prayerlang(&self) -> &str {
-        &self.prayerlang
     }
 
     pub async fn status(&self) -> Result<RunStatus<ActionRunOutcome>, SdkError> {
@@ -1745,84 +1398,6 @@ impl ActionRunHandle {
         run.outcome
             .map(Into::into)
             .ok_or_else(|| SdkError::InvalidRuntimeState("cancelled run is not terminal".into()))
-    }
-}
-
-impl ScriptRunHandle {
-    pub async fn progress(
-        &self,
-        status: &RunStatus<ScriptRunOutcome>,
-    ) -> Result<RunProgress, SdkError> {
-        let reason = match status {
-            RunStatus::Running => ReceiptReason::InProgress,
-            RunStatus::Terminal(ScriptRunOutcome::Success { .. }) => ReceiptReason::Confirmed,
-            RunStatus::Terminal(ScriptRunOutcome::Error {
-                kind:
-                    ScriptErrorKind::Runtime | ScriptErrorKind::Internal | ScriptErrorKind::RunnerExited,
-                ..
-            }) => ReceiptReason::Interrupted,
-            _ => ReceiptReason::Cancelled,
-        };
-        self.service
-            .progress(self.session_id.into_uuid(), &self.run_id, reason)
-            .await
-    }
-    pub fn id(&self) -> &RunId {
-        &self.run_id
-    }
-    pub fn prayerlang(&self) -> &str {
-        &self.prayerlang
-    }
-
-    pub async fn status(&self) -> Result<RunStatus<ScriptRunOutcome>, SdkError> {
-        let execution = self
-            .service
-            .script_receipt(self.session_id.into_uuid(), &self.run_id)
-            .await?
-            .ok_or_else(|| SdkError::RunNotFound {
-                run_id: self.run_id.clone(),
-            })?;
-        if execution.run_id.as_ref() != Some(&self.run_id) {
-            return Err(SdkError::RunNotFound {
-                run_id: self.run_id.clone(),
-            });
-        }
-        Ok(match execution.state {
-            ScriptExecutionStateDto::Running { .. } => RunStatus::Running,
-            ScriptExecutionStateDto::Stopped { outcome, .. } => RunStatus::Terminal(outcome.into()),
-        })
-    }
-
-    pub async fn wait(&self) -> Result<ScriptRunOutcome, SdkError> {
-        self.wait_with(WaitOptions::default()).await
-    }
-
-    pub async fn wait_with(&self, options: WaitOptions) -> Result<ScriptRunOutcome, SdkError> {
-        let wait = async {
-            loop {
-                if let RunStatus::Terminal(outcome) = self.status().await? {
-                    return Ok::<_, SdkError>(outcome);
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        };
-        match options.timeout {
-            Some(timeout) => {
-                tokio::time::timeout(timeout, wait)
-                    .await
-                    .map_err(|_| SdkError::WaitTimedOut {
-                        run_id: self.run_id.clone(),
-                    })?
-            }
-            None => wait.await,
-        }
-    }
-
-    pub async fn cancel(&self, reason: impl Into<String>) -> Result<ScriptRunOutcome, SdkError> {
-        self.service
-            .cancel_script_run(self.session_id.into_uuid(), &self.run_id, reason.into())
-            .await?;
-        self.wait().await
     }
 }
 
@@ -1884,40 +1459,6 @@ impl SdkSessionHandle {
     /// Shared facts are available from [`PrayerSdk::state`].
     async fn state(&self) -> Result<prayer_state::FleetEntry, SdkError> {
         self.service.bot_snapshot(self.id.into_uuid()).await
-    }
-
-    #[cfg(test)]
-    async fn set_script(&self, script: impl Into<String>) -> Result<String, SdkError> {
-        self.ensure_running()?;
-        self.service
-            .set_script(self.id.into_uuid(), script.into())
-            .await
-    }
-
-    #[cfg(test)]
-    async fn execute(&self, reason: impl Into<String>) -> Result<(), SdkError> {
-        self.ensure_running()?;
-        let _reason = reason.into();
-        self.service
-            .start_script_runner(self.id.into_uuid(), "sdk")
-            .await
-    }
-
-    #[cfg(test)]
-    async fn try_start_script(&self, script: impl Into<String>) -> Result<RunId, SdkError> {
-        self.try_start_script_details(script)
-            .await
-            .map(|(run_id, _)| run_id)
-    }
-
-    async fn try_start_script_details(
-        &self,
-        script: impl Into<String>,
-    ) -> Result<(RunId, String), SdkError> {
-        self.ensure_running()?;
-        self.service
-            .start_sdk_script(self.id.into_uuid(), script.into())
-            .await
     }
 
     async fn halt(&self, reason: Option<String>) -> Result<(), SdkError> {
@@ -2269,7 +1810,7 @@ mod architecture_tests {
     }
 
     #[tokio::test]
-    async fn bot_start_validates_before_claiming_and_projects_prayerlang() {
+    async fn bot_start_validates_before_claiming() {
         let (_sdk, bot) = test_bot("public-action-run").await;
         assert!(matches!(
             bot.start_actions(Vec::<Action>::new()).await,
@@ -2281,7 +1822,6 @@ mod architecture_tests {
             .start_actions([Action::Wait { ticks: 100 }])
             .await
             .expect("run");
-        assert!(run.prayerlang().contains("wait 100"));
         assert_eq!(run.id(), &run.run_id);
         let outcome = run.cancel("test cancellation").await.expect("cancel");
         assert!(matches!(outcome, ActionRunOutcome::Cancelled { .. }));
@@ -2298,26 +1838,10 @@ mod architecture_tests {
         drop(run);
 
         let attached = bot.action_run(run_id).await.expect("reattach run");
-        assert!(attached.prayerlang().contains("wait 100"));
         let outcome = attached.cancel("detached cleanup").await.expect("cancel");
         assert!(matches!(outcome, ActionRunOutcome::Cancelled { .. }));
     }
 
-    #[tokio::test]
-    async fn script_handle_exposes_identity_projection_and_cancellation() {
-        let (_sdk, bot) = test_bot("public-script-run").await;
-        let run = bot.start_script("go alpha;").await.expect("script run");
-        assert!(!run.id().0.is_empty());
-        assert_eq!(run.prayerlang(), "go alpha;");
-        let outcome = run.cancel("test cancellation").await.expect("cancel");
-        assert!(matches!(
-            outcome,
-            ScriptRunOutcome::Error {
-                kind: ScriptErrorKind::Cancelled,
-                ..
-            }
-        ));
-    }
 
     #[tokio::test]
     async fn shutdown_is_idempotent_and_rejects_new_work() {
@@ -2384,7 +1908,6 @@ mod architecture_tests {
             "src/lib.rs",
             "src/knowledge/inventory/mod.rs",
             "src/knowledge/projection/commander.rs",
-            "src/knowledge/virtual_market/service.rs",
             "src/knowledge/ingestion/service.rs",
             "src/service/execution/mod.rs",
         ] {
@@ -2450,79 +1973,6 @@ mod architecture_tests {
         );
     }
 
-    #[tokio::test]
-    async fn script_and_typed_actions_share_one_exclusive_lane() {
-        let client = Arc::new(SpacemoltClient::default());
-        let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root = std::env::temp_dir().join(format!("prayer-sdk-action-lane-{}", Uuid::new_v4()));
-        options.runtime.knowledge_state_path = root.join("knowledge.json");
-        options.runtime.session_state_path = root.join("sessions.json");
-        let sdk = PrayerSdk::new(options);
-        let id = sdk
-            .create_session(CreateSession::default())
-            .await
-            .expect("session");
-        let session = sdk.session(id).await.expect("handle");
-
-        let lane = session
-            .try_acquire_action_lane()
-            .await
-            .expect("manual claim");
-        let run_id = lane.run_id();
-        assert!(matches!(
-            session.try_acquire_action_lane().await,
-            Err(SdkError::LaneBusy { .. })
-        ));
-        assert!(matches!(
-            session.set_script("go alpha;").await,
-            Err(SdkError::LaneBusy { .. })
-        ));
-
-        session
-            .cancel_action_run(run_id, "test complete")
-            .await
-            .expect("cancel");
-        session.set_script("go alpha;").await.expect("script claim");
-        assert!(matches!(
-            session.try_acquire_action_lane().await,
-            Err(SdkError::LaneBusy { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn client_overrides_share_one_exclusive_lane() {
-        let client = Arc::new(SpacemoltClient::default());
-        let mut options = PrayerSdkOptions::new(client, "https://game.spacemolt.com");
-        let root =
-            std::env::temp_dir().join(format!("prayer-sdk-override-lane-{}", Uuid::new_v4()));
-        options.runtime.knowledge_state_path = root.join("knowledge.json");
-        options.runtime.session_state_path = root.join("sessions.json");
-        let sdk = PrayerSdk::new(options);
-        let id = sdk
-            .create_session(CreateSession::default())
-            .await
-            .expect("session");
-        sdk.service
-            .submit_action_override(
-                id.into_uuid(),
-                vec![prayer_actions::Action::Wait { ticks: 30 }],
-                OverrideOptions::default(),
-            )
-            .await
-            .expect("first override");
-        assert!(matches!(
-            sdk.service
-                .submit_action_override(
-                    id.into_uuid(),
-                    vec![prayer_actions::Action::Wait { ticks: 1 }],
-                    OverrideOptions::default(),
-                )
-                .await,
-            Err(SdkError::LaneBusy { .. })
-        ));
-
-        sdk.shutdown().await.expect("shutdown");
-    }
 
     #[tokio::test]
     async fn aggregate_state_is_cache_only_and_reuses_canonical_arcs() {

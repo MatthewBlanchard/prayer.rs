@@ -77,13 +77,9 @@ async fn shipment_requires_a_key_isolation_and_exact_fresh_terms() {
             row.pointer_mut(head).unwrap()[key] = value;
         }
         let (_sdk, bot, _, server) = setup(board, "start").await;
-        assert!(bot.start_actions([accept()]).await.is_err());
-        assert!(bot
-            .start_keyed_actions([accept(), deliver()], "batch".into())
-            .await
-            .is_err());
+        assert!(bot.start_actions([accept(), deliver()]).await.is_err());
         let run = bot
-            .start_keyed_actions([accept()], "key".into())
+            .start_actions([accept()])
             .await
             .unwrap();
         assert!(
@@ -97,7 +93,7 @@ async fn shipment_requires_a_key_isolation_and_exact_fresh_terms() {
     other["contractor"]["id"] = json!("other");
     let (_sdk, bot, _, server) = setup(json!({"action":"get","contract":other}), "end").await;
     let run = bot
-        .start_keyed_actions([deliver()], "delivery".into())
+        .start_actions([deliver()])
         .await
         .unwrap();
     assert!(matches!(
@@ -127,23 +123,27 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
     ] {
         let (sdk, bot, id, server) = setup(read, base).await;
         let run = bot
-            .start_keyed_actions([action.clone()], "key".into())
+            .start_actions([action.clone()])
             .await
             .unwrap();
         let sent = tokio::time::timeout(Duration::from_secs(3), server.wait_for_action(verb))
             .await
             .unwrap_or_else(|_| panic!("missing {verb}: {:?}", server.sent()));
-        let record =
-            super::super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-                .unwrap()
-                .pop()
-                .unwrap();
+        let d = sdk
+            .service()
+            .get_session(id)
+            .await
+            .unwrap()
+            .lock()
+            .await
+            .dispatch
+            .clone()
+            .unwrap();
         let frame = RawFrame {
             kind: "action_result".into(),
             request_id: sent.request_id.clone(),
             payload: Some(json!({"command":"shipping","tick":21,"result":{"details":details}})),
         };
-        let d = record.dispatch.as_ref().unwrap();
         let actor = crate::BotId::from("test");
         assert_eq!(d.shipment_proof(Some(&actor), &frame), Some(true));
         for (path, value) in [
@@ -175,7 +175,6 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
             "wrong_id",
             "extra",
         ] {
-            let restart = isolated_sdk();
             if mode != "missing" {
                 let mut bad = frame.clone();
                 if mode == "pending" {
@@ -200,33 +199,9 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
                         continue;
                     }
                 }
-                restart
-                    .service()
-                    .session_store
-                    .archive(id, "wire", sent.request_id.as_deref().unwrap(), &bad)
-                    .unwrap();
-            }
-            restart
-                .service()
-                .restore_persisted_session(record.clone())
-                .await
-                .unwrap();
-            let pilot = restart.bot("test").await.unwrap();
-            let handle = pilot.action_run(run.id().clone()).await.unwrap();
-            let progress = handle
-                .progress(&handle.status().await.unwrap())
-                .await
-                .unwrap();
-            assert!(progress.shipment_details.is_none());
-            if mode == "refused" || (mode == "unavailable" && verb == "accept") {
-                assert_eq!(progress.reason, crate::ReceiptReason::Refused);
-                assert_eq!(progress.native_success, Some(false));
-            } else {
-                assert_eq!(progress.reason, crate::ReceiptReason::UnknownEffect);
-                assert!(matches!(
-                    pilot.start_actions([Action::Wait { ticks: 1 }]).await,
-                    Err(crate::SdkError::UnresolvedEffect)
-                ));
+                let expected = (mode == "refused" || (mode == "unavailable" && verb == "accept"))
+                    .then_some(false);
+                assert_eq!(d.shipment_proof(Some(&actor), &bad), expected, "{mode}");
             }
         }
         server.server_send(frame.clone());
@@ -238,34 +213,7 @@ async fn shipment_recovery_requires_original_typed_receipt_and_never_replays() {
             matches!(outcome, ActionRunOutcome::Succeeded),
             "{outcome:?}"
         );
-        assert_eq!(
-            bot.start_keyed_actions([action], "key".into())
-                .await
-                .unwrap()
-                .id(),
-            run.id()
-        );
-        assert!(bot
-            .start_keyed_actions([Action::Wait { ticks: 1 }], "key".into())
-            .await
-            .is_err());
-        let cold = isolated_sdk();
-        cold.service()
-            .session_store
-            .archive(id, "wire", sent.request_id.as_deref().unwrap(), &frame)
-            .unwrap();
-        cold.service()
-            .restore_persisted_session(record)
-            .await
-            .unwrap();
-        let restored = cold
-            .bot("test")
-            .await
-            .unwrap()
-            .action_run(run.id().clone())
-            .await
-            .unwrap();
-        for handle in [&run, &restored] {
+        for handle in [&run] {
             let status = handle.status().await.unwrap();
             assert!(matches!(
                 status,

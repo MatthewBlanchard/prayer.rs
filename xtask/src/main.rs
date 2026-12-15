@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use std::{
     env, fs,
     fs::File,
@@ -40,12 +40,8 @@ enum Task {
         #[arg(long, default_value = "https://game.spacemolt.com")]
         base_url: String,
     },
-    /// Run the Prayer API and a selected client with supervised shutdown.
-    Run {
-        /// Optional interactive client. Omit to run services only.
-        #[arg(long, value_enum)]
-        client: Option<Client>,
-    },
+    /// Run the Prayer API with supervised shutdown.
+    Run,
     /// Run the public API audit.
     AuditPublicApi,
     /// Show Prayer logs.
@@ -68,11 +64,6 @@ enum Task {
     },
 }
 
-#[derive(Clone, ValueEnum)]
-enum Client {
-    Web,
-}
-
 fn main() -> Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -85,7 +76,7 @@ fn main() -> Result<()> {
         Task::Generate => generate(&root),
         Task::Check => check(&root),
         Task::Build { offline, base_url } => build(&root, &base_url, offline),
-        Task::Run { client } => run_services(&root, client),
+        Task::Run => run_services(&root),
         Task::AuditPublicApi => audit_public_api(&root),
         Task::ShowLogs { lines } => show_logs(&root, lines),
         Task::PruneLogs => prune_logs(&root),
@@ -113,21 +104,11 @@ fn prerequisites() -> Result<()> {
 
 fn bootstrap(root: &Path) -> Result<()> {
     validate_version("cargo", &["--version"], 1, 88, None)?;
-    validate_version("node", &["--version"], 22, 13, None)?;
-    run(
-        "node",
-        &[
-            "--input-type=module",
-            "-e",
-            "import { DatabaseSync } from 'node:sqlite'",
-        ],
-    )
-    .context("the reference server requires Node with built-in SQLite enabled")?;
+    validate_version("node", &["--version"], 22, 0, None)?;
     validate_version(NPM, &["--version"], 10, 0, Some(12))?;
     let sdk = root.join("prayer-sdk-ts");
     run_in(sdk.clone(), NPM, &["ci"])?;
     run_in(sdk, NPM, &["run", "build"])?;
-    run_in(root.join("reference-client-ts"), NPM, &["ci"])?;
     match env::var("SPACEMOLT_CLERK_API_KEY") {
         Ok(value) if !value.trim().is_empty() => {
             println!("SpaceMolt credentials detected; live services may be started.")
@@ -187,7 +168,7 @@ fn validate_version(
 }
 
 fn require_node_dependencies(root: &Path) -> Result<()> {
-    let missing = ["prayer-sdk-ts", "reference-client-ts"]
+    let missing = ["prayer-sdk-ts"]
         .into_iter()
         .filter(|directory| !root.join(directory).join("node_modules").is_dir())
         .collect::<Vec<_>>();
@@ -362,9 +343,7 @@ fn compile_and_test(root: &Path) -> Result<()> {
         PYTHON,
         &["scripts/check_generated.py"],
     )?;
-    run_in(root.join("prayer-sdk-py"), PYTHON, &["-m", "pytest", "-q"])?;
-    run_in(root.join("reference-client-ts"), NPM, &["run", "build"])?;
-    run_in(root.join("reference-client-ts"), NPM, &["test"])
+    run_in(root.join("prayer-sdk-py"), PYTHON, &["-m", "pytest", "-q"])
 }
 
 fn run(program: &str, args: &[&str]) -> Result<()> {
@@ -383,7 +362,7 @@ fn status(command: &mut Command, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_services(root: &Path, client: Option<Client>) -> Result<()> {
+fn run_services(root: &Path) -> Result<()> {
     ensure_port_free("127.0.0.1:7777", "Prayer API")?;
     // Keep compilation outside the readiness window. A clean API build can take
     // longer than the startup timeout, but that does not mean startup failed.
@@ -391,39 +370,29 @@ fn run_services(root: &Path, client: Option<Client>) -> Result<()> {
         "cargo",
         &["build", "-p", "prayer-api", "--bin", "prayer-api"],
     )?;
-    let run_logs = prepare_run_logs(root, client.is_some())?;
+    let run_logs = prepare_run_logs(root)?;
     println!("Writing service logs to {}", run_logs.display());
     let mut api_command = Command::new("cargo");
     api_command.args(["run", "-p", "prayer-api", "--bin", "prayer-api"]);
     let mut api = spawn_logged(&mut api_command, "cargo", &run_logs.join("api.log"))?;
     let result = (|| {
         wait_for_port("127.0.0.1:7777", "Prayer API")?;
-        match client {
-            Some(Client::Web) => {
-                let mut client_command = Command::new(NPM);
-                client_command
-                    .current_dir("reference-client-ts")
-                    .args(["run", "dev"]);
-                wait_logged(&mut client_command, NPM, &run_logs.join("client.log"))
-            }
-            None => api
-                .wait()
-                .context("failed waiting for Prayer API")
-                .and_then(|status| {
-                    if status.success() {
-                        Ok(())
-                    } else {
-                        bail!("Prayer API exited with {status}")
-                    }
-                }),
-        }
+        api.wait()
+            .context("failed waiting for Prayer API")
+            .and_then(|status| {
+                if status.success() {
+                    Ok(())
+                } else {
+                    bail!("Prayer API exited with {status}")
+                }
+            })
     })();
     let _ = api.kill();
     let _ = api.wait();
     result
 }
 
-fn prepare_run_logs(root: &Path, include_client: bool) -> Result<PathBuf> {
+fn prepare_run_logs(root: &Path) -> Result<PathBuf> {
     let logs = log_root(root);
     let run_id = format!(
         "run-{}-{}",
@@ -434,37 +403,22 @@ fn prepare_run_logs(root: &Path, include_client: bool) -> Result<PathBuf> {
     let latest = logs.join("latest");
     fs::create_dir_all(&run)?;
     fs::create_dir_all(&latest)?;
-    for service in ["api", "client"] {
-        let latest_file = latest.join(format!("{service}.log"));
-        if latest_file.symlink_metadata().is_ok() {
-            fs::remove_file(&latest_file)
-                .with_context(|| format!("removing stale log link {}", latest_file.display()))?;
-        }
-        if service == "api" || include_client {
-            let run_file = run.join(format!("{service}.log"));
-            File::create(&run_file)?;
-            fs::hard_link(&run_file, &latest_file).with_context(|| {
-                format!(
-                    "linking latest log {} to {}",
-                    latest_file.display(),
-                    run_file.display()
-                )
-            })?;
-        }
+    let latest_file = latest.join("api.log");
+    if latest_file.symlink_metadata().is_ok() {
+        fs::remove_file(&latest_file)
+            .with_context(|| format!("removing stale log link {}", latest_file.display()))?;
     }
+    let run_file = run.join("api.log");
+    File::create(&run_file)?;
+    fs::hard_link(&run_file, &latest_file).with_context(|| {
+        format!(
+            "linking latest log {} to {}",
+            latest_file.display(),
+            run_file.display()
+        )
+    })?;
     prune_logs(root)?;
     Ok(run)
-}
-
-fn wait_logged(command: &mut Command, label: &str, log_path: &Path) -> Result<()> {
-    let mut child = spawn_logged(command, label, log_path)?;
-    let status = child
-        .wait()
-        .with_context(|| format!("failed waiting for {label}"))?;
-    if !status.success() {
-        bail!("{label} failed with {status}");
-    }
-    Ok(())
 }
 
 fn spawn_logged(command: &mut Command, label: &str, log_path: &Path) -> Result<Child> {
@@ -583,7 +537,7 @@ fn show_logs(root: &Path, lines: usize) -> Result<()> {
     let logs = log_root(root);
     let latest = logs.join("latest");
     println!("Log root: {}", logs.display());
-    for service in ["api", "client"] {
+    for service in ["api"] {
         let path = latest.join(format!("{service}.log"));
         if let Ok(text) = fs::read_to_string(&path) {
             println!("\n== {service}: last {lines} lines ==");

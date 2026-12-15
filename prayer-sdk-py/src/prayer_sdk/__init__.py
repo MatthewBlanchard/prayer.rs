@@ -1,6 +1,6 @@
 """Curated high-level Prayer SDK exports."""
 
-from .client import ActionRun, Bot, Prayer, ScriptRun
+from .client import ActionRun, Bot, Prayer
 from .errors import (
     LaneBusyError,
     PrayerApiError,
@@ -16,6 +16,6 @@ from .errors import (
 __all__ = [
     "ActionRun", "Bot", "LaneBusyError", "Prayer", "PrayerApiError",
     "PrayerAuthenticationError", "PrayerCompatibilityError", "PrayerConnectionError",
-    "PrayerNotFoundError", "PrayerTimeoutError", "PrayerValidationError", "ScriptRun",
+    "PrayerNotFoundError", "PrayerTimeoutError", "PrayerValidationError",
     "is_retryable_error",
 ]

@@ -52,12 +52,7 @@ impl RuntimeService {
                 &mut metadata,
                 observation,
             );
-            let dump_modes_changed =
-                reconcile_virtual_order_dump_modes(&mut knowledge, &observation.bot.state);
-            if dump_modes_changed && !merged {
-                knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-            }
-            merged || dump_modes_changed
+            merged
         };
         let knowledge = self.knowledge_state.snapshot();
         if !incoming_market_stations.is_empty() {

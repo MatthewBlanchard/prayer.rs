@@ -1,6 +1,6 @@
 //! Native action results group deposits and withdrawals under "storage".
 //! Bind that envelope to the original dispatch before trusting any delta.
-use super::persistence::{load_runtime_sessions, Dispatch, SessionStore};
+use super::persistence::{Dispatch, SessionStore};
 use prayer_actions::{Action, TransferEndpoint as Endpoint, TransferSubject};
 use serde_json::{json, Value};
 use spacemolt_lib_rs::protocol::RawFrame;
@@ -16,7 +16,7 @@ impl SessionStore {
         {
             return None;
         }
-        let records = load_runtime_sessions(&self.session_state_path).ok()?;
+        let records: Vec<_> = self.roster.lock().values().cloned().collect();
         let mut candidates = records.iter().filter(|row| {
             row.bot_id.as_deref() == Some(target)
                 || row
@@ -116,8 +116,7 @@ impl SessionStore {
         frame: &RawFrame,
     ) -> Option<bool> {
         let payload = frame.payload.as_ref()?;
-        if effect.interrupt
-            || frame.kind != "action_result"
+        if frame.kind != "action_result"
             || payload["command"] != "storage"
             || payload.as_object()?.len() != 3
             || payload["tick"].as_u64().is_none()
@@ -321,80 +320,4 @@ fn valid_ship_delta(effect: &Dispatch, result: &Value) -> bool {
         }
     }
     effect.valid_delta(&delta)
-}
-
-// A delayed first receipt can prove one transfer after the scheduler has
-// already discarded the rest of a failed batch. Preserve the batch failure.
-// Never turn an interrupted, cancelled or still active batch into a success.
-pub(super) fn stopped_transfer_prefix(
-    session: &super::sessions::SessionHandle,
-    effect: &Dispatch,
-    run: &prayer_actions::RunId,
-) -> bool {
-    use prayer_runtime::execution::ActionBatchOutcome;
-    let Some(batch) = session.engine.action_run(run) else {
-        return false;
-    };
-    let Some(ActionBatchOutcome::Failed {
-        action_index: 0,
-        ref message,
-    }) = batch.outcome
-    else {
-        return false;
-    };
-    if !matches!(
-        message.as_str(),
-        "Unconfirmed mutation: receipt unavailable"
-            | "Unconfirmed mutation after restart. Reconcile before resubmitting"
-    ) || batch.actions.len() < 2
-        || effect.index != Some(0)
-        || batch.actions.first() != Some(&effect.action)
-        || session.dispatch.is_some()
-        || session.engine.normal_lane_claim().is_some()
-    {
-        return false;
-    }
-    for (index, action) in batch.actions.iter().enumerate() {
-        if action.id.0 != format!("{}-{index}", run.0)
-            || !matches!(&action.origin, prayer_actions::ActionOrigin::Manual { run_id } if run_id == run)
-        {
-            return false;
-        }
-    }
-    let lane = session.engine.scheduler_snapshot();
-    if lane.claim.is_some()
-        || lane.running.is_some()
-        || !lane.pending.is_empty()
-        || lane.interrupt.is_some()
-        || !lane.interrupt_pending.is_empty()
-    {
-        return false;
-    }
-    if batch.actions.iter().all(|a| {
-        matches!(
-            &a.action,
-            Action::Transfer(prayer_actions::TransferRequest {
-                from: Endpoint::Cargo,
-                to: Endpoint::Storage,
-                subject: TransferSubject::Item {
-                    quantity: Some(_),
-                    ..
-                }
-            })
-        )
-    }) {
-        return true;
-    }
-    let [draw, gift] = batch.actions.as_slice() else {
-        return false;
-    };
-    let (Action::Transfer(a), Action::Transfer(b)) = (&draw.action, &gift.action) else {
-        return false;
-    };
-    matches!(a.subject, TransferSubject::Credits { .. })
-        && a.subject == b.subject
-        && a.from == Endpoint::Faction
-        && a.to == Endpoint::Cargo
-        && b.from == Endpoint::Cargo
-        && matches!(&b.to, Endpoint::Player(name) if !name.trim().is_empty())
 }

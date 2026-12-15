@@ -32,8 +32,7 @@ revision immediately, without a tick boundary or socket handoff. The response
 headers identify the generation and revision.
 
 Rollback prepares the previous handler against the current revision and
-publishes a higher generation. The reference supervisor uses the same rule
-for `replaceTurn`. Existing child payloads stay pinned. The host supplies
+publishes a higher generation. The host supplies
 trusted handler code and decides when to call these hooks. There is no
 remote code loader. Replacing the transport binary itself requires stopping
 admission, draining work, shutting down the SDK and releasing the lease before
@@ -49,24 +48,24 @@ body. Other metadata requests retain their usual response. Write
 `2 standard` and signal again to restore the previous behavior as generation
 3. Read the current generation from `/ready` before each change.
 
-For the reference server, set `PRAYER_LOCAL_JOB_PROFILE` to a separate file.
-Use `1 patient` then `2 standard` with SIGHUP on that process. Patient turns
-poll every two seconds and standard turns every 500 ms. Each script or plugin
-action records its policy before submission. A running child keeps its
-interval across changes and restart. The next child of the same job can use
-the newly selected policy. Both selectors accept only compiled choices and
-an expected generation. Generations start at one per owner lifetime.
-
 ## Durable state and recovery
 
-Back up the session and knowledge files, legacy API index, and all sibling
-`.lanes`, `.receipts`, `.admin-receipts`, `.aliases` and `.keys` directories together while
-quiescent. Keep the reference job file with that backup. Existing session and
-API index files remain readable. Per-session lane files supersede legacy
-entries. Each new API binding and displaced execution has a separate record.
-Receipt history has no automatic expiry. Monitor disk space and retain
-history while any key may recur. Older binaries that only understand the
-legacy files cannot safely take over these directories.
+Prayer persists only two files: the session roster (`runtime-sessions.json`,
+or `sessions.json` under an SDK state directory) and the world knowledge
+cache. The roster holds each bot's ID, label, SpaceMolt account selector,
+base URL and timestamps; it is rewritten atomically (temp file, fsync,
+rename) when a bot is added or its identity changes, and in full on
+shutdown. Execution state — lane claims, running and pending actions,
+continuations, action runs and receipts — lives in memory only. After a
+restart every bot is idle and earlier run IDs are no longer found.
+
+Upgrading from a build that wrote per-session `.lanes/*.json` checkpoints is
+automatic: startup merges those files into the roster (newer
+`last_updated_utc` wins, the roster file wins ties), ignores their in-flight
+fields and skips unreadable files with a warning. The `.lanes` and
+`.receipts` directories are no longer written; they are left in place so
+the previous build can still roll back, and can be deleted once you no longer
+need that rollback.
 
 Use a stable bot ID and a unique key per business intent. Save the key and
 original payload before submission. Embedded Rust callers can use
@@ -101,32 +100,26 @@ forward QUERY with its body and authorization header. The OpenAPI 3.1
 document describes the standard GET endpoint. The TypeScript SDK supplies
 the additional method through `lookupRun`.
 
-The owner checks the index, session lanes, receipts and administrative
-checkpoint before initialization and on readiness probes. Checks include
-directory write access and scale with retained history. Startup preserves a
-disconnected session's runner until attachment with matching identity and
-checkpoint. Superseded or held queues cannot resume this way. Use Tokio's
-multithread runtime so synchronous checkpoints can yield the worker to
-other lanes. Single-thread runtimes still block during filesystem commits.
+The owner checks that the roster loads and its directory is writable before
+initialization and on readiness probes.
 
-A mutation is fenced before transport dispatch. The request UUID correlates
-native evidence. SpaceMolt does not promise deduplication of a new command
-using that UUID. A crash between the fence and send can therefore leave a
-hold even if nothing happened. Uncertain results never authorize resubmission.
-The host can promote a final, matching normal transfer using a validated native
-receipt. A confirmed refusal is distinct from missing proof. Partial batches,
-interrupts, unsupported results, missing evidence and conflicts stay unresolved
-when safe completion cannot be established. A durable hold blocks further
-mutations on the affected account. Inspect the original receipt and reconcile
-with authoritative evidence before releasing custody or making a new intent.
-Balances and prose alone cannot establish which command took effect.
+A mutation is recorded in memory before transport dispatch. The request UUID
+correlates native evidence. SpaceMolt does not promise deduplication of a new
+command using that UUID. When the result is ambiguous (lost reply, network
+error, `action_pending`, cancellation or halt mid-send) the run fails and its
+progress reports `unknown_effect` with disposition `reconcile`. Nothing is
+held: the bot's lane is released immediately and new work is admitted. A late
+native receipt for the same request settles the report to `confirmed`,
+`refused`, or (for a non-final batch step) a stopped run with
+`nativeSuccess: true`. Callers must check authoritative game state before
+resubmitting an intent whose outcome was unknown.
 
 Confirmation checks the typed intent, operation, endpoints, subject and
 quantities. Supported proof includes personal and faction item movements,
 faction credits, player gifts with exact station, source and recipient, and
 complete bulk results with a target and one successful line per requested
 item. Unsupported shapes, ambiguous all-cargo transfers and contradictory
-proof stay on hold. Refusal requires a recognized rejection code.
+proof stay `unknown_effect`. Refusal requires a recognized rejection code.
 
 A one-line item list uses scalar evidence. An action result can include
 typed player, ship, cargo and credit changes beside its details. Conflicting
@@ -150,10 +143,10 @@ administrative writer and retain the complete directory.
 Use `progress.reason`, `disposition`, `requestId`, `actionId`, `actionIndex`,
 `operation`, `tick`, `upstreamCode` and `interrupt` for monitoring. `transfer`
 describes the intent. `nativeSuccess` reports the validated native result.
-An unresolved disposition takes precedence over a terminal local failure.
+An `unknown_effect` disposition takes precedence over a terminal local failure.
 Read the same run again after a late receipt. Status callbacks coalesce
 unchanged observations. Retryable transport failures use bounded backoff on
-reads and keyed admissions. Cancellation, registration and overrides never
+reads and keyed admissions. Cancellation and registration never
 enter the submission retry loop. For long-lived jobs, TypeScript
 `followRecovery` and Python wait option `follow_recovery` keep following
 recoverable transfers with capped polling intervals. Use an abort signal or
@@ -161,11 +154,7 @@ cancel the waiting task to stop observing.
 
 The default startup budget is 120 seconds. TypeScript accepts
 `startupTimeoutMs` and an abort signal. Python accepts `startup_timeout`
-in seconds and propagates task cancellation. The reference host allows
-150 seconds for metadata within a 180-second connection and roster budget.
-For authenticated lookup, configure the reference process with
-`PRAYER_CLIENT_API_TOKEN` for its trusted API origin. This must match the
-host's `PRAYER_API_TOKEN`.
+in seconds and propagates task cancellation.
 
 ### Job store ownership
 
@@ -266,13 +255,11 @@ listener and temporary state. It needs no game login.
 
 ```sh
 (cd prayer-sdk-ts && npm run build)
-(cd reference-client-ts && node_modules/.bin/tsc -p tsconfig.server.json)
 cargo test --workspace --lib compiled_recovery_drill -- --ignored --nocapture
-cargo test --workspace --lib -- revision_swap hundred_independent restart_at_dispatch delayed_native --nocapture
+cargo test --workspace --lib -- revision_swap hundred_independent in_flight_dispatch delayed_native --nocapture
 cargo test --workspace -- --include-ignored
 (cd prayer-sdk-ts && npm test)
 (cd prayer-sdk-py && python -m pytest)
-(cd reference-client-ts && npm test)
 ```
 
 The drill injects loss before and after admission, restores an original job,

@@ -9,9 +9,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bot = sdk.bot(bot_selector).await?;
 
     let run = bot.start_actions([Action::Wait { ticks: 1 }]).await?;
-    println!("accepted run {:?}:\n{}", run.id(), run.prayerlang());
+    println!("accepted run {:?}", run.id());
     println!("outcome: {:?}", run.wait().await?);
-    println!("queue:\n{}", bot.queue().await?.rendered_prayerlang());
+    println!("queue: {:?}", bot.queue().await?);
 
     sdk.shutdown().await?;
     Ok(())

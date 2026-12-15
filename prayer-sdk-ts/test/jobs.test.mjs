@@ -4,9 +4,7 @@ import {
   queueFacts,
   readHistory,
   historyBetween,
-  recoverAction,
   stoppedFailure,
-  reserveMovement,
 } from "../dist/src/index.js";
 
 test("absence of busy flags is weaker than confirmed idle", () => {
@@ -14,13 +12,8 @@ test("absence of busy flags is weaker than confirmed idle", () => {
     halted: false,
     runningAction: false,
     pendingActions: 0,
-    interruptActive: false,
   };
   assert.equal(queueFacts({ scheduler }).idle, true);
-  assert.equal(
-    queueFacts({ scheduler, scriptExecution: { state: "running" } }).idle,
-    false,
-  );
   for (const key of Object.keys(scheduler)) {
     const partial = { ...scheduler };
     delete partial[key];
@@ -67,60 +60,6 @@ test("time boundaries include ties but not overlapping, missing or reversed page
   );
 });
 
-test("existing receipt lookup never dispatches and checks each identity", async () => {
-  const signal = new AbortController().signal;
-  const good = {
-    botId: "b",
-    runId: "r",
-    status: "succeeded",
-    outcome: { status: "succeeded" },
-  };
-  const resume = (result, opts = {}) =>
-    recoverAction(
-      {
-        lookupRun: async () => "r",
-        advanced: { api: { getActionRun: async () => result } },
-        bot: async () => ({
-          actionRun: async () => ({
-            id: "r",
-            snapshot: good,
-            wait: async () => good,
-          }),
-        }),
-      },
-      "b",
-      "one",
-      [],
-      { signal, ...opts },
-    );
-  assert.equal(await resume({ ...good, status: "running" }), good);
-  for (const patch of [
-    { botId: "z" },
-    { runId: "z" },
-    { progress: { disposition: "reconcile" } },
-    { outcome: { status: "failed" } },
-  ])
-    await assert.rejects(resume({ ...good, ...patch }));
-  await assert.rejects(resume(good, { expectedId: "z" }));
-  await assert.rejects(
-    resume(good, { join: async () => ({ ...good, runId: "z" }) }),
-  );
-  await assert.rejects(
-    resume(good, {
-      validate() {
-        throw Error("changed");
-      },
-    }),
-    /changed/,
-  );
-  const missing = { lookupRun: async () => null };
-  assert.equal(await recoverAction(missing, "b", "k", [], { signal }), null);
-  await assert.rejects(
-    recoverAction(missing, "b", "k", [], { signal, join: () => assert.fail() }),
-    /unresolved/,
-  );
-});
-
 test("failure evidence rejects ambiguous progress and interrupted writes", () => {
   const failed = {
     botId: "b",
@@ -131,7 +70,6 @@ test("failure evidence rejects ambiguous progress and interrupted writes", () =>
   assert.equal(stoppedFailure(failed, "b", "r"), true);
   assert.equal(stoppedFailure(failed, "b", "x"), false);
   for (const patch of [
-    { interrupt: true },
     { nativeSuccess: true },
     { reason: "unknown_effect" },
     { disposition: "reconcile" },
@@ -149,36 +87,3 @@ test("failure evidence rejects ambiguous progress and interrupted writes", () =>
     );
 });
 
-test("reservation errors never start or release a movement", async () => {
-  const log = [];
-  const api = {
-    reserveMarketMovement: async (_, key) => {
-      log.push(key);
-      return { accepted: true, movement: { movementId: "m" } };
-    },
-  };
-  await assert.rejects(
-    reserveMovement(
-      api,
-      {},
-      "k",
-      async (id) => {
-        log.push(id);
-        throw Error("disk");
-      },
-      "busy",
-    ),
-    /disk/,
-  );
-  await assert.rejects(
-    reserveMovement(
-      { reserveMarketMovement: async () => ({ accepted: false }) },
-      {},
-      "k",
-      () => assert.fail(),
-      "busy",
-    ),
-    /busy/,
-  );
-  assert.deepEqual(log, ["k", "m"]);
-});

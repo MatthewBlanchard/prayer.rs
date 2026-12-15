@@ -1,18 +1,16 @@
 mod cache_updates;
 mod fresh_idle;
-mod jump_arrival;
 mod intel;
 mod market_book;
 mod script_runs;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Barrier, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use crate::state_mapping::map_commander_session_state;
-use crate::RuntimeVirtualOrderUseDto;
 use chrono::Utc;
 use prayer_runtime::engine::{
-    AgentSightingData, GalaxyData, MarketData, MarketOrder, MissionData, PoiInfoData,
+    AgentSightingData, GalaxyData, MarketData, MarketOrder, MissionData,
     RuntimeEngine, SalvageData, SpaceLootInfo, StationMarketData,
 };
 use prayer_runtime::operation_failure::OperationFailure;
@@ -168,8 +166,8 @@ use super::{
     switch_ship_already_active_error, switch_ship_related_api_action,
     unload_all_no_passengers_error, world_knowledge_persisted_eq, world_read_state,
     KnowledgePersistence, KnowledgePersistenceRequest, PersistedWorldKnowledgeV4,
-    PersistenceTelemetry, PoiFacilitiesSnapshot, RuntimeService, RuntimeVirtualCraftOrderDto,
-    RuntimeVirtualMarketOrderDto, SessionHandle, WorldState, CANONICAL_CATALOG_ROOTS,
+    PersistenceTelemetry, PoiFacilitiesSnapshot, RuntimeService, SessionHandle, WorldState,
+    CANONICAL_CATALOG_ROOTS,
     FACILITY_POI_SNAPSHOT_TTL_SECS, KNOWLEDGE_SCHEMA_VERSION, MOBILE_BASE_POI_ID,
     SESSION_SCHEMA_VERSION,
 };
@@ -1860,92 +1858,6 @@ fn passenger_board(station_id: &str, passenger_name: &str) -> prayer_state::Pass
     passengers
 }
 
-fn virtual_order(
-    id: &str,
-    side: &str,
-    item_id: &str,
-    station_id: &str,
-    price_each: i64,
-    quantity: i64,
-) -> RuntimeVirtualMarketOrderDto {
-    RuntimeVirtualMarketOrderDto {
-        id: id.to_string(),
-        status: "available".to_string(),
-        side: side.to_string(),
-        item_id: item_id.to_string(),
-        station_id: station_id.to_string(),
-        price_each,
-        quantity,
-        tipping_point: None,
-        dumping: false,
-        reserved: 0,
-        reservation_id: None,
-        filled: 0,
-        enabled: true,
-        internal_only: false,
-        priority: 1.0,
-        do_forever: false,
-    }
-}
-
-fn virtual_order_knowledge(virtual_orders: Vec<RuntimeVirtualMarketOrderDto>) -> WorldState {
-    WorldState {
-        galaxy: Arc::new(GalaxyData {
-            system_records: HashMap::from([
-                (
-                    "sol".into(),
-                    prayer_state::SystemKnowledge {
-                        id: "sol".into(),
-                        connections: vec!["vega".into()],
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "vega".into(),
-                    prayer_state::SystemKnowledge {
-                        id: "vega".into(),
-                        connections: vec!["sol".into()],
-                        ..Default::default()
-                    },
-                ),
-            ]),
-            poi_records: HashMap::from([
-                (
-                    "station_sol".into(),
-                    prayer_state::PoiKnowledge {
-                        id: "station_sol".into(),
-                        system_id: "sol".into(),
-                        info: PoiInfoData {
-                            poi_type: "station".into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
-                ),
-                (
-                    "station_vega".into(),
-                    prayer_state::PoiKnowledge {
-                        id: "station_vega".into(),
-                        system_id: "vega".into(),
-                        info: PoiInfoData {
-                            poi_type: "station".into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
-                ),
-            ]),
-            ..GalaxyData::default()
-        }),
-        catalog: Arc::new(CatalogData {
-            items: HashMap::from([("iron".to_string(), test_catalog_item("iron", "Iron", 1))]),
-            ..CatalogData::default()
-        }),
-        virtual_orders,
-        ..WorldState::default()
-    }
-}
-
 fn old_station_snapshot(price: i64) -> StationMarketData {
     station_snapshot_at(price, Utc::now().timestamp().saturating_sub(3_600))
 }
@@ -2703,512 +2615,6 @@ fn execution_state_overlays_current_station_passengers() {
     assert_eq!(composed.world.station_passengers.station, "poi_station_a");
     assert_eq!(composed.world.station_passengers.waiting_count, Some(1));
     assert_eq!(composed.world.station_passengers.waiting[0].name, "Ada");
-}
-
-#[test]
-fn execution_state_overlays_virtual_orders_into_station_books() {
-    let knowledge = virtual_order_knowledge(vec![
-        virtual_order("vf-sell", "sell", "iron", "station_sol", 7, 10),
-        virtual_order("vf-buy", "buy", "iron", "station_vega", 25, 12),
-    ]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    let composed = execution_state(&knowledge, &live);
-
-    let sol = &composed.world.market.station_markets["station_sol"];
-    assert_eq!(sol.sell_orders["iron"][0].quantity, 10);
-    assert_eq!(
-        sol.sell_orders["iron"][0].source.as_deref(),
-        Some("virtual_faction:vf-sell")
-    );
-    let vega = &composed.world.market.station_markets["station_vega"];
-    assert_eq!(vega.buy_orders["iron"][0].quantity, 12);
-    assert_eq!(
-        vega.buy_orders["iron"][0].source.as_deref(),
-        Some("virtual_faction:vf-buy")
-    );
-}
-
-#[test]
-fn execution_state_ignores_unavailable_virtual_orders() {
-    let mut disabled = virtual_order("disabled", "sell", "iron", "station_sol", 7, 10);
-    disabled.enabled = false;
-    let mut filled = virtual_order("filled", "sell", "iron", "station_sol", 7, 10);
-    filled.filled = 10;
-    let mut reserved = virtual_order("reserved", "buy", "iron", "station_vega", 25, 10);
-    reserved.reserved = 10;
-    let knowledge = virtual_order_knowledge(vec![disabled, filled, reserved]);
-
-    let composed = execution_state(&knowledge, &BotState::default());
-
-    assert!(composed.world.market.station_markets.is_empty());
-}
-
-#[test]
-fn virtual_craft_orders_remain_user_authored_and_reservable() {
-    let service = RuntimeService::default();
-    service.replace_virtual_craft_orders(vec![RuntimeVirtualCraftOrderDto {
-        id: "manual-craft-order".to_string(),
-        status: "available".to_string(),
-        action: "craft".to_string(),
-        recipe_id: "smelt_plate".to_string(),
-        item_id: "plate".to_string(),
-        station_id: "station_sol".to_string(),
-        quantity: 5,
-        reserved: 0,
-        reservation_id: None,
-        filled: 0,
-        enabled: true,
-        priority: 1.0,
-        facility_id: None,
-        preset: None,
-        squad_id: None,
-        session_handles: Vec::new(),
-        credit_floor: None,
-        do_forever: false,
-    }]);
-
-    let reserved = service.reserve_virtual_craft_orders(vec![RuntimeVirtualOrderUseDto {
-        order_id: "manual-craft-order".to_string(),
-        quantity: 2,
-    }]);
-    assert_eq!((reserved[0].reserved, reserved[0].filled), (2, 0));
-
-    let filled = service.fill_virtual_craft_order("manual-craft-order");
-    assert_eq!((filled[0].reserved, filled[0].filled), (0, 2));
-}
-
-#[test]
-fn execution_state_caps_virtual_sell_by_known_faction_storage() {
-    let mut knowledge = virtual_order_knowledge(vec![virtual_order(
-        "vf-sell",
-        "sell",
-        "iron",
-        "station_sol",
-        7,
-        10,
-    )]);
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 4)]),
-        )]),
-    )]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    let composed = execution_state(&knowledge, &live);
-
-    assert_eq!(
-        composed.world.market.station_markets["station_sol"].sell_orders["iron"][0].quantity,
-        4
-    );
-}
-
-#[test]
-fn execution_state_buy_until_exposes_shortfall() {
-    let mut order = virtual_order("vf-buy-until", "buy_until", "iron", "station_sol", 25, 10);
-    order.reserved = 2;
-    let mut knowledge = virtual_order_knowledge(vec![order]);
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 4)]),
-        )]),
-    )]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    let composed = execution_state(&knowledge, &live);
-
-    let order = &composed.world.market.station_markets["station_sol"].buy_orders["iron"][0];
-    assert_eq!(order.quantity, 4);
-    assert_eq!(
-        order.source.as_deref(),
-        Some("virtual_faction:vf-buy-until")
-    );
-}
-
-#[test]
-fn execution_state_sell_until_exposes_excess() {
-    let mut order = virtual_order("vf-sell-until", "sell_until", "iron", "station_sol", 7, 10);
-    order.reserved = 3;
-    let mut knowledge = virtual_order_knowledge(vec![order]);
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 25)]),
-        )]),
-    )]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    let composed = execution_state(&knowledge, &live);
-
-    let order = &composed.world.market.station_markets["station_sol"].sell_orders["iron"][0];
-    assert_eq!(order.quantity, 12);
-    assert_eq!(
-        order.source.as_deref(),
-        Some("virtual_faction:vf-sell-until")
-    );
-}
-
-#[test]
-fn execution_state_sell_until_tipping_point_waits_for_excess() {
-    let mut order = virtual_order("vf-sell-until", "sell_until", "iron", "station_sol", 7, 10);
-    order.tipping_point = Some(20);
-    let mut knowledge = virtual_order_knowledge(vec![order]);
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 25)]),
-        )]),
-    )]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    let composed = execution_state(&knowledge, &live);
-
-    assert!(!composed
-        .world
-        .market
-        .station_markets
-        .contains_key("station_sol"));
-}
-
-#[test]
-fn execution_state_sell_until_tipping_point_keeps_dumping_below_tip() {
-    let mut order = virtual_order("vf-sell-until", "sell_until", "iron", "station_sol", 7, 10);
-    order.tipping_point = Some(20);
-    order.dumping = true;
-    let mut knowledge = virtual_order_knowledge(vec![order]);
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 25)]),
-        )]),
-    )]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    let composed = execution_state(&knowledge, &live);
-
-    let order = &composed.world.market.station_markets["station_sol"].sell_orders["iron"][0];
-    assert_eq!(order.quantity, 15);
-    assert_eq!(
-        order.source.as_deref(),
-        Some("virtual_faction:vf-sell-until")
-    );
-}
-
-#[test]
-fn execution_state_sell_until_tipping_point_exposes_full_excess() {
-    let mut order = virtual_order("vf-sell-until", "sell_until", "iron", "station_sol", 7, 10);
-    order.tipping_point = Some(20);
-    let mut knowledge = virtual_order_knowledge(vec![order]);
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 30)]),
-        )]),
-    )]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    let composed = execution_state(&knowledge, &live);
-
-    let order = &composed.world.market.station_markets["station_sol"].sell_orders["iron"][0];
-    assert_eq!(order.quantity, 20);
-    assert_eq!(
-        order.source.as_deref(),
-        Some("virtual_faction:vf-sell-until")
-    );
-}
-
-#[test]
-fn sell_until_tipping_point_dump_mode_reconciles_from_storage() {
-    let mut order = virtual_order("vf-sell-until", "sell_until", "iron", "station_sol", 7, 10);
-    order.tipping_point = Some(20);
-    let mut knowledge = virtual_order_knowledge(vec![order]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            ..Default::default()
-        },
-        ..BotState::default()
-    };
-
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 30)]),
-        )]),
-    )]);
-    assert!(super::reconcile_virtual_order_dump_modes(
-        &mut knowledge,
-        &live
-    ));
-    assert!(knowledge.virtual_orders[0].dumping);
-
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 25)]),
-        )]),
-    )]);
-    assert!(!super::reconcile_virtual_order_dump_modes(
-        &mut knowledge,
-        &live
-    ));
-    assert!(knowledge.virtual_orders[0].dumping);
-
-    knowledge.faction_storage_by_faction_poi = HashMap::from([(
-        "fac".to_string(),
-        HashMap::from([(
-            "station_sol".to_string(),
-            HashMap::from([("iron".to_string(), 10)]),
-        )]),
-    )]);
-    assert!(super::reconcile_virtual_order_dump_modes(
-        &mut knowledge,
-        &live
-    ));
-    assert!(!knowledge.virtual_orders[0].dumping);
-}
-
-#[test]
-fn filling_until_orders_releases_without_closing_target() {
-    let service = RuntimeService::default();
-    service.replace_virtual_orders(vec![virtual_order(
-        "vf-buy-until",
-        "buy_until",
-        "iron",
-        "station_sol",
-        25,
-        10,
-    )]);
-    service.reserve_virtual_orders_detailed(vec![RuntimeVirtualOrderUseDto {
-        order_id: "vf-buy-until".to_string(),
-        quantity: 4,
-    }]);
-
-    let orders = service.fill_virtual_order("vf-buy-until");
-
-    assert_eq!(orders[0].reserved, 0);
-    assert_eq!(orders[0].filled, 0);
-}
-
-#[test]
-fn filling_fixed_virtual_order_deletes_when_settled() {
-    let service = RuntimeService::default();
-    service.replace_virtual_orders(vec![virtual_order(
-        "vf-buy",
-        "buy",
-        "iron",
-        "station_sol",
-        25,
-        4,
-    )]);
-    service.reserve_virtual_orders_detailed(vec![RuntimeVirtualOrderUseDto {
-        order_id: "vf-buy".to_string(),
-        quantity: 4,
-    }]);
-
-    let orders = service.fill_virtual_order("vf-buy");
-
-    assert!(orders.is_empty());
-    assert!(service.virtual_orders().is_empty());
-}
-
-#[test]
-fn fully_reserved_fixed_virtual_order_is_not_deleted_before_fill() {
-    let service = RuntimeService::default();
-    service.replace_virtual_orders(vec![virtual_order(
-        "vf-buy",
-        "buy",
-        "iron",
-        "station_sol",
-        25,
-        4,
-    )]);
-
-    let (orders, _reservation_results) =
-        service.reserve_virtual_orders_detailed(vec![RuntimeVirtualOrderUseDto {
-            order_id: "vf-buy".to_string(),
-            quantity: 4,
-        }]);
-
-    assert_eq!(orders.len(), 1);
-    assert_eq!(orders[0].reserved, 4);
-    assert_eq!(orders[0].filled, 0);
-}
-
-#[test]
-fn detailed_virtual_order_reservation_reports_short_second_claim() {
-    let service = RuntimeService::default();
-    service.replace_virtual_orders(vec![virtual_order(
-        "vf-buy",
-        "buy",
-        "iron",
-        "station_sol",
-        25,
-        4,
-    )]);
-    let (_orders, first_results) =
-        service.reserve_virtual_orders_detailed(vec![RuntimeVirtualOrderUseDto {
-            order_id: "vf-buy".to_string(),
-            quantity: 4,
-        }]);
-    assert_eq!(first_results[0].requested, 4);
-    assert_eq!(first_results[0].accepted, 4);
-
-    let (orders, second_results) =
-        service.reserve_virtual_orders_detailed(vec![RuntimeVirtualOrderUseDto {
-            order_id: "vf-buy".to_string(),
-            quantity: 4,
-        }]);
-
-    assert_eq!(orders[0].reserved, 4);
-    assert_eq!(second_results[0].requested, 4);
-    assert_eq!(second_results[0].accepted, 0);
-    assert_eq!(second_results[0].reserved_before, 4);
-    assert_eq!(second_results[0].reserved_after, 4);
-}
-
-#[test]
-fn concurrent_virtual_order_reservations_have_one_winner_and_stable_identity() {
-    let service = Arc::new(RuntimeService::default());
-    service.replace_virtual_orders(vec![virtual_order(
-        "vf-buy",
-        "buy",
-        "iron",
-        "station_sol",
-        25,
-        4,
-    )]);
-    let barrier = Arc::new(Barrier::new(3));
-    let mut handles = Vec::new();
-    for _ in 0..2 {
-        let service = Arc::clone(&service);
-        let barrier = Arc::clone(&barrier);
-        handles.push(std::thread::spawn(move || {
-            barrier.wait();
-            service
-                .reserve_virtual_orders_detailed(vec![RuntimeVirtualOrderUseDto {
-                    order_id: "vf-buy".to_string(),
-                    quantity: 4,
-                }])
-                .1
-                .remove(0)
-        }));
-    }
-    barrier.wait();
-    let results = handles
-        .into_iter()
-        .map(|handle| handle.join().expect("reservation thread"))
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        results.iter().filter(|result| result.accepted == 4).count(),
-        1
-    );
-    assert_eq!(
-        results.iter().filter(|result| result.accepted == 0).count(),
-        1
-    );
-    let order = &service.virtual_orders()[0];
-    assert_eq!(order.reserved, 4);
-    assert!(order.reservation_id.is_some());
-    assert_eq!(
-        results
-            .iter()
-            .find(|result| result.accepted == 4)
-            .and_then(|result| result.reservation_id.as_ref()),
-        order.reservation_id.as_ref()
-    );
-}
-
-#[test]
-fn virtual_market_overlay_preserves_endpoint_metadata() {
-    let knowledge = virtual_order_knowledge(vec![
-        virtual_order("vf-sell", "sell", "iron", "station_sol", 7, 10),
-        virtual_order("vf-buy", "buy", "iron", "station_vega", 25, 12),
-    ]);
-    let live = BotState {
-        player: spacemolt_lib_rs::schema::V2GameStatePlayer {
-            faction_id: Some("fac".to_string()),
-            credits: Some(10_000),
-            ..Default::default()
-        },
-        cargo_capacity: 100,
-        ..BotState::default()
-    };
-    let composed = execution_state(&knowledge, &live);
-
-    let sell = &composed.world.market.station_markets["station_sol"].sell_orders["iron"][0];
-    let buy = &composed.world.market.station_markets["station_vega"].buy_orders["iron"][0];
-    assert_eq!(sell.source.as_deref(), Some("virtual_faction:vf-sell"));
-    assert_eq!(buy.source.as_deref(), Some("virtual_faction:vf-buy"));
-    assert_eq!(sell.quantity, 10);
-    assert_eq!(buy.quantity, 12);
-}
-
-#[test]
-fn reservation_reduces_visible_virtual_market_depth() {
-    let mut order = virtual_order("vf-buy", "buy", "iron", "station_vega", 25, 12);
-    order.reserved = 5;
-    let knowledge = virtual_order_knowledge(vec![order]);
-
-    let composed = execution_state(&knowledge, &BotState::default());
-
-    assert_eq!(
-        composed.world.market.station_markets["station_vega"].buy_orders["iron"][0].quantity,
-        7
-    );
 }
 
 #[test]
@@ -4035,16 +3441,34 @@ async fn state_snapshot_serializes_shared_facility_catalog() {
     assert_eq!(workshop.level, 1);
 }
 
+async fn submit_go_action(service: &RuntimeService, id: Uuid, target: &str) {
+    let run = prayer_actions::RunId(format!("test-go-{target}-{}", Uuid::new_v4()));
+    let claim = service
+        .try_acquire_action_lane(id, run.clone())
+        .await
+        .expect("acquire action lane");
+    service
+        .submit_action_batch(
+            id,
+            &claim,
+            crate::action_envelopes(
+                &run,
+                vec![prayer_actions::Action::Go {
+                    destination: prayer_actions::GoTarget::Identifier(target.into()),
+                }],
+            ),
+        )
+        .await
+        .expect("submit go action");
+}
+
 #[tokio::test]
 async fn script_runner_registry_rejects_duplicate_execute() {
     use crate::SdkError;
 
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
 
     let run_guard = service
         .begin_script_run(id, "startup restore")
@@ -4052,7 +3476,7 @@ async fn script_runner_registry_rejects_duplicate_execute() {
         .expect("begin runner");
 
     let err = service
-        .execute_script(id)
+        .execute_registered_script_run(id, "api execute", true)
         .await
         .expect_err("duplicate execute should fail");
     assert!(matches!(err, SdkError::BadRequest(_)));
@@ -4100,36 +3524,6 @@ async fn script_runner_guard_releases_on_drop() {
 }
 
 #[tokio::test]
-async fn set_script_rejects_active_script_runner_without_replacing_script() {
-    use crate::SdkError;
-
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set original script");
-    let run_guard = service
-        .begin_script_run(id, "startup restore")
-        .await
-        .expect("begin runner");
-
-    let err = service
-        .set_script(id, "go beta;".to_string())
-        .await
-        .expect_err("active runner should prevent replacing script");
-    assert!(matches!(err, SdkError::BadRequest(_)));
-    assert!(err.to_string().contains("startup restore"));
-
-    let session = service.get_session(id).await.expect("session");
-    let session = session.lock().await;
-    assert_eq!(session.current_control_input.as_deref(), Some("go alpha;"));
-
-    drop(session);
-    drop(run_guard);
-}
-
-#[tokio::test]
 async fn engine_snapshot_reports_active_script_runner() {
     let service = RuntimeService::new();
     let id = service.create_session();
@@ -4155,10 +3549,7 @@ async fn engine_snapshot_reports_active_script_runner() {
 async fn engine_snapshot_does_not_report_checkpoint_as_running_without_runner() {
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
     {
         let session = service.get_session(id).await.expect("session");
         let mut session = session.lock().await;
@@ -4228,25 +3619,10 @@ async fn session_summary_returns_not_found_for_unknown_id() {
 }
 
 #[tokio::test]
-async fn set_script_invalid_dsl_returns_error() {
-    use crate::SdkError;
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    let err = service
-        .set_script(id, "INVALID GARBAGE !!!".to_string())
-        .await
-        .expect_err("expected error");
-    assert!(matches!(err, SdkError::Engine(_)));
-}
-
-#[tokio::test]
 async fn halt_clears_execution_without_latching_the_scheduler() {
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
 
     service.halt(id, None).await.expect("halt");
     let snapshot = service.snapshot(id).await.expect("snapshot");
@@ -4259,36 +3635,9 @@ async fn halt_clears_execution_without_latching_the_scheduler() {
     assert!(scheduler.running.is_none());
     assert!(scheduler.pending.is_empty());
 
-    service
-        .set_script(id, "go beta;".to_string())
-        .await
-        .expect("set replacement script without resume");
+    submit_go_action(&service, id, "beta").await;
     let snapshot = service.snapshot(id).await.expect("replacement snapshot");
     assert!(!snapshot.is_halted);
-}
-
-#[tokio::test]
-async fn checkpoint_roundtrip_restores_script() {
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
-
-    let cp = service.execution_checkpoint(id).await.expect("checkpoint");
-    assert!(serde_json::to_string(&cp)
-        .expect("json")
-        .contains("go alpha;"));
-
-    let id2 = service.create_session();
-    service
-        .restore_execution_checkpoint(id2, cp)
-        .await
-        .expect("restore");
-
-    let snap = service.snapshot(id2).await.expect("snapshot");
-    assert!(snap.script.contains("go alpha;"));
 }
 
 #[tokio::test]
@@ -4313,10 +3662,7 @@ async fn checkpoint_restore_preserves_explicit_poi() {
             &WorldState::default(),
         );
     }
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
     let cp = service.execution_checkpoint(id).await.expect("checkpoint");
 
     let id2 = service.create_session();
@@ -4364,10 +3710,16 @@ async fn checkpoint_restore_preserves_explicit_poi() {
 async fn drain_events_clears_after_first_call() {
     let service = RuntimeService::new();
     let id = service.create_session();
-    service
-        .set_script(id, "go alpha;".to_string())
-        .await
-        .expect("set script");
+    submit_go_action(&service, id, "alpha").await;
+    {
+        let session = service.get_session(id).await.expect("session");
+        session
+            .lock()
+            .await
+            .engine
+            .decide_next(prayer_runtime::read_context::ExecutionReadContext::default())
+            .expect("decide");
+    }
 
     let events = service.drain_events(id).await.expect("drain");
     assert!(!events.is_empty());

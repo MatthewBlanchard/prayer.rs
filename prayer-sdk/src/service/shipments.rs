@@ -146,8 +146,7 @@ impl Dispatch {
             _ => return None,
         };
         let payload = frame.payload.as_ref()?;
-        if self.interrupt
-            || self.index != Some(0)
+        if self.index != Some(0)
             || self.operation != key
             || self.arguments.as_ref() != Some(&args)
             || actor?.to_string() != player

@@ -10,7 +10,7 @@ use prayer_state::{BotState, PassengerBerthView};
 
 /// Prayer-side command envelope. Keeping the protocol result alive here lets
 /// observation projection see typed query content and mutation details before
-/// PrayerLang receives the historical flattened JSON payload.
+/// Callers receive the historical flattened JSON payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecutedSpacemoltCommand {
     pub tool: String,

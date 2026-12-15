@@ -19,22 +19,6 @@ pub struct SessionInfo {
     pub id: Uuid,
 }
 
-/// Request body for setting scripts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetScriptRequest {
-    /// Raw DSL script.
-    pub script: String,
-}
-
-/// Response body after setting scripts.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SetScriptResponse {
-    /// Normalized script.
-    pub normalized_script: String,
-}
-
 /// Runtime host snapshot DTO.
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -45,30 +29,8 @@ pub struct RuntimeHostSnapshotDto {
     pub is_finished: bool,
     /// Active command flag.
     pub has_active_command: bool,
-    /// Current script line.
-    pub current_script_line: Option<usize>,
-    /// Current script.
-    pub current_script: Option<String>,
     /// Latest user-visible command result or halt message, if known.
     pub result_message: Option<String>,
-    /// Active user-visible script frame.
-    pub active_frame: Option<RuntimeActiveFrameDto>,
-}
-
-/// Active user-visible script frame.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeActiveFrameDto {
-    /// User-facing frame kind, e.g. `main`, `override`, or `skill`.
-    pub kind: String,
-    /// User-facing frame name for named scopes.
-    pub name: Option<String>,
-    /// Runtime frame path.
-    pub path: String,
-    /// Canonical script text for this frame body.
-    pub script: String,
-    /// One-based active line within `script`.
-    pub line: Option<usize>,
 }
 
 /// Active script runner ownership.
@@ -79,63 +41,6 @@ pub struct ScriptRunnerDto {
     pub origin: String,
     /// Runner start timestamp.
     pub started_utc: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ScriptExecutionDto {
-    pub id: Uuid,
-    #[serde(default)]
-    pub run_id: Option<prayer_actions::RunId>,
-    /// Original PrayerLang source submitted for this execution.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub script: Option<String>,
-    /// Active execution lane projected for clients.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame_name: Option<String>,
-    #[serde(flatten)]
-    pub state: ScriptExecutionStateDto,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum ScriptExecutionStateDto {
-    Running {
-        current_line: Option<usize>,
-        last_line: Option<usize>,
-        outcome: Option<ScriptOutcomeDto>,
-    },
-    Stopped {
-        current_line: Option<usize>,
-        last_line: Option<usize>,
-        outcome: ScriptOutcomeDto,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum ScriptOutcomeDto {
-    Success {
-        message: Option<String>,
-    },
-    Error {
-        kind: ScriptErrorKindDto,
-        message: String,
-    },
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ScriptErrorKindDto {
-    Runtime,
-    UserHalt,
-    Cancelled,
-    Replaced,
-    Shutdown,
-    RunnerExited,
-    Internal,
 }
 
 /// Runtime snapshot response.
@@ -154,8 +59,6 @@ pub struct RuntimeSnapshotResponse {
     pub snapshot: RuntimeHostSnapshotDto,
     /// Authoritative scheduler and producer execution projection.
     pub execution: prayer_runtime::ExecutionSnapshot,
-    /// Canonical script lifecycle and terminal outcome.
-    pub script_execution: Option<ScriptExecutionDto>,
     /// Latest system.
     pub latest_system: Option<String>,
     /// Latest poi.
@@ -1126,210 +1029,6 @@ pub struct RuntimeMarketStateDto {
     pub current_tick: Option<i64>,
 }
 
-/// Planning-only faction-storage market order.
-pub type RuntimeVirtualMarketOrderDto = prayer_runtime::knowledge::VirtualMarketOrder;
-
-/// Virtual market orders response.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualMarketOrdersResponse {
-    /// Configured virtual orders.
-    pub orders: Vec<RuntimeVirtualMarketOrderDto>,
-}
-
-/// Result of trying to reserve a virtual market order.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualOrderReservationResultDto {
-    /// Virtual order id.
-    pub order_id: String,
-    /// Stable id for the active reservation, when any quantity was accepted.
-    pub reservation_id: Option<String>,
-    /// Quantity requested in this reservation call.
-    pub requested: i64,
-    /// Quantity accepted by this reservation call.
-    pub accepted: i64,
-    /// Reserved quantity before this reservation call.
-    pub reserved_before: i64,
-    /// Reserved quantity after this reservation call.
-    pub reserved_after: i64,
-}
-
-/// Reserve response including both the updated orders and accepted quantities.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualOrderReserveResponse {
-    /// Configured virtual orders after the reservation attempt.
-    pub orders: Vec<RuntimeVirtualMarketOrderDto>,
-    /// Per-order accepted quantities for this reservation attempt.
-    pub reservation_results: Vec<RuntimeVirtualOrderReservationResultDto>,
-}
-
-/// Reserve response for virtual craft orders.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualCraftOrderReserveResponse {
-    /// Configured craft orders after the reservation attempt.
-    pub orders: Vec<RuntimeVirtualCraftOrderDto>,
-    /// Per-order accepted quantities for this reservation attempt.
-    pub reservation_results: Vec<RuntimeVirtualOrderReservationResultDto>,
-}
-
-/// Replace all virtual market orders.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualMarketOrdersRequest {
-    /// New order list.
-    #[serde(default)]
-    pub orders: Vec<RuntimeVirtualMarketOrderDto>,
-}
-
-/// Virtual order reservation row.
-pub type RuntimeVirtualOrderUseDto = prayer_runtime::knowledge::VirtualOrderUse;
-
-/// Reserve one or more virtual order quantities.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualOrderReserveRequest {
-    /// Reservation requests.
-    #[serde(default)]
-    pub uses: Vec<RuntimeVirtualOrderUseDto>,
-}
-
-/// One canonical physical-inventory claim in a market movement.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryClaimDto {
-    /// Stable lot id returned by inventory projection when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lot_id: Option<String>,
-    /// Source kind: cargo, personal_storage, or faction_storage.
-    pub source_kind: String,
-    /// Canonical player/faction owner id.
-    pub owner_id: String,
-    /// Canonical POI id or accepted station/base alias.
-    pub location_id: String,
-    /// Item id being claimed.
-    pub item_id: String,
-    /// Positive quantity requested.
-    pub quantity: i64,
-}
-
-/// Atomic inventory reservation request for one movement package.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementReserveRequest {
-    /// Public bot selector whose current state establishes identity and live stock.
-    pub session_id: String,
-    /// Caller-defined movement kind, normally arbitrage or logistics.
-    pub kind: String,
-    /// All physical lots required before launch.
-    #[serde(default)]
-    pub claims: Vec<RuntimeInventoryClaimDto>,
-    /// Virtual faction order capacities required by the same package.
-    #[serde(default)]
-    pub virtual_order_uses: Vec<RuntimeVirtualOrderUseDto>,
-    /// Prayer-owned workflow context used to recover after an MCP restart.
-    #[serde(default)]
-    pub context: Value,
-}
-
-/// Lifecycle of an inventory-backed movement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeInventoryMovementStatusDto {
-    Reserved,
-    Running,
-    Completed,
-    Failed,
-    Released,
-    NeedsReconciliation,
-}
-
-/// One inventory-backed market movement record.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementDto {
-    #[schemars(with = "String")]
-    pub movement_id: Uuid,
-    #[schemars(with = "String")]
-    pub session_id: Uuid,
-    pub kind: String,
-    pub status: RuntimeInventoryMovementStatusDto,
-    pub claims: Vec<RuntimeInventoryClaimDto>,
-    pub virtual_order_uses: Vec<RuntimeVirtualOrderUseDto>,
-    pub context: Value,
-    pub created_at_unix: i64,
-    pub updated_at_unix: i64,
-}
-
-/// Result of an all-or-nothing inventory reservation.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementReserveResponse {
-    pub accepted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub movement: Option<RuntimeInventoryMovementDto>,
-    #[serde(default)]
-    pub unavailable_claims: Vec<RuntimeInventoryClaimDto>,
-    #[serde(default)]
-    pub unavailable_virtual_order_uses: Vec<RuntimeVirtualOrderUseDto>,
-}
-
-/// Active and historical inventory movements.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementsResponse {
-    pub movements: Vec<RuntimeInventoryMovementDto>,
-}
-
-/// FIFO backing allocated to one market-depth claim in a movement.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryClaimHealthDto {
-    pub source_kind: String,
-    pub location_id: String,
-    pub item_id: String,
-    pub requested_quantity: i64,
-    pub backed_quantity: i64,
-    pub shortfall_quantity: i64,
-}
-
-/// Current backing health for one inventory-backed market movement.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementHealthDto {
-    #[schemars(with = "String")]
-    pub movement_id: Uuid,
-    pub status: RuntimeInventoryMovementStatusDto,
-    pub active: bool,
-    pub fully_backed: bool,
-    pub requested_quantity: i64,
-    pub backed_quantity: i64,
-    pub shortfall_quantity: i64,
-    pub claims: Vec<RuntimeInventoryClaimHealthDto>,
-}
-
-/// Planning-only faction-storage craft goal.
-pub type RuntimeVirtualCraftOrderDto = prayer_runtime::knowledge::VirtualCraftOrder;
-
-/// Virtual craft orders response.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualCraftOrdersResponse {
-    /// Configured virtual craft orders.
-    pub orders: Vec<RuntimeVirtualCraftOrderDto>,
-}
-
-/// Replace all virtual craft orders.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualCraftOrdersRequest {
-    /// New craft order list.
-    #[serde(default)]
-    pub orders: Vec<RuntimeVirtualCraftOrderDto>,
-}
-
 /// Craft job lifecycle state.
 pub type RuntimeCraftJobStatusDto = prayer_state::CraftJobStatus;
 
@@ -1344,10 +1043,8 @@ pub struct RuntimeCraftingQueueResponse {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeLogisticsEndpointDto {
-    /// Endpoint kind: "market", "virtual_faction", or "personal_storage".
+    /// Endpoint kind: "market" or "personal_storage".
     pub kind: String,
-    /// Local virtual order id when this endpoint came from faction storage liquidity.
-    pub virtual_order_id: Option<String>,
     /// Stable inventory/depth claim key for atomic movement reservation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_key: Option<String>,
@@ -1467,10 +1164,8 @@ pub struct RuntimeCraftProfitDealDto {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeArbitrageAcquireFromDto {
-    /// Source kind: "market", "virtual_faction", or "personal_storage".
+    /// Source kind: "market" or "personal_storage".
     pub kind: String,
-    /// Local virtual order id when this source came from configured faction storage liquidity.
-    pub virtual_order_id: Option<String>,
     /// Stable physical/depth claim key for movement reservation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_key: Option<String>,
@@ -1480,10 +1175,8 @@ pub struct RuntimeArbitrageAcquireFromDto {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeArbitrageDisposeToDto {
-    /// Target kind: "market" or "virtual_faction".
+    /// Target kind: "market".
     pub kind: String,
-    /// Local virtual order id when this target came from configured faction storage liquidity.
-    pub virtual_order_id: Option<String>,
 }
 
 /// Scored arbitrage deal DTO.
@@ -2000,8 +1693,6 @@ pub struct SessionSummary {
     pub is_halted: bool,
     /// Active command flag.
     pub has_active_command: bool,
-    /// Current script line.
-    pub current_script_line: Option<usize>,
     /// Latest known system from the projected SpaceMolt state.
     pub latest_system: Option<String>,
     /// Latest known point of interest from the projected SpaceMolt state.
@@ -2045,66 +1736,6 @@ pub struct StepResponse {
     /// halts when this is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-/// Before/after location. Only emitted when system or POI changed.
-/// Values are formatted as "before -> after".
-#[derive(Debug, Clone, Serialize)]
-pub struct ScriptLocationDelta {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub poi: Option<String>,
-}
-
-/// State flags captured around script execution.
-#[derive(Debug, Clone, Serialize)]
-pub struct ScriptDiffFlags {
-    pub docked_before: bool,
-    pub docked_after: bool,
-    pub halted_after: bool,
-}
-
-/// Diff of game state before and after script execution.
-/// Scalar fields use "before -> after" format. Item lists use "item: before -> after" format.
-#[derive(Debug, Clone, Serialize)]
-pub struct ScriptDiff {
-    /// Only present when credits changed. Format: "before -> after".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub credits: Option<String>,
-    /// Only present when fuel changed. Format: "before -> after".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fuel: Option<String>,
-    /// Only present when system or POI changed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub location: Option<ScriptLocationDelta>,
-    /// Format per entry: "item: before -> after". Empty when nothing changed.
-    pub cargo: Vec<String>,
-    /// Omitted when docking state changed (storage visibility is unreliable across dock/undock).
-    /// Format per entry: "item: before -> after".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub storage: Option<Vec<String>>,
-    pub flags: ScriptDiffFlags,
-}
-
-/// Response body for script execution runs.
-#[derive(Debug, Clone, Serialize)]
-pub struct ExecuteScriptResponse {
-    /// Number of steps executed.
-    pub steps_executed: usize,
-    /// Whether runtime is currently halted.
-    pub halted: bool,
-    /// Whether runtime reached completion (`decide_next == None` while not halted).
-    pub completed: bool,
-    /// Parse or execution error that stopped the run, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// Result message from the step that caused a halt, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub halt_message: Option<String>,
-    /// State diff from before to after execution. Omitted on transport error before any steps ran.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<ScriptDiff>,
 }
 
 /// Response body for event drains.

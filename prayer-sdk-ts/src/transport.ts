@@ -18,7 +18,6 @@ export class Transport {
     if (init.body) headers.set("content-type", "application/json");
     if (this.options.token) headers.set("authorization", `Bearer ${this.options.token}`);
     if (init.headers) new Headers(init.headers).forEach((value, key) => {
-      if (key.toLowerCase() === "idempotency-key" && !value.trim()) throw new TypeError("Idempotency-Key must not be blank");
       headers.set(key, value);
     });
     let response: Response;

@@ -40,9 +40,6 @@ class Transport:
                       options: RequestOptions | None = None) -> Any:
         request_headers = dict(self._headers)
         request_headers.update({k: str(v) for k, v in (headers or {}).items() if v is not None})
-        key = next((v for k, v in request_headers.items() if k.lower() == "idempotency-key"), None)
-        if key is not None and not key.strip():
-            raise ValueError("Idempotency-Key must not be blank")
         params = {k: v for k, v in (query or {}).items() if v is not None}
         payload = _wire(json)
         timeout = options.timeout if options and options.timeout is not None else self.timeout

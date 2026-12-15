@@ -2,7 +2,6 @@ use super::sessions::SessionHandle;
 use super::*;
 
 pub mod inventory;
-pub use inventory::InventoryReservationLedger;
 mod model;
 mod store;
 
@@ -23,7 +22,30 @@ impl QuartermasterPlanningSource for RuntimeService {
         station_id: &str,
         item_id: &str,
     ) -> i64 {
-        self.faction_storage_quantity_at_station(state, station_id, item_id)
+        let Some(faction) = state
+            .faction_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return 0;
+        };
+        let knowledge = self.knowledge_state.read();
+        let resolved_station = state
+            .galaxy
+            .poi_id_for_base(station_id)
+            .unwrap_or(station_id);
+        let poi = knowledge
+            .galaxy
+            .poi_id_for_base(resolved_station)
+            .unwrap_or(resolved_station);
+        knowledge
+            .faction_storage_by_faction_poi
+            .get(faction)
+            .and_then(|by_poi| by_poi.get(poi).or_else(|| by_poi.get(resolved_station)))
+            .and_then(|items| items.get(item_id))
+            .copied()
+            .unwrap_or(0)
     }
 }
 mod metrics;
@@ -218,10 +240,6 @@ pub fn garage_related_passthrough_action(
     false
 }
 
-pub fn script_error_may_be_stale_identity(error: &EngineError) -> bool {
-    matches!(error, EngineError::Parse(message) if message.contains("unknown identifier"))
-}
-
 pub fn craft_enqueue_response_text(value: &Value) -> Option<String> {
     let text = value
         .get("result")
@@ -308,47 +326,6 @@ pub fn diff_positive_item_deltas(
         }
     }
     deltas
-}
-
-pub fn diff_item_deltas(
-    before: &HashMap<String, i64>,
-    after: &HashMap<String, i64>,
-) -> Vec<String> {
-    let mut all_keys: std::collections::BTreeSet<String> = before.keys().cloned().collect();
-    all_keys.extend(after.keys().cloned());
-    all_keys
-        .into_iter()
-        .filter_map(|item| {
-            let b = before.get(&item).copied().unwrap_or(0);
-            let a = after.get(&item).copied().unwrap_or(0);
-            if b != a {
-                Some(format!("{item}: {b} -> {a}"))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-pub fn arrow(before: &Option<String>, after: &Option<String>) -> String {
-    format!(
-        "{} -> {}",
-        before.as_deref().unwrap_or("?"),
-        after.as_deref().unwrap_or("?")
-    )
-}
-
-pub fn map_active_frame(snapshot: &RuntimeSnapshot) -> Option<RuntimeActiveFrameDto> {
-    snapshot
-        .active_frame
-        .as_ref()
-        .map(|frame| RuntimeActiveFrameDto {
-            kind: frame.kind.clone(),
-            name: frame.name.clone(),
-            path: frame.path.clone(),
-            script: frame.script.clone(),
-            line: frame.line,
-        })
 }
 
 pub fn latest_result_message(snapshot: &RuntimeSnapshot) -> Option<String> {
@@ -439,73 +416,6 @@ impl ActorNavigationRead {
         };
         value.nearest_station = prayer_runtime::navigation::nearest_station_poi(&value);
         value
-    }
-}
-
-pub struct ScriptDiffSnapshot {
-    credits: i64,
-    fuel_pct: i64,
-    system: Option<String>,
-    current_poi: Option<String>,
-    docked: bool,
-    cargo: HashMap<String, i64>,
-    storage: HashMap<String, i64>,
-}
-
-impl ScriptDiffSnapshot {
-    pub fn from_scopes(state: &BotState, knowledge: &WorldState) -> Self {
-        let storage = storage_player_keys_for_actor(state)
-            .into_iter()
-            .find_map(|key| knowledge.storage_by_player.get(key))
-            .map(storage_totals_by_item)
-            .unwrap_or_default();
-        Self {
-            credits: state.player.credits.unwrap_or_default(),
-            fuel_pct: state.fuel_pct,
-            system: state.location.system_id.clone(),
-            current_poi: state.location.poi_id.clone(),
-            docked: state.location.docked_at.is_some(),
-            cargo: state.cargo.as_ref().clone(),
-            storage,
-        }
-    }
-}
-
-pub fn compute_script_diff(
-    before: &ScriptDiffSnapshot,
-    after: &ScriptDiffSnapshot,
-    halted_after: bool,
-) -> ScriptDiff {
-    let docking_changed = before.docked != after.docked;
-
-    let credits = (before.credits != after.credits)
-        .then(|| format!("{} -> {}", before.credits, after.credits));
-    let fuel = (before.fuel_pct != after.fuel_pct)
-        .then(|| format!("{} -> {}", before.fuel_pct, after.fuel_pct));
-
-    let system_changed = before.system != after.system;
-    let poi_changed = before.current_poi != after.current_poi;
-    let location = (system_changed || poi_changed).then(|| ScriptLocationDelta {
-        system: system_changed.then(|| arrow(&before.system, &after.system)),
-        poi: poi_changed.then(|| arrow(&before.current_poi, &after.current_poi)),
-    });
-
-    let cargo = diff_item_deltas(&before.cargo, &after.cargo);
-
-    // Storage visibility is unreliable across a dock/undock transition — suppress to avoid noise.
-    let storage = (!docking_changed).then(|| diff_item_deltas(&before.storage, &after.storage));
-
-    ScriptDiff {
-        credits,
-        fuel,
-        location,
-        cargo,
-        storage,
-        flags: ScriptDiffFlags {
-            docked_before: before.docked,
-            docked_after: after.docked,
-            halted_after,
-        },
     }
 }
 
@@ -618,10 +528,4 @@ pub use ingestion::mobile_capital::*;
 mod ingestion;
 
 pub use ingestion::*;
-mod virtual_market;
-
-pub use virtual_market::*;
-
-mod crafting;
-
 mod projection;

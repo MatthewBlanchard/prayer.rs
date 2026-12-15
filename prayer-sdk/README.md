@@ -3,7 +3,7 @@
 `prayer-sdk` is Prayer's embeddable Rust application facade. It authenticates
 and discovers SpaceMolt accounts, restores durable sessions, maintains bot and
 shared-world state, runs background refresh workers, and coordinates exclusive
-typed-action and PrayerLang execution lanes.
+typed-action execution lanes.
 
 Use this crate when Prayer should run inside your Rust process. Use
 `prayer-api` when clients need an HTTP boundary.
@@ -11,7 +11,7 @@ Use this crate when Prayer should run inside your Rust process. Use
 ## Quick start
 
 The included example connects all available accounts, inspects maintained
-state, selects `my-miner`, executes typed actions, and queues a PrayerLang run:
+state, selects `my-miner`, and executes typed actions:
 
 ```console
 export SPACEMOLT_CLERK_API_KEY="..."
@@ -40,8 +40,6 @@ let run = bot.start_actions([
 ]).await?;
 println!("{:?}", run.wait().await?);
 
-let script = bot.start_script("go station-sol;\ndock;").await?;
-println!("{:?}", script.wait().await?);
 sdk.shutdown().await?;
 # Ok(())
 # }
@@ -51,16 +49,14 @@ sdk.shutdown().await?;
 
 - `PrayerSdk::connect`, `state`, `bot`, and `shutdown` own application
   lifecycle and maintained snapshots.
-- `BotHandle` starts or directly awaits typed action and PrayerLang runs and
+- `BotHandle` starts or directly awaits typed action runs and
   exposes queue and bot state.
-- `ActionRunHandle` and `ScriptRunHandle` expose IDs, status, waiting,
+- `ActionRunHandle` exposes IDs, status, waiting,
   reattachment, and cancellation.
 - `PrayerState` separates fleet snapshots from shared world knowledge and
   provides synchronous queries over a captured snapshot.
-- Action/script overrides can preempt normal work between atomic operations;
-  `OverrideOptions` controls optional best-effort return to origin.
-- `PrayerAdministration` exposes host-level virtual-order, crafting, and
-  inventory-movement operations.
+- `PrayerAdministration` exposes host-level journal validation and planning
+  read snapshots.
 
 For host-managed construction, use `options_from_client`,
 `with_runtime_options`, `sdk_from_options`, `restore`, and

@@ -588,10 +588,6 @@ class ActionVariant93(WireModel):
 class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91 | ActionVariant92 | ActionVariant93']):
     model_config = ConfigDict(frozen=True)
 
-class ActionOverrideRequest(WireModel):
-    actions: tuple[Action, ...] = Field(...)
-    return_to_origin: bool | None = Field(None, alias='returnToOrigin')
-
 class ActionRunOutcomeVariant1(WireModel):
     status: Literal['succeeded'] = Field(...)
 
@@ -615,17 +611,11 @@ class ActionRunOutcomeVariant5(WireModel):
 class ActionRunOutcome(RootModel['ActionRunOutcomeVariant1 | ActionRunOutcomeVariant2 | ActionRunOutcomeVariant3 | ActionRunOutcomeVariant4 | ActionRunOutcomeVariant5']):
     model_config = ConfigDict(frozen=True)
 
-class ActionRunReceipt(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    run_id: str | None = Field(..., alias='runId')
-
 class ActionRunRequest(WireModel):
     actions: tuple[Action, ...] = Field(...)
-    idempotency_key: str | None = Field(None, alias='idempotencyKey')
 
 class ActionRunResponseVariant1(WireModel):
     bot_id: str = Field(..., alias='botId')
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -634,7 +624,6 @@ class ActionRunResponseVariant1(WireModel):
 class ActionRunResponseVariant2(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -643,7 +632,6 @@ class ActionRunResponseVariant2(WireModel):
 class ActionRunResponseVariant3(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -652,7 +640,6 @@ class ActionRunResponseVariant3(WireModel):
 class ActionRunResponseVariant4(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -661,7 +648,6 @@ class ActionRunResponseVariant4(WireModel):
 class ActionRunResponseVariant5(WireModel):
     bot_id: str = Field(..., alias='botId')
     outcome: ActionRunOutcome = Field(...)
-    prayerlang: str = Field(...)
     progress: RunProgress | None = Field(None)
     run_id: str = Field(..., alias='runId')
     run_version: int = Field(..., alias='runVersion')
@@ -765,8 +751,6 @@ class BotState(WireModel):
     owned_ship_details: tuple[OwnedShipDetail, ...] = Field(...)
     passengers: ActorPassengerState = Field(...)
     player: V2GameStatePlayer = Field(...)
-    script_mined_by_item: FrozenDict[str, int] = Field(...)
-    script_stored_by_item: FrozenDict[str, int] = Field(...)
     ship: V2GameStateShip = Field(...)
     skills: FrozenDict[str, V2GameStateSkillsValue] = Field(...)
 
@@ -1029,10 +1013,6 @@ class CraftRequest(WireModel):
     recipe_id: str = Field(...)
     source: str | None = Field(None)
 
-class CraftReservationResponse(WireModel):
-    orders: tuple[VirtualCraftOrder, ...] = Field(...)
-    reservation_results: tuple[RuntimeVirtualOrderReservationResultDto, ...] = Field(..., alias='reservationResults')
-
 class CraftingQueueProjection(WireModel):
     crafts: int | None = Field(None)
     facility_id: str | None = Field(None)
@@ -1049,9 +1029,6 @@ class CraftingQueueProjection(WireModel):
     status: CraftJobStatus | None = Field(None)
 
 class Disposition(RootModel["Literal['await_receipt', 'reconcile', 'complete', 'stop', 'retry_same_key', 'wait_for_owner']"]):
-    model_config = ConfigDict(frozen=True)
-
-class EmptyRequest(RootModel['FrozenDict[str, Any]']):
     model_config = ConfigDict(frozen=True)
 
 class ErrorEnvelope(WireModel):
@@ -1782,7 +1759,6 @@ class FleetEntry(WireModel):
     in_transit: bool | None = Field(None)
     observed_at: datetime | None = Field(None)
     projection: Projection | None = Field(None)
-    script_execution: ScriptExecution | None = Field(None)
     state: BotState = Field(...)
     transit_dest_poi: str | None = Field(None)
     transit_dest_system: str | None = Field(None)
@@ -1862,14 +1838,6 @@ class GoTargetVariant4(WireModel):
 
 class GoTarget(RootModel['GoTargetVariant1 | GoTargetVariant2 | GoTargetVariant3 | GoTargetVariant4']):
     model_config = ConfigDict(frozen=True)
-
-class InventoryClaim(WireModel):
-    item_id: str = Field(..., alias='itemId')
-    location_id: str = Field(..., alias='locationId')
-    lot_id: str | None = Field(None, alias='lotId')
-    owner_id: str = Field(..., alias='ownerId')
-    quantity: int = Field(...)
-    source_kind: str = Field(..., alias='sourceKind')
 
 class Item(WireModel):
     base_value: int = Field(...)
@@ -1972,16 +1940,13 @@ class JobViewStatus(RootModel["Literal['queued', 'active']"]):
     model_config = ConfigDict(frozen=True)
 
 class LaneOwnerVariant1(WireModel):
-    kind: Literal['prayer_lang'] = Field(...)
-
-class LaneOwnerVariant2(WireModel):
     controller_kind: str = Field(...)
     kind: Literal['controller'] = Field(...)
 
-class LaneOwnerVariant3(WireModel):
+class LaneOwnerVariant2(WireModel):
     kind: Literal['manual'] = Field(...)
 
-class LaneOwner(RootModel['LaneOwnerVariant1 | LaneOwnerVariant2 | LaneOwnerVariant3']):
+class LaneOwner(RootModel['LaneOwnerVariant1 | LaneOwnerVariant2']):
     model_config = ConfigDict(frozen=True)
 
 class LeviathanContact(WireModel):
@@ -2031,49 +1996,6 @@ class MarketDepthResponse(WireModel):
     incremental: bool | None = Field(None)
     items: tuple[MarketDepthItem, ...] = Field(...)
     message: str | None = Field(None)
-
-class MarketMovement(WireModel):
-    claims: tuple[InventoryClaim, ...] = Field(...)
-    context: Any = Field(...)
-    created_at_unix: int = Field(..., alias='createdAtUnix')
-    kind: str = Field(...)
-    movement_id: str = Field(..., alias='movementId')
-    session_id: str = Field(..., alias='sessionId')
-    status: MarketMovementStatus = Field(...)
-    updated_at_unix: int = Field(..., alias='updatedAtUnix')
-    virtual_order_uses: tuple[ReservationUse, ...] = Field(..., alias='virtualOrderUses')
-
-class MarketMovementHealth(WireModel):
-    active: bool = Field(...)
-    backed_quantity: int = Field(..., alias='backedQuantity')
-    claims: tuple[RuntimeInventoryClaimHealthDto, ...] = Field(...)
-    fully_backed: bool = Field(..., alias='fullyBacked')
-    movement_id: str = Field(..., alias='movementId')
-    requested_quantity: int = Field(..., alias='requestedQuantity')
-    shortfall_quantity: int = Field(..., alias='shortfallQuantity')
-    status: MarketMovementStatus = Field(...)
-
-class MarketMovementList(WireModel):
-    movements: tuple[MarketMovement, ...] = Field(...)
-
-class MarketMovementReserveRequest(WireModel):
-    claims: tuple[InventoryClaim, ...] | None = Field(None)
-    context: Any | None = Field(None)
-    kind: str = Field(...)
-    session_id: str = Field(..., alias='sessionId')
-    virtual_order_uses: tuple[ReservationUse, ...] | None = Field(None, alias='virtualOrderUses')
-
-class MarketMovementReserveResponse(WireModel):
-    accepted: bool = Field(...)
-    movement: MarketMovement | None = Field(None)
-    unavailable_claims: tuple[InventoryClaim, ...] | None = Field(None, alias='unavailableClaims')
-    unavailable_virtual_order_uses: tuple[ReservationUse, ...] | None = Field(None, alias='unavailableVirtualOrderUses')
-
-class MarketMovementStatus(RootModel["Literal['reserved', 'running', 'completed', 'failed', 'released', 'needs_reconciliation']"]):
-    model_config = ConfigDict(frozen=True)
-
-class MarketMovementTransitionRequest(WireModel):
-    reason: str = Field(...)
 
 class Meta(WireModel):
     action_schema_version: int = Field(..., alias='actionSchemaVersion')
@@ -2300,9 +2222,6 @@ class OrderLevel(WireModel):
     quantity: int = Field(...)
     source: str | None = Field(None)
 
-class OverrideResponse(WireModel):
-    accepted: bool = Field(...)
-
 class OwnedFacilityEntry(WireModel):
     arrears_owed: int | None = Field(None)
     base_id: str = Field(...)
@@ -2431,18 +2350,14 @@ class Projection(WireModel):
 class QueueLane(WireModel):
     active: bool = Field(...)
     pending_actions: int = Field(..., alias='pendingActions')
-    prayerlang: str = Field(...)
 
 class QueueResponse(WireModel):
-    prayerlang: str = Field(...)
     scheduler: QueueSnapshot = Field(...)
-    script_execution: ScriptExecutionDto | None = Field(None, alias='scriptExecution')
 
 class QueueSnapshot(WireModel):
     generation: int = Field(...)
     halt_reason: str | None = Field(None, alias='haltReason')
     halted: bool = Field(...)
-    interrupt_active: bool = Field(..., alias='interruptActive')
     owner: LaneOwner | None = Field(None)
     pending_actions: int = Field(..., alias='pendingActions')
     running_action: bool = Field(..., alias='runningAction')
@@ -2528,25 +2443,6 @@ class RepeaterInfo(WireModel):
     shield: int = Field(...)
     ship_class: str = Field(...)
 
-class ReservationRequest(WireModel):
-    uses: tuple[ReservationUse, ...] | None = Field(None)
-
-class ReservationResponse(WireModel):
-    orders: tuple[VirtualMarketOrder, ...] = Field(...)
-    reservation_results: tuple[RuntimeVirtualOrderReservationResultDto, ...] = Field(..., alias='reservationResults')
-
-class ReservationResult(WireModel):
-    accepted: int = Field(...)
-    order_id: str = Field(..., alias='orderId')
-    requested: int = Field(...)
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved_after: int = Field(..., alias='reservedAfter')
-    reserved_before: int = Field(..., alias='reservedBefore')
-
-class ReservationUse(WireModel):
-    order_id: str = Field(..., alias='orderId')
-    quantity: int = Field(...)
-
 class RouteBatchRequest(WireModel):
     routes: tuple[RouteQuery, ...] = Field(...)
     safe: bool | None = Field(None)
@@ -2572,7 +2468,6 @@ class RunProgress(WireModel):
     action_id: str | None = Field(None, alias='actionId')
     action_index: int | None = Field(None, alias='actionIndex')
     disposition: Disposition = Field(...)
-    interrupt: bool = Field(...)
     native_success: bool | None = Field(None, alias='nativeSuccess')
     operation: str | None = Field(None)
     reason: ReceiptReason = Field(...)
@@ -2625,14 +2520,6 @@ class RuntimeGalaxySystemInfoDto(WireModel):
     x: float | None = Field(None)
     y: float | None = Field(None)
 
-class RuntimeInventoryClaimHealthDto(WireModel):
-    backed_quantity: int = Field(..., alias='backedQuantity')
-    item_id: str = Field(..., alias='itemId')
-    location_id: str = Field(..., alias='locationId')
-    requested_quantity: int = Field(..., alias='requestedQuantity')
-    shortfall_quantity: int = Field(..., alias='shortfallQuantity')
-    source_kind: str = Field(..., alias='sourceKind')
-
 class RuntimePoiResourceInfoDto(WireModel):
     name: str = Field(...)
     remaining: int | None = Field(None)
@@ -2650,14 +2537,6 @@ class RuntimeStationFuelDto(WireModel):
     refuel_service: bool = Field(..., alias='refuelService')
     reserve: int | None = Field(None)
     tax_per_unit: int | None = Field(None, alias='taxPerUnit')
-
-class RuntimeVirtualOrderReservationResultDto(WireModel):
-    accepted: int = Field(...)
-    order_id: str = Field(..., alias='orderId')
-    requested: int = Field(...)
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved_after: int = Field(..., alias='reservedAfter')
-    reserved_before: int = Field(..., alias='reservedBefore')
 
 class RuntimeWildlifeCreatureDto(WireModel):
     creature_id: str = Field(..., alias='creatureId')
@@ -2702,129 +2581,6 @@ class SayRequest(WireModel):
     channel: str = Field(...)
     content: str = Field(...)
     target: str | None = Field(None)
-
-class ScriptErrorKind(RootModel["Literal['runtime', 'user_halt', 'cancelled', 'replaced', 'shutdown', 'runner_exited', 'internal']"]):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptErrorKindDto(RootModel["Literal['runtime', 'user_halt', 'cancelled', 'replaced', 'shutdown', 'runner_exited', 'internal']"]):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptExecution(WireModel):
-    current_line: int | None = Field(None, alias='currentLine')
-    frame_kind: str | None = Field(None, alias='frameKind')
-    frame_name: str | None = Field(None, alias='frameName')
-    id: str = Field(...)
-    last_line: int | None = Field(None, alias='lastLine')
-    outcome: ScriptExecutionOutcome | None = Field(None)
-    run_id: str | None = Field(None, alias='runId')
-    script: str | None = Field(None)
-    state: str = Field(...)
-
-class ScriptExecutionDtoVariant1(WireModel):
-    current_line: int | None = Field(None)
-    last_line: int | None = Field(None)
-    outcome: ScriptOutcomeDto | None = Field(None)
-    state: Literal['running'] = Field(...)
-
-class ScriptExecutionDtoVariant2(WireModel):
-    current_line: int | None = Field(None)
-    last_line: int | None = Field(None)
-    outcome: ScriptOutcomeDto = Field(...)
-    state: Literal['stopped'] = Field(...)
-
-class ScriptExecutionDto(RootModel['ScriptExecutionDtoVariant1 | ScriptExecutionDtoVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptExecutionOutcomeVariant1(WireModel):
-    message: str | None = Field(None)
-    status: Literal['success'] = Field(...)
-
-class ScriptExecutionOutcomeVariant2(WireModel):
-    kind: str = Field(...)
-    message: str = Field(...)
-    status: Literal['error'] = Field(...)
-
-class ScriptExecutionOutcome(RootModel['ScriptExecutionOutcomeVariant1 | ScriptExecutionOutcomeVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptOutcomeDtoVariant1(WireModel):
-    message: str | None = Field(None)
-    status: Literal['success'] = Field(...)
-
-class ScriptOutcomeDtoVariant2(WireModel):
-    kind: ScriptErrorKindDto = Field(...)
-    message: str = Field(...)
-    status: Literal['error'] = Field(...)
-
-class ScriptOutcomeDto(RootModel['ScriptOutcomeDtoVariant1 | ScriptOutcomeDtoVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptOverrideRequest(WireModel):
-    return_to_origin: bool | None = Field(None, alias='returnToOrigin')
-    script: str = Field(...)
-
-class ScriptRunOutcomeVariant1(WireModel):
-    message: str | None = Field(None)
-    status: Literal['success'] = Field(...)
-
-class ScriptRunOutcomeVariant2(WireModel):
-    kind: ScriptErrorKind = Field(...)
-    message: str = Field(...)
-    status: Literal['error'] = Field(...)
-
-class ScriptRunOutcome(RootModel['ScriptRunOutcomeVariant1 | ScriptRunOutcomeVariant2']):
-    model_config = ConfigDict(frozen=True)
-
-class ScriptRunRequest(WireModel):
-    idempotency_key: str | None = Field(None, alias='idempotencyKey')
-    script: str = Field(...)
-
-class ScriptRunResponseVariant1(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['running'] = Field(...)
-
-class ScriptRunResponseVariant2(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['succeeded'] = Field(...)
-
-class ScriptRunResponseVariant3(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['failed'] = Field(...)
-
-class ScriptRunResponseVariant4(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['cancelled'] = Field(...)
-
-class ScriptRunResponseVariant5(WireModel):
-    bot_id: str = Field(..., alias='botId')
-    outcome: ScriptRunOutcome = Field(...)
-    prayerlang: str = Field(...)
-    progress: RunProgress | None = Field(None)
-    run_id: str = Field(..., alias='runId')
-    run_version: int = Field(..., alias='runVersion')
-    status: Literal['halted'] = Field(...)
-
-class ScriptRunResponse(RootModel['ScriptRunResponseVariant1 | ScriptRunResponseVariant2 | ScriptRunResponseVariant3 | ScriptRunResponseVariant4 | ScriptRunResponseVariant5']):
-    model_config = ConfigDict(frozen=True)
 
 class SectionObservation(WireModel):
     dirty_since: datetime | None = Field(None)
@@ -3476,56 +3232,6 @@ class V2Resource(WireModel):
     supported_power: int | None = Field(None)
     too_sparse: bool | None = Field(None)
 
-class VirtualCraftOrder(WireModel):
-    action: str = Field(...)
-    credit_floor: int | None = Field(None, alias='creditFloor')
-    do_forever: bool | None = Field(None, alias='doForever')
-    enabled: bool | None = Field(None)
-    facility_id: str | None = Field(None, alias='facilityId')
-    filled: int | None = Field(None)
-    id: str = Field(...)
-    item_id: str | None = Field(None, alias='itemId')
-    preset: str | None = Field(None)
-    priority: float | None = Field(None)
-    quantity: int = Field(...)
-    recipe_id: str = Field(..., alias='recipeId')
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved: int | None = Field(None)
-    session_handles: tuple[str, ...] | None = Field(None, alias='sessionHandles')
-    squad_id: str | None = Field(None, alias='squadId')
-    station_id: str | None = Field(None, alias='stationId')
-    status: str | None = Field(None)
-
-class VirtualCraftOrderList(WireModel):
-    orders: tuple[VirtualCraftOrder, ...] = Field(...)
-
-class VirtualCraftOrderWrite(WireModel):
-    orders: tuple[VirtualCraftOrder, ...] | None = Field(None)
-
-class VirtualMarketOrder(WireModel):
-    do_forever: bool | None = Field(None, alias='doForever')
-    dumping: bool | None = Field(None)
-    enabled: bool | None = Field(None)
-    filled: int | None = Field(None)
-    id: str = Field(...)
-    internal_only: bool | None = Field(None, alias='internalOnly')
-    item_id: str = Field(..., alias='itemId')
-    price_each: int = Field(..., alias='priceEach')
-    priority: float | None = Field(None)
-    quantity: int = Field(...)
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved: int | None = Field(None)
-    side: str = Field(...)
-    station_id: str = Field(..., alias='stationId')
-    status: str | None = Field(None)
-    tipping_point: int | None = Field(None, alias='tippingPoint')
-
-class VirtualOrderList(WireModel):
-    orders: tuple[VirtualMarketOrder, ...] = Field(...)
-
-class VirtualOrderWrite(WireModel):
-    orders: tuple[VirtualMarketOrder, ...] | None = Field(None)
-
 class WaitingPassengerView(WireModel):
     bio: str = Field(...)
     citizen_id: str = Field(...)
@@ -3562,9 +3268,7 @@ class WorldState(WireModel):
     wildlife: GalaxyWildlife | None = Field(None)
 
 Action.model_rebuild()
-ActionOverrideRequest.model_rebuild()
 ActionRunOutcome.model_rebuild()
-ActionRunReceipt.model_rebuild()
 ActionRunRequest.model_rebuild()
 ActionRunResponse.model_rebuild()
 ActiveRoute.model_rebuild()
@@ -3602,10 +3306,8 @@ CraftJobResponseKind.model_rebuild()
 CraftJobResponseMode.model_rebuild()
 CraftJobStatus.model_rebuild()
 CraftRequest.model_rebuild()
-CraftReservationResponse.model_rebuild()
 CraftingQueueProjection.model_rebuild()
 Disposition.model_rebuild()
-EmptyRequest.model_rebuild()
 ErrorEnvelope.model_rebuild()
 EscrowSummary.model_rebuild()
 ExchangeOrder.model_rebuild()
@@ -3705,7 +3407,6 @@ GalaxyMap.model_rebuild()
 GalaxyResources.model_rebuild()
 GalaxyWildlife.model_rebuild()
 GoTarget.model_rebuild()
-InventoryClaim.model_rebuild()
 Item.model_rebuild()
 ItemEffect.model_rebuild()
 ItemQuantity.model_rebuild()
@@ -3725,13 +3426,6 @@ LootedModule.model_rebuild()
 MarketBookRequest.model_rebuild()
 MarketDepthItem.model_rebuild()
 MarketDepthResponse.model_rebuild()
-MarketMovement.model_rebuild()
-MarketMovementHealth.model_rebuild()
-MarketMovementList.model_rebuild()
-MarketMovementReserveRequest.model_rebuild()
-MarketMovementReserveResponse.model_rebuild()
-MarketMovementStatus.model_rebuild()
-MarketMovementTransitionRequest.model_rebuild()
 Meta.model_rebuild()
 MineStats.model_rebuild()
 MissionData.model_rebuild()
@@ -3745,7 +3439,6 @@ NearbyPlayer.model_rebuild()
 ObjectiveInfo.model_rebuild()
 ObjectiveProgressInfo.model_rebuild()
 OrderLevel.model_rebuild()
-OverrideResponse.model_rebuild()
 OwnedFacilityEntry.model_rebuild()
 OwnedShipDetail.model_rebuild()
 PackageJobResponse.model_rebuild()
@@ -3775,10 +3468,6 @@ RecycleRequest.model_rebuild()
 RegisterBotRequest.model_rebuild()
 RegisterBotResponse.model_rebuild()
 RepeaterInfo.model_rebuild()
-ReservationRequest.model_rebuild()
-ReservationResponse.model_rebuild()
-ReservationResult.model_rebuild()
-ReservationUse.model_rebuild()
 RouteBatchRequest.model_rebuild()
 RouteBatchResponse.model_rebuild()
 RouteQuery.model_rebuild()
@@ -3787,26 +3476,14 @@ RunProgress.model_rebuild()
 RuntimeGalaxyKnownPoiInfoDto.model_rebuild()
 RuntimeGalaxyPoiInfoDto.model_rebuild()
 RuntimeGalaxySystemInfoDto.model_rebuild()
-RuntimeInventoryClaimHealthDto.model_rebuild()
 RuntimePoiResourceInfoDto.model_rebuild()
 RuntimeStationFuelDto.model_rebuild()
-RuntimeVirtualOrderReservationResultDto.model_rebuild()
 RuntimeWildlifeCreatureDto.model_rebuild()
 RuntimeWildlifePoiDto.model_rebuild()
 RuntimeWildlifeSpeciesDto.model_rebuild()
 RuntimeWildlifeSystemDto.model_rebuild()
 SalvageData.model_rebuild()
 SayRequest.model_rebuild()
-ScriptErrorKind.model_rebuild()
-ScriptErrorKindDto.model_rebuild()
-ScriptExecution.model_rebuild()
-ScriptExecutionDto.model_rebuild()
-ScriptExecutionOutcome.model_rebuild()
-ScriptOutcomeDto.model_rebuild()
-ScriptOverrideRequest.model_rebuild()
-ScriptRunOutcome.model_rebuild()
-ScriptRunRequest.model_rebuild()
-ScriptRunResponse.model_rebuild()
 SectionObservation.model_rebuild()
 SellRequest.model_rebuild()
 ServiceTransferRequest.model_rebuild()
@@ -3877,12 +3554,6 @@ V2GameStateShipDefaultStance.model_rebuild()
 V2GameStateSkillsValue.model_rebuild()
 V2Personnel.model_rebuild()
 V2Resource.model_rebuild()
-VirtualCraftOrder.model_rebuild()
-VirtualCraftOrderList.model_rebuild()
-VirtualCraftOrderWrite.model_rebuild()
-VirtualMarketOrder.model_rebuild()
-VirtualOrderList.model_rebuild()
-VirtualOrderWrite.model_rebuild()
 WaitingPassengerView.model_rebuild()
 WatchedMarketBook.model_rebuild()
 WorldState.model_rebuild()

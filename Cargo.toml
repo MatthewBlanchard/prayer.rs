@@ -3,7 +3,6 @@ members = [
   "spacemolt-lib-rs",
   "prayer-actions",
   "prayer-state",
-  "prayer-lang",
   "prayer-scheduler",
   "prayer-runtime",
   "prayer-api-contracts",
@@ -31,9 +30,7 @@ license = "MIT"
 authors = ["Prayer Runtime Team"]
 
 [workspace.dependencies]
-ariadne = "0.5"
 axum = { version = "0.7", features = ["macros", "json"] }
-chumsky = "0.10"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "1"
@@ -62,7 +59,6 @@ syn = "2"
 heck = "0.5"
 prayer-actions = { path = "prayer-actions" }
 prayer-state = { path = "prayer-state" }
-prayer-lang = { path = "prayer-lang" }
 prayer-scheduler = { path = "prayer-scheduler" }
 prayer-runtime = { path = "prayer-runtime" }
 prayer-api-contracts = { path = "prayer-api-contracts" }

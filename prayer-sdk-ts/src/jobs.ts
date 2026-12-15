@@ -1,9 +1,7 @@
-import type { ActionInput, Prayer } from "./client.js";
 import type { PrayerApi } from "./generated/api.js";
 import type {
   ActionRunResponse,
   QueueResponse,
-  MarketMovementReserveRequest,
 } from "./generated/types.js";
 
 /** Describe the queue without claiming it or interpreting plugin policy. */
@@ -13,22 +11,17 @@ export function queueFacts(queue: QueueResponse) {
     s.owner ||
     s.halted ||
     s.runningAction ||
-    s.interruptActive ||
     s.pendingActions
   );
   const confirmedIdle =
     !s.owner &&
     s.halted === false &&
     s.runningAction === false &&
-    s.interruptActive === false &&
     s.pendingActions === 0;
-  const script = queue.scriptExecution;
   return {
     occupied,
     confirmedIdle,
-    scriptRunning: script?.state === "running",
-    scriptStopped: !script || script.state === "stopped",
-    idle: confirmedIdle && (!script || script.state === "stopped"),
+    idle: confirmedIdle,
   };
 }
 
@@ -47,61 +40,6 @@ export async function readActionRun(
   if (r.botId !== bot || r.runId !== id)
     throw Error("Action receipt identity changed");
   return r;
-}
-
-/** Wait only for an existing, intent-verified run. No submission or cancellation. */
-export async function recoverAction(
-  prayer: Prayer,
-  bot: string,
-  key: string,
-  actions: ActionInput,
-  options: {
-    signal: AbortSignal;
-    expectedId?: string;
-    /** Synchronously revalidate a checkpoint after lookup, including on a miss. */
-    validate?: () => void;
-    /** A journal owner must recheck its slot and only join an existing dispatch. */
-    join?: (id: string) => Promise<ActionRunResponse>;
-  },
-) {
-  const { signal, expectedId, join } = options;
-  signal.throwIfAborted();
-  if (!bot.trim() || !key.trim()) throw Error("Missing action identity");
-  const id = await prayer.lookupRun(bot, "actions", key, actions, { signal });
-  signal.throwIfAborted();
-  options.validate?.();
-  if (!id) {
-    if (expectedId !== undefined || join)
-      throw Error("Action receipt unresolved");
-    return null;
-  }
-  if (expectedId !== undefined && expectedId !== id)
-    throw Error("Action receipt identity changed");
-  let result: ActionRunResponse;
-  if (join) {
-    result = await join(id);
-  } else {
-    result = await readActionRun(prayer.advanced.api, bot, id, signal);
-    if (result.status === "running") {
-      const handle = await (
-        await prayer.bot(bot, { signal })
-      ).actionRun(id, { signal });
-      if (handle.id !== id || handle.snapshot.botId !== bot)
-        throw Error("Action handle identity changed");
-      result = await handle.wait({ signal });
-    }
-  }
-  if (
-    result.botId !== bot ||
-    result.runId !== id ||
-    result.status === "running" ||
-    result.progress?.disposition === "reconcile" ||
-    (result.status === "succeeded"
-      ? !["succeeded", "queued"].includes(result.outcome.status)
-      : result.status !== result.outcome.status)
-  )
-    throw Error("Action receipt unresolved");
-  return result;
 }
 
 /** Read consecutive pages, stopping at the caller's proof boundary.
@@ -129,22 +67,6 @@ export async function readHistory<T>(
     if (options.complete(rows, response.has_more)) return rows;
     if (!response.entries.length || response.has_more === false) return;
   }
-}
-
-/** Save a reservation before any later transition. Caller supplies the original key
- * and owns recovery after a failed checkpoint. No automatic start, release or retry. */
-export async function reserveMovement(
-  api: Pick<PrayerApi, "reserveMarketMovement">,
-  request: MarketMovementReserveRequest,
-  key: string,
-  persist: (id: string) => Promise<void>,
-  unavailable: string,
-) {
-  if (!key.trim()) throw Error("Missing reservation key");
-  const r = await api.reserveMarketMovement(request, key);
-  if (!r.accepted || !r.movement?.movementId) throw Error(unavailable);
-  await persist(r.movement.movementId);
-  return r.movement.movementId;
 }
 
 /** Validate contiguous history for a closed time interval. The newest page is first.
@@ -214,7 +136,6 @@ export function stoppedFailure(
     (!p ||
       (p.disposition === "stop" &&
         p.nativeSuccess !== true &&
-        !p.interrupt &&
         ["interrupted", "refused", "rejected"].includes(p.reason)))
   );
 }

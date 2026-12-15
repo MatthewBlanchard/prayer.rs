@@ -9,9 +9,6 @@ async fn ordinary_workflow(sdk: &PrayerSdk) -> Result<(), SdkError> {
     let _terminal: ActionRunOutcome = run.wait().await?;
     let recovered = bot.action_run(run_id).await?;
     let _ = recovered.cancel("external fixture cleanup").await?;
-    let script = bot.start_script("wait 1;").await?;
-    let _ = script.prayerlang();
-    let _ = script.cancel("external fixture cleanup").await?;
     Ok(())
 }
 

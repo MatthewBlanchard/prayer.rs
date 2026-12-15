@@ -2,23 +2,7 @@
 /target/
 /dhat-heap.json
 
-# Node / TypeScript client
-/reference-client-ts/node_modules/
-/reference-client-ts/dist/
-/reference-client-ts/.prayer-client-config.json
-/reference-client-ts/.prayer-client-jobs.json
-/reference-client-ts/.prayer-client-*.json.lease.sqlite*
-/reference-client-ts/.prayer-client-*.json.*.tmp
-/reference-client-ts/.prayer-client-arbitrage-profit.json
-/reference-client-ts/.prayer-client-bot-skills.json
-/reference-client-ts/.prayer-client-*.json
-/reference-client-ts/.prayer-client-*.json.archived-*
-# Ignore legacy state files left by the removed MCP client.
-/reference-client-ts/.prayer-mcp-client-*.json
-/reference-client-ts/.prayer-mcp-client-*.json.archived-*
-/reference-client-ts/.prayer-client-*.json
-/reference-client-ts/logs/
-/reference-client-ts/plugins/PikeProprietary/
+# Node / TypeScript SDK
 /prayer-sdk-ts/node_modules/
 /prayer-sdk-ts/dist/
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
 from typing import Any, Generic, TypeVar
@@ -164,73 +163,36 @@ class Bot:
         return _freeze(await self._prayer.advanced.api.get_bot_queue(self.id, options=options))
     async def normal_queue(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
         return _freeze(await self._prayer.advanced.api.get_bot_normal_queue(self.id, options=options))
-    async def override_queue(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        return _freeze(await self._prayer.advanced.api.get_bot_override_queue(self.id, options=options))
     async def halt(self, reason: str | None = None, *, options: RequestOptions | None = None) -> None:
         await self._prayer.advanced.api.halt_bot(self.id, {"reason": reason} if reason else None, options=options)
 
     async def start_actions(self, actions: Action | list[Action] | tuple[Action, ...], *,
-                            idempotency_key: str | None = None,
                             options: RequestOptions | None = None) -> ActionRun:
-        key = _idempotency_key(idempotency_key)
         items = list(actions) if isinstance(actions, (list, tuple)) else [actions]
         body = {"actions": _wire(items)}
         raw = await _recover(lambda: self._prayer.advanced.api.start_action_run(
-            self.id, body, idempotency_key=key, options=options))
-        return ActionRun(self._prayer.advanced.api, _freeze(raw), key)
+            self.id, body, options=options))
+        return ActionRun(self._prayer.advanced.api, _freeze(raw))
 
     start = start_actions
-
-    async def reattach_actions(self, key: str, actions: Action | list[Action] | tuple[Action, ...], *,
-                               options: RequestOptions | None = None) -> ActionRun:
-        return await self.start_actions(actions, idempotency_key=key, options=options)
-
-    async def reattach_script(self, key: str, script: str, *, options: RequestOptions | None = None) -> ScriptRun:
-        return await self.start_script(script, idempotency_key=key, options=options)
 
     async def action_run(self, run_id: str, *, options: RequestOptions | None = None) -> ActionRun:
         raw = await _recover(lambda: self._prayer.advanced.api.get_action_run(self.id, run_id, options=options))
         return ActionRun(self._prayer.advanced.api, _freeze(raw))
 
     async def execute(self, actions: Action | list[Action] | tuple[Action, ...], *,
-                      idempotency_key: str | None = None, poll_interval: float = 0.25,
+                      poll_interval: float = 0.25,
                       options: RequestOptions | None = None) -> Mapping[str, Any]:
-        run = await self.start_actions(actions, idempotency_key=idempotency_key, options=options)
+        run = await self.start_actions(actions, options=options)
         return await run.wait(poll_interval=poll_interval, options=options)
-
-    async def execute_action_override(self, actions: Action | list[Action] | tuple[Action, ...], *,
-                                      return_to_origin: bool = False,
-                                      options: RequestOptions | None = None) -> None:
-        items = list(actions) if isinstance(actions, (list, tuple)) else [actions]
-        await self._prayer.advanced.api.execute_action_override(
-            self.id, {"actions": items, "returnToOrigin": return_to_origin}, options=options)
-
-    async def execute_script_override(self, script: str, *, return_to_origin: bool = False,
-                                      options: RequestOptions | None = None) -> None:
-        await self._prayer.advanced.api.execute_script_override(
-            self.id, {"script": script, "returnToOrigin": return_to_origin}, options=options)
-
-    async def start_script(self, script: str, *, idempotency_key: str | None = None,
-                           options: RequestOptions | None = None) -> ScriptRun:
-        key = _idempotency_key(idempotency_key)
-        raw = await _recover(lambda: self._prayer.advanced.api.start_script_run(
-            self.id, {"script": script}, idempotency_key=key, options=options))
-        return ScriptRun(self._prayer.advanced.api, _freeze(raw), key)
-
-    async def script_run(self, run_id: str, *, options: RequestOptions | None = None) -> ScriptRun:
-        raw = await _recover(lambda: self._prayer.advanced.api.get_script_run(self.id, run_id, options=options))
-        return ScriptRun(self._prayer.advanced.api, _freeze(raw))
 
 
 class Run(Generic[T]):
-    def __init__(self, api: PrayerApi, snapshot: T, idempotency_key: str | None = None) -> None:
+    def __init__(self, api: PrayerApi, snapshot: T) -> None:
         self._api = api
         self._current = snapshot
-        self.idempotency_key = idempotency_key
     @property
     def id(self) -> str: return str(self._current.get("runId", self._current.get("run_id")))
-    @property
-    def prayerlang(self) -> str: return str(self._current["prayerlang"])
     @property
     def snapshot(self) -> T: return self._current
     @property
@@ -279,25 +241,6 @@ class ActionRun(Run[Mapping[str, Any]]):
             {"reason": reason} if reason else None, options=options))
         return self._current
 
-
-class ScriptRun(Run[Mapping[str, Any]]):
-    async def status(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        self._current = _freeze(await self._api.get_script_run(
-            self._current.get("botId", self._current.get("bot_id")), self.id, options=options))
-        return self._current
-    async def cancel(self, reason: str | None = None, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        self._current = _freeze(await self._api.cancel_script_run(
-            self._current.get("botId", self._current.get("bot_id")), self.id,
-            {"reason": reason} if reason else None, options=options))
-        return self._current
-
-
-def _idempotency_key(value: str | None) -> str:
-    if value is None: return str(uuid.uuid4())
-    key = value.strip()
-    if not key: raise ValueError("idempotency_key must not be blank")
-    if len(key) > 255: raise ValueError("idempotency_key must be at most 255 characters")
-    return key
 
 
 def _freeze(value: Any) -> Any:

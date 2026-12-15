@@ -28,10 +28,7 @@ impl RuntimeService {
             || s.bot_id.as_ref().map(|b| b.as_str()) != Some(bot)
             || s.actor.observed.player.id.as_deref() != Some(bot)
             || s.dispatch.is_some()
-            || s.hold.is_some()
-            || s.pending_write.is_some()
             || s.active_movement_id.is_some()
-            || s.restored_runner.is_some()
             || s.actor.observed.location.in_transit == Some(true)
             || s.actor.observed.in_battle
             || s.combat.status.battle.is_some()
@@ -40,8 +37,6 @@ impl RuntimeService {
             || queue.claim.is_some()
             || queue.running.is_some()
             || !queue.pending.is_empty()
-            || queue.interrupt.is_some()
-            || !queue.interrupt_pending.is_empty()
         {
             return Err(FreshError::Conflict);
         }
@@ -168,8 +163,6 @@ impl RuntimeService {
         let previous = &s.actor.observed;
         bot.last_mined = previous.last_mined.clone();
         bot.last_stored = previous.last_stored.clone();
-        bot.script_mined_by_item = previous.script_mined_by_item.clone();
-        bot.script_stored_by_item = previous.script_stored_by_item.clone();
         bot.mission_complete = previous.mission_complete.clone();
         bot.own_buy_orders = previous.own_buy_orders.clone();
         bot.own_sell_orders = previous.own_sell_orders.clone();

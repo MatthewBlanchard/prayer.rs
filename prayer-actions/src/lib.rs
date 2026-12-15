@@ -588,19 +588,12 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActionOrigin {
-    PrayerLang {
-        run_id: RunId,
-        source: Option<SourceRef>,
-    },
     Controller {
         run_id: RunId,
         controller: String,
     },
     Manual {
         run_id: RunId,
-    },
-    Interrupt {
-        policy: String,
     },
 }
 
@@ -610,7 +603,6 @@ pub struct ActionEnvelope {
     pub id: ActionId,
     pub action: Action,
     pub origin: ActionOrigin,
-    pub idempotency_key: Option<String>,
 }
 
 impl ActionEnvelope {
@@ -620,7 +612,6 @@ impl ActionEnvelope {
             id: id.into(),
             action,
             origin,
-            idempotency_key: None,
         }
     }
 }

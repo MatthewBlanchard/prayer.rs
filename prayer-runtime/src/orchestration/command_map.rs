@@ -153,22 +153,20 @@ pub(crate) fn args_to_generated_payload(
     if command_name == "refuel" && matches!(args, [ActionArg::Integer(_)]) {
         return Ok(serde_json::json!({"quantity": command_arg_to_json(&args[0])}));
     }
-    let catalog = prayer_lang::catalog::default_command_catalog();
-    let command = catalog
-        .get(command_name)
+    let arg_names = command_arg_names(command_name)
         .ok_or_else(|| OperationFailure::InvalidIntent(command_name.to_string()))?;
-    if args.len() > command.args.len() {
+    if args.len() > arg_names.len() {
         return Err(OperationFailure::InvalidIntent(format!(
             "{} expected at most {} args, got {}",
             action.action,
-            command.args.len(),
+            arg_names.len(),
             args.len()
         )));
     }
 
     let mut map = serde_json::Map::new();
-    for (index, (arg, spec)) in args.iter().zip(&command.args).enumerate() {
-        let name = payload_name(command_name, index, &spec.name);
+    for (index, (arg, arg_name)) in args.iter().zip(arg_names).enumerate() {
+        let name = payload_name(command_name, index, arg_name);
         map.insert(name.to_string(), command_arg_to_json(arg));
     }
     if command_name == "cloak" {
@@ -192,6 +190,78 @@ pub(crate) fn args_to_generated_payload(
         map.remove("materials");
     }
     Ok(Value::Object(map))
+}
+
+
+fn command_arg_names(command_name: &str) -> Option<&'static [&'static str]> {
+    Some(match command_name {
+        "cloak" => &["mode"],
+        "hunt" => &["target"],
+        "prepay_tax" => &["quantity"],
+        "cancel_craft_job" => &["job_id"],
+        "refit_ship" => &[],
+        "cancel_commission" => &["commission_id"],
+        "cancel_ship_listing" => &["listing_id"],
+        "place_ship_buy_order" => &["ship_class", "price"],
+        "cancel_ship_buy_order" => &["order_id"],
+        "sell_ship_to_order" => &["order_id", "ship_id"],
+        "release_wreck" => &[],
+        "insure_ship" => &[],
+        "interact_poi" => &[],
+        "pay_bounty" => &["empire_id"],
+        "citizenship_apply" | "citizenship_withdraw" | "citizenship_renounce" => &["empire_id"],
+        "trade_accept" => &["trade_id"],
+        "faction_leave" => &[],
+        "faction_withdraw_invite" => &["player"],
+        "faction_prepay_tax" => &["quantity"],
+        "faction_cancel_mission" => &["mission_id"],
+        "espionage" => &[],
+        "scan_poi" => &["poi_id"],
+        "supply_commission" => &["commission_id", "item", "quantity"],
+        "mine" => &["resource"],
+        "survey" => &[],
+        "attack" => &["target_id"],
+        "scan" => &["target"],
+        "find" => &["target"],
+        "go" => &["destination"],
+        "accept_mission" | "abandon_mission" | "complete_mission" => &["mission_id"],
+        "decline_mission" => &["template_id"],
+        "dock" | "undock" | "set_home" | "self_destruct" => &[],
+        "repair" => &["target", "item", "quantity"],
+        "recycle" => &["recipe", "quantity"],
+        "refuel" => &["target", "quantity"],
+        "load_passenger" => &["destination"],
+        "unload_passenger" => &["name", "target"],
+        "sell" => &["item", "quantity", "min_price", "mode"],
+        "buy" => &["item", "quantity", "max_price", "mode"],
+        "cancel_buy" | "cancel_sell" => &["item"],
+        "faction_create" => &["name", "tag"],
+        "faction_invite" | "faction_kick" => &["player"],
+        "faction_accept_invite" => &["faction"],
+        "faction_set_role" => &["player", "role"],
+        "found_station" => &["name", "public_access"],
+        "facility_build" | "faction_facility_build" => &["facility_type"],
+        "facility_upgrade" | "faction_facility_upgrade" => &["facility_id", "facility_type"],
+        "facility_dismantle" | "faction_facility_dismantle" => &["facility_id"],
+        "facility_set_access" => &["facility_id", "access"],
+        "facility_set_output_price" => &["facility_id", "item_id", "price"],
+        "facility_set_name" => &["facility_id", "custom_name"],
+        "use_item" => &["item_id", "quantity"],
+        "switch_ship" | "sell_ship" | "scrap_ship" => &["ship"],
+        "rename_ship" => &["name"],
+        "install_mod" | "uninstall_mod" => &["mod"],
+        "buy_ship" | "buy_listed_ship" => &["listing"],
+        "commission_ship" => &["ship_class", "materials"],
+        "list_ship_for_sale" => &["ship", "price"],
+        "cancel_order" => &["order_id"],
+        "modify_order" => &["order_id", "price_each"],
+        "craft" => &["recipe_id", "count"],
+        "salvage_wreck" | "tow_wreck" => &["wreck_id"],
+        "scrap_wreck" | "sell_wreck" => &[],
+        "distress_signal" => &["distress_type"],
+        "say" => &["content", "channel", "target"],
+        _ => return None,
+    })
 }
 
 fn payload_name<'a>(command: &str, index: usize, dsl_name: &'a str) -> &'a str {

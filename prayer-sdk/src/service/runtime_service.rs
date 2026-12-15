@@ -15,8 +15,8 @@ use prayer_runtime::economy::quartermaster::{
     FacilitySnapshot, FacilitySnapshotSource, QuartermasterPlanningSource,
 };
 use prayer_runtime::engine::{
-    AgentSightingData, CatalogData, EngineError, EngineExecutionResult, FactionGarageInfo,
-    GalaxyData, MarketData, MarketOrder, RuntimeEngine, RuntimeEvent, RuntimeSnapshot, SalvageData,
+    AgentSightingData, CatalogData, EngineExecutionResult, FactionGarageInfo,
+    GalaxyData, MarketData, RuntimeEngine, RuntimeEvent, RuntimeSnapshot, SalvageData,
 };
 use prayer_runtime::navigation::{active_command_navigation_target, nearest_station_poi};
 use prayer_runtime::operation_failure::OperationFailure;
@@ -42,19 +42,17 @@ use crate::state_mapping::{
 use crate::{
     ActiveGoRouteDto, CommanderFleetResponse, CommanderSessionStateResponse,
     CommanderStateResponse, CommanderStorageResponse, CommanderStorageRowDto,
-    CommanderWorldStateResponse, ExecuteScriptResponse, FacilitiesSnapshotResponse,
-    GameChatChannelSummaryDto, GameChatMessageDto, GameChatResponse, RuntimeActiveFrameDto,
+    CommanderWorldStateResponse, FacilitiesSnapshotResponse,
+    GameChatChannelSummaryDto, GameChatMessageDto, GameChatResponse,
     RuntimeFactionGarageShipProjectionDto, RuntimeHostSnapshotDto, RuntimeOwnedShipProjectionDto,
-    RuntimeSnapshotResponse, RuntimeStationContextDto, RuntimeVirtualCraftOrderDto,
-    RuntimeVirtualMarketOrderDto, RuntimeVirtualOrderReservationResultDto,
-    RuntimeVirtualOrderUseDto, ScriptDiff, ScriptDiffFlags, ScriptErrorKindDto, ScriptExecutionDto,
-    ScriptExecutionStateDto, ScriptLocationDelta, ScriptOutcomeDto, ScriptRunnerDto, SdkError,
+    RuntimeSnapshotResponse, RuntimeStationContextDto, ScriptRunnerDto, SdkError,
     SessionSummary, SocialBotDto, SocialResponse, StationShipyardResponse, StationStorageResponse,
     StepResponse,
 };
 
 mod accounts;
 mod execution;
+pub use execution::ActionLoopSummary;
 mod facilities;
 mod fresh_idle;
 mod intel;
@@ -90,8 +88,7 @@ const MOBILE_BASE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn queue_owner_run_id(owner: &QueueOwner) -> prayer_actions::RunId {
     match owner {
-        QueueOwner::PrayerLang { run_id }
-        | QueueOwner::Manual { run_id }
+        QueueOwner::Manual { run_id }
         | QueueOwner::Controller { run_id, .. } => run_id.clone(),
     }
 }
@@ -616,8 +613,6 @@ pub struct RuntimeService {
     observation_watchers_by_poi: ParkingMutex<HashMap<String, Uuid>>,
     faction_storage_watchers_by_key: ParkingMutex<HashMap<String, Uuid>>,
     faction_garage_watchers_by_key: ParkingMutex<HashMap<String, Uuid>>,
-    inventory_reservations: ParkingMutex<InventoryReservationLedger>,
-    inventory_reservation_gate: ParkingMutex<()>,
     knowledge_persistence: KnowledgePersistence,
     session_state_path: PathBuf,
     persistence_telemetry: Arc<PersistenceTelemetry>,
@@ -680,13 +675,11 @@ impl RuntimeService {
             shutdown_notify: Notify::new(),
             step_gate: tokio::sync::RwLock::new(()),
             background_workers: ParkingMutex::new(Vec::new()),
-            session_store: Arc::new(SessionStore {
-                sessions: Arc::clone(&sessions),
-                session_state_path: session_state_path.clone(),
-                persistence_telemetry: Arc::clone(&persistence_telemetry),
-                #[cfg(test)]
-                writer: Mutex::new(()),
-            }),
+            session_store: Arc::new(SessionStore::new(
+                Arc::clone(&sessions),
+                session_state_path.clone(),
+                Arc::clone(&persistence_telemetry),
+            )),
             sessions,
             commander_state_sequence: AtomicU64::new(1),
             roster_sequence: AtomicU64::new(1),
@@ -708,8 +701,6 @@ impl RuntimeService {
             observation_watchers_by_poi: ParkingMutex::new(HashMap::new()),
             faction_storage_watchers_by_key: ParkingMutex::new(HashMap::new()),
             faction_garage_watchers_by_key: ParkingMutex::new(HashMap::new()),
-            inventory_reservations: ParkingMutex::new(InventoryReservationLedger::default()),
-            inventory_reservation_gate: ParkingMutex::new(()),
             knowledge_persistence,
             session_state_path,
             persistence_telemetry,

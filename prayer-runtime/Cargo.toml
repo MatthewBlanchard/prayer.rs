@@ -10,8 +10,6 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-chumsky.workspace = true
-ariadne.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
@@ -24,6 +22,5 @@ parking_lot.workspace = true
 chrono.workspace = true
 prayer-actions.workspace = true
 prayer-state.workspace = true
-prayer-lang.workspace = true
 prayer-scheduler.workspace = true
 spacemolt-lib-rs = { path = "../spacemolt-lib-rs" }

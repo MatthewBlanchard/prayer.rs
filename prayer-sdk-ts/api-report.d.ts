@@ -1,59 +1,15 @@
 // jobs.d.ts
-import type { ActionInput, Prayer } from "./client.js";
 import type { PrayerApi } from "./generated/api.js";
-import type { ActionRunResponse, QueueResponse, MarketMovementReserveRequest } from "./generated/types.js";
+import type { ActionRunResponse, QueueResponse } from "./generated/types.js";
 /** Describe the queue without claiming it or interpreting plugin policy. */
 export declare function queueFacts(queue: QueueResponse): {
     occupied: boolean;
     confirmedIdle: boolean;
-    scriptRunning: boolean;
-    scriptStopped: boolean;
     idle: boolean;
 };
 type ReceiptReader = Pick<PrayerApi, "getActionRun">;
 /** Scope a read to an existing handle. A matching handle alone says nothing about success. */
 export declare function readActionRun(api: ReceiptReader, bot: string, id: string, signal?: AbortSignal): Promise<ActionRunResponse>;
-/** Wait only for an existing, intent-verified run. No submission or cancellation. */
-export declare function recoverAction(prayer: Prayer, bot: string, key: string, actions: ActionInput, options: {
-    signal: AbortSignal;
-    expectedId?: string;
-    /** Synchronously revalidate a checkpoint after lookup, including on a miss. */
-    validate?: () => void;
-    /** A journal owner must recheck its slot and only join an existing dispatch. */
-    join?: (id: string) => Promise<ActionRunResponse>;
-}): Promise<{
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "succeeded";
-} | {
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "failed";
-} | {
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "cancelled";
-} | {
-    botId: string;
-    outcome: import("./generated/types.js").ActionRunOutcome;
-    prayerlang: string;
-    progress?: import("./generated/types.js").RunProgress | null;
-    runId: string;
-    runVersion: number;
-    status: "halted";
-} | null>;
 /** Read consecutive pages, stopping at the caller's proof boundary.
  * Returns undefined on a gap, rejected page or exhausted bound. Never returns a partial prefix. */
 export declare function readHistory<T>(read: (page: number) => Promise<{
@@ -65,9 +21,6 @@ export declare function readHistory<T>(read: (page: number) => Promise<{
     complete: (rows: readonly T[], more: boolean | undefined) => boolean;
     accept?: (page: readonly T[], previous: readonly T[]) => boolean;
 }): Promise<T[] | undefined>;
-/** Save a reservation before any later transition. Caller supplies the original key
- * and owns recovery after a failed checkpoint. No automatic start, release or retry. */
-export declare function reserveMovement(api: Pick<PrayerApi, "reserveMarketMovement">, request: MarketMovementReserveRequest, key: string, persist: (id: string) => Promise<void>, unavailable: string): Promise<string>;
 /** Validate contiguous history for a closed time interval. The newest page is first.
  * Require an older boundary or explicit exhaustion. Equal timestamps may cross pages. */
 export declare function historyBetween<T extends {
@@ -89,33 +42,6 @@ export declare function stoppedFailure(r: {
     progress?: ActionRunResponse["progress"];
 }, bot: string, id: string): boolean;
 export {};
-
-// action-step.d.ts
-import type { ActionInput, Prayer } from "./client.js";
-import type { ActionRunResponse } from "./generated/types.js";
-/** One action, supplied directly or in a singleton array. Persist this intent before dispatch. Reuse the same payload throughout recovery. */
-export type ActionStep = {
-    botId: string;
-    key: string;
-    actions: ActionInput;
-    runId?: string;
-    deadline: number;
-};
-export type ActionStepObservation = {
-    state: "waiting" | "escalated";
-    runId?: string;
-} | {
-    state: "conflict";
-} | {
-    state: "confirmed" | "refused";
-    receipt: ActionRunResponse;
-};
-/** One read-only observation. Callers retain custody through waiting, escalation and conflict. */
-export declare function resolveActionStep(prayer: Pick<Prayer, "lookupRun" | "advanced">, step: ActionStep, options: {
-    signal: AbortSignal;
-    validate: () => void;
-    now?: () => number;
-}): Promise<ActionStepObservation>;
 
 // actions.d.ts
 import type { Action } from "./generated/types.js";
@@ -375,18 +301,13 @@ export declare const actions: {
 export {};
 
 // client.d.ts
-import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection, ScriptRunResponse } from "./generated/types.js";
+import type { FleetFuelReadings, FuelQuoteList, Action, ActionRunResponse, BotSummary, FleetEntry, QueueLane, QueueResponse, RouteQuery, RouteSelection as CachedRouteSelection } from "./generated/types.js";
 import type { StateSnapshot } from "./conveniences.js";
 import { type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
-export interface SubmitOptions extends RequestOptions {
-    idempotencyKey?: string;
-}
+export type SubmitOptions = RequestOptions;
 export interface ExecuteOptions extends SubmitOptions {
     pollMs?: number;
-}
-export interface OverrideOptions extends RequestOptions {
-    returnToOrigin?: boolean;
 }
 export interface WaitOptions<T> extends RequestOptions {
     pollMs?: number;
@@ -418,7 +339,6 @@ export declare class Prayer {
     private stateCache;
     private constructor();
     static connect(options: TransportOptions): Promise<Prayer>;
-    lookupRun(botId: string, kind: "actions" | "script", key: string, payload: ActionInput | string, options?: RequestOptions): Promise<string | null>;
     readiness(options?: RequestOptions): Promise<Readiness>;
     waitForBot(id: string, options?: RequestOptions): Promise<Bot>;
     bots(options?: RequestOptions): Promise<BotSummary[]>;
@@ -440,28 +360,18 @@ export declare class Bot {
     state(options?: RequestOptions): Promise<FleetEntry>;
     queue(options?: RequestOptions): Promise<QueueResponse>;
     normalQueue(options?: RequestOptions): Promise<QueueLane>;
-    overrideQueue(options?: RequestOptions): Promise<QueueLane>;
     halt(reason?: string, options?: RequestOptions): Promise<void>;
     startActions(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
-    reattachActions(key: string, actions: ActionInput, options?: RequestOptions): Promise<ActionRun>;
-    reattachScript(key: string, script: string, options?: RequestOptions): Promise<ScriptRun>;
     /** @deprecated Prefer the explicit `startActions` name. */
     start(actions: ActionInput, options?: SubmitOptions): Promise<ActionRun>;
     actionRun(runId: string, options?: RequestOptions): Promise<ActionRun>;
     execute(actions: ActionInput, options?: ExecuteOptions): Promise<ActionRunResponse>;
-    executeActionOverride(actions: ActionInput, options?: OverrideOptions): Promise<void>;
-    executeScriptOverride(script: string, options?: OverrideOptions): Promise<void>;
-    startScript(script: string, options?: SubmitOptions): Promise<ScriptRun>;
-    scriptRun(runId: string, options?: RequestOptions): Promise<ScriptRun>;
 }
-declare abstract class Run<T extends ActionRunResponse | ScriptRunResponse> {
+declare abstract class Run<T extends ActionRunResponse> {
     protected readonly api: PrayerApi;
     protected current: T;
-    private readonly kind;
-    readonly idempotencyKey?: string | undefined;
-    constructor(api: PrayerApi, current: T, kind: "action-runs" | "script-runs", idempotencyKey?: string | undefined);
+    constructor(api: PrayerApi, current: T);
     get id(): string;
-    get prayerlang(): string;
     get snapshot(): T;
     get isTerminal(): boolean;
     get succeeded(): boolean;
@@ -473,16 +383,10 @@ declare abstract class Run<T extends ActionRunResponse | ScriptRunResponse> {
     abstract cancel(reason?: string, options?: RequestOptions): Promise<T>;
 }
 export declare class ActionRun extends Run<ActionRunResponse> {
-    constructor(api: PrayerApi, snapshot: ActionRunResponse, idempotencyKey?: string);
+    constructor(api: PrayerApi, snapshot: ActionRunResponse);
     get errorMessage(): string | undefined;
     status(options?: RequestOptions): Promise<ActionRunResponse>;
     cancel(reason?: string, options?: RequestOptions): Promise<ActionRunResponse>;
-}
-export declare class ScriptRun extends Run<ScriptRunResponse> {
-    constructor(api: PrayerApi, snapshot: ScriptRunResponse, idempotencyKey?: string);
-    get errorMessage(): string | undefined;
-    status(options?: RequestOptions): Promise<ScriptRunResponse>;
-    cancel(reason?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
 }
 export {};
 
@@ -590,7 +494,6 @@ export type * from "./conveniences.js";
 export * from "./errors.js";
 export type * from "./transport.js";
 export * from "./jobs.js";
-export * from "./action-step.js";
 
 // api.d.ts
 /** Advanced, generated HTTP client. Prefer the high-level root package API. */
@@ -604,46 +507,20 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionOverrideRequest, ActionRunReceipt, ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, OverrideResponse, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, ScriptOverrideRequest, ScriptRunRequest, ScriptRunResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
+import type { ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, RouteBatchRequest, RouteBatchResponse, StateResponse, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
-    listMarketMovements(options?: RequestOptions): Promise<MarketMovementList>;
-    reserveMarketMovement(body: MarketMovementReserveRequest, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovementReserveResponse>;
-    completeMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    failMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    getMarketMovementHealth(movementId: string, options?: RequestOptions): Promise<MarketMovementHealth>;
-    reconcileMarketMovement(movementId: string, body: MarketMovementTransitionRequest, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    releaseMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    startMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    listVirtualCraftOrders(options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    createVirtualCraftOrders(body: VirtualCraftOrderWrite, idempotencyKey: string, options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    reserveVirtualCraftOrders(body: ReservationRequest, idempotencyKey: string, options?: RequestOptions): Promise<CraftReservationResponse>;
-    fillVirtualCraftOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    releaseVirtualCraftOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    listVirtualOrders(options?: RequestOptions): Promise<VirtualOrderList>;
-    createVirtualOrders(body: VirtualOrderWrite, idempotencyKey: string, options?: RequestOptions): Promise<VirtualOrderList>;
-    reserveVirtualOrders(body: ReservationRequest, idempotencyKey: string, options?: RequestOptions): Promise<ReservationResponse>;
-    fillVirtualOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualOrderList>;
-    releaseVirtualOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualOrderList>;
     listBots(options?: RequestOptions): Promise<BotList>;
     registerBot(body: RegisterBotRequest, options?: RequestOptions): Promise<RegisterBotResponse>;
     getBot(botId: string, options?: RequestOptions): Promise<BotSummary>;
-    executeActionOverride(botId: string, body: ActionOverrideRequest, options?: RequestOptions): Promise<OverrideResponse>;
-    getActionRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
-    startActionRun(botId: string, body: ActionRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ActionRunResponse>;
+    startActionRun(botId: string, body: ActionRunRequest, options?: RequestOptions): Promise<ActionRunResponse>;
     getActionRun(botId: string, runId: string, options?: RequestOptions): Promise<ActionRunResponse>;
     cancelActionRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ActionRunResponse>;
     getFreshState(botId: string, options?: RequestOptions): Promise<FreshState>;
     haltBot(botId: string, body?: CancelRequest, options?: RequestOptions): Promise<void>;
     getBotQueue(botId: string, options?: RequestOptions): Promise<QueueResponse>;
     getBotNormalQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
-    getBotOverrideQueue(botId: string, options?: RequestOptions): Promise<QueueLane>;
-    executeScriptOverride(botId: string, body: ScriptOverrideRequest, options?: RequestOptions): Promise<OverrideResponse>;
-    getScriptRunReceipt(botId: string, idempotencyKey: string, options?: RequestOptions): Promise<ActionRunReceipt>;
-    startScriptRun(botId: string, body: ScriptRunRequest, idempotencyKey?: string, options?: RequestOptions): Promise<ScriptRunResponse>;
-    getScriptRun(botId: string, runId: string, options?: RequestOptions): Promise<ScriptRunResponse>;
-    cancelScriptRun(botId: string, runId: string, body?: CancelRequest, options?: RequestOptions): Promise<ScriptRunResponse>;
     getFleetFuel(options?: RequestOptions): Promise<FleetFuelReadings>;
     getWatchedMarketBook(body: MarketBookRequest, options?: RequestOptions): Promise<WatchedMarketBook>;
     getMeta(options?: RequestOptions): Promise<Meta>;
@@ -1072,10 +949,6 @@ export type Action = {
     "request": FacilityJobAddRequest;
     "type": "facility_job_add";
 };
-export interface ActionOverrideRequest {
-    "actions": Array<Action>;
-    "returnToOrigin"?: boolean;
-}
 export type ActionRunOutcome = {
     "status": "succeeded";
 } | {
@@ -1092,17 +965,11 @@ export type ActionRunOutcome = {
     "receipt": CraftJobResponse;
     "status": "queued";
 };
-export interface ActionRunReceipt {
-    "botId": string;
-    "runId": string | null;
-}
 export interface ActionRunRequest {
     "actions": Array<Action>;
-    "idempotencyKey"?: string | null;
 }
 export type ActionRunResponse = {
     "botId": string;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1110,7 +977,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1118,7 +984,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1126,7 +991,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1134,7 +998,6 @@ export type ActionRunResponse = {
 } | {
     "botId": string;
     "outcome": ActionRunOutcome;
-    "prayerlang": string;
     "progress"?: RunProgress | null;
     "runId": string;
     "runVersion": number;
@@ -1231,8 +1094,6 @@ export interface BotState {
     "owned_ship_details": Array<OwnedShipDetail>;
     "passengers": ActorPassengerState;
     "player": V2GameStatePlayer;
-    "script_mined_by_item": Record<string, number>;
-    "script_stored_by_item": Record<string, number>;
     "ship": V2GameStateShip;
     "skills": Record<string, V2GameStateSkillsValue>;
 }
@@ -1477,10 +1338,6 @@ export interface CraftRequest {
     "recipe_id": string;
     "source"?: string | null;
 }
-export interface CraftReservationResponse {
-    "orders": Array<VirtualCraftOrder>;
-    "reservationResults": Array<RuntimeVirtualOrderReservationResultDto>;
-}
 export interface CraftingQueueProjection {
     "crafts"?: number | null;
     "facility_id"?: string | null;
@@ -1497,7 +1354,6 @@ export interface CraftingQueueProjection {
     "status"?: CraftJobStatus | null;
 }
 export type Disposition = "await_receipt" | "reconcile" | "complete" | "stop" | "retry_same_key" | "wait_for_owner";
-export type EmptyRequest = Record<string, never>;
 export interface ErrorEnvelope {
     "error": V1ErrorDetail;
     "requestId": string;
@@ -2164,7 +2020,6 @@ export interface FleetEntry {
     "in_transit"?: boolean;
     "observed_at"?: string | null;
     "projection"?: Projection;
-    "script_execution"?: ScriptExecution | null;
     "state": BotState;
     "transit_dest_poi"?: string | null;
     "transit_dest_system"?: string | null;
@@ -2234,14 +2089,6 @@ export type GoTarget = {
         "y": number;
     };
 };
-export interface InventoryClaim {
-    "itemId": string;
-    "locationId": string;
-    "lotId"?: string | null;
-    "ownerId": string;
-    "quantity": number;
-    "sourceKind": string;
-}
 export interface Item {
     "base_value": number;
     "category": string;
@@ -2331,8 +2178,6 @@ export type JobViewMode = "craft" | "recycle";
 export type JobViewPauseReason = "not_docked" | "damaged" | "under_construction" | "rent_unpaid" | "no_faction_storage" | "storage_full" | "fuel_full" | "no_fuel_bunker" | "mint_cap" | "no_workers" | "owner_unavailable" | "not_active" | "docked" | "moving" | "in_battle" | "no_crew" | "pilot_action" | "cargo_full";
 export type JobViewStatus = "queued" | "active";
 export type LaneOwner = {
-    "kind": "prayer_lang";
-} | {
     "controller_kind": string;
     "kind": "controller";
 } | {
@@ -2385,47 +2230,6 @@ export interface MarketDepthResponse {
     "incremental"?: boolean | null;
     "items": Array<MarketDepthItem>;
     "message"?: string | null;
-}
-export interface MarketMovement {
-    "claims": Array<InventoryClaim>;
-    "context": unknown;
-    "createdAtUnix": number;
-    "kind": string;
-    "movementId": string;
-    "sessionId": string;
-    "status": MarketMovementStatus;
-    "updatedAtUnix": number;
-    "virtualOrderUses": Array<ReservationUse>;
-}
-export interface MarketMovementHealth {
-    "active": boolean;
-    "backedQuantity": number;
-    "claims": Array<RuntimeInventoryClaimHealthDto>;
-    "fullyBacked": boolean;
-    "movementId": string;
-    "requestedQuantity": number;
-    "shortfallQuantity": number;
-    "status": MarketMovementStatus;
-}
-export interface MarketMovementList {
-    "movements": Array<MarketMovement>;
-}
-export interface MarketMovementReserveRequest {
-    "claims"?: Array<InventoryClaim>;
-    "context"?: unknown;
-    "kind": string;
-    "sessionId": string;
-    "virtualOrderUses"?: Array<ReservationUse>;
-}
-export interface MarketMovementReserveResponse {
-    "accepted": boolean;
-    "movement"?: MarketMovement | null;
-    "unavailableClaims"?: Array<InventoryClaim>;
-    "unavailableVirtualOrderUses"?: Array<ReservationUse>;
-}
-export type MarketMovementStatus = "reserved" | "running" | "completed" | "failed" | "released" | "needs_reconciliation";
-export interface MarketMovementTransitionRequest {
-    "reason": string;
 }
 export interface Meta {
     "actionSchemaVersion": number;
@@ -2652,9 +2456,6 @@ export interface OrderLevel {
     "quantity": number;
     "source"?: string | null;
 }
-export interface OverrideResponse {
-    "accepted": boolean;
-}
 export interface OwnedFacilityEntry {
     "arrears_owed"?: number | null;
     "base_id": string;
@@ -2773,18 +2574,14 @@ export interface Projection {
 export interface QueueLane {
     "active": boolean;
     "pendingActions": number;
-    "prayerlang": string;
 }
 export interface QueueResponse {
-    "prayerlang": string;
     "scheduler": QueueSnapshot;
-    "scriptExecution"?: ScriptExecutionDto | null;
 }
 export interface QueueSnapshot {
     "generation": number;
     "haltReason"?: string | null;
     "halted": boolean;
-    "interruptActive": boolean;
     "owner"?: LaneOwner | null;
     "pendingActions": number;
     "runningAction": boolean;
@@ -2868,25 +2665,6 @@ export interface RepeaterInfo {
     "shield": number;
     "ship_class": string;
 }
-export interface ReservationRequest {
-    "uses"?: Array<ReservationUse>;
-}
-export interface ReservationResponse {
-    "orders": Array<VirtualMarketOrder>;
-    "reservationResults": Array<RuntimeVirtualOrderReservationResultDto>;
-}
-export interface ReservationResult {
-    "accepted": number;
-    "orderId": string;
-    "requested": number;
-    "reservationId"?: string | null;
-    "reservedAfter": number;
-    "reservedBefore": number;
-}
-export interface ReservationUse {
-    "orderId": string;
-    "quantity": number;
-}
 export interface RouteBatchRequest {
     "routes": Array<RouteQuery>;
     "safe"?: boolean;
@@ -2912,7 +2690,6 @@ export interface RunProgress {
     "actionId"?: string | null;
     "actionIndex"?: number | null;
     "disposition": Disposition;
-    "interrupt": boolean;
     "nativeSuccess"?: boolean | null;
     "operation"?: string | null;
     "reason": ReceiptReason;
@@ -2965,14 +2742,6 @@ export interface RuntimeGalaxySystemInfoDto {
     "x"?: number | null;
     "y"?: number | null;
 }
-export interface RuntimeInventoryClaimHealthDto {
-    "backedQuantity": number;
-    "itemId": string;
-    "locationId": string;
-    "requestedQuantity": number;
-    "shortfallQuantity": number;
-    "sourceKind": string;
-}
 export interface RuntimePoiResourceInfoDto {
     "name": string;
     "remaining"?: number | null;
@@ -2990,14 +2759,6 @@ export interface RuntimeStationFuelDto {
     "refuelService": boolean;
     "reserve"?: number | null;
     "taxPerUnit"?: number | null;
-}
-export interface RuntimeVirtualOrderReservationResultDto {
-    "accepted": number;
-    "orderId": string;
-    "requested": number;
-    "reservationId"?: string | null;
-    "reservedAfter": number;
-    "reservedBefore": number;
 }
 export interface RuntimeWildlifeCreatureDto {
     "creatureId": string;
@@ -3043,102 +2804,6 @@ export interface SayRequest {
     "content": string;
     "target"?: string | null;
 }
-export type ScriptErrorKind = "runtime" | "user_halt" | "cancelled" | "replaced" | "shutdown" | "runner_exited" | "internal";
-export type ScriptErrorKindDto = "runtime" | "user_halt" | "cancelled" | "replaced" | "shutdown" | "runner_exited" | "internal";
-export interface ScriptExecution {
-    "currentLine"?: number | null;
-    "frameKind"?: string | null;
-    "frameName"?: string | null;
-    "id": string;
-    "lastLine"?: number | null;
-    "outcome"?: ScriptExecutionOutcome | null;
-    "runId"?: string | null;
-    "script"?: string | null;
-    "state": string;
-}
-export type ScriptExecutionDto = {
-    "current_line"?: number | null;
-    "last_line"?: number | null;
-    "outcome"?: ScriptOutcomeDto | null;
-    "state": "running";
-} | {
-    "current_line"?: number | null;
-    "last_line"?: number | null;
-    "outcome": ScriptOutcomeDto;
-    "state": "stopped";
-};
-export type ScriptExecutionOutcome = {
-    "message"?: string | null;
-    "status": "success";
-} | {
-    "kind": string;
-    "message": string;
-    "status": "error";
-};
-export type ScriptOutcomeDto = {
-    "message"?: string | null;
-    "status": "success";
-} | {
-    "kind": ScriptErrorKindDto;
-    "message": string;
-    "status": "error";
-};
-export interface ScriptOverrideRequest {
-    "returnToOrigin"?: boolean;
-    "script": string;
-}
-export type ScriptRunOutcome = {
-    "message"?: string | null;
-    "status": "success";
-} | {
-    "kind": ScriptErrorKind;
-    "message": string;
-    "status": "error";
-};
-export interface ScriptRunRequest {
-    "idempotencyKey"?: string | null;
-    "script": string;
-}
-export type ScriptRunResponse = {
-    "botId": string;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "running";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "succeeded";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "failed";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "cancelled";
-} | {
-    "botId": string;
-    "outcome": ScriptRunOutcome;
-    "prayerlang": string;
-    "progress"?: RunProgress | null;
-    "runId": string;
-    "runVersion": number;
-    "status": "halted";
-};
 export interface SectionObservation {
     "dirty_since"?: string | null;
     "observed_at"?: string | null;
@@ -3734,56 +3399,6 @@ export interface V2Resource {
     "richness": number;
     "supported_power"?: number | null;
     "too_sparse"?: boolean | null;
-}
-export interface VirtualCraftOrder {
-    "action": string;
-    "creditFloor"?: number | null;
-    "doForever"?: boolean;
-    "enabled"?: boolean;
-    "facilityId"?: string | null;
-    "filled"?: number;
-    "id": string;
-    "itemId"?: string;
-    "preset"?: string | null;
-    "priority"?: number;
-    "quantity": number;
-    "recipeId": string;
-    "reservationId"?: string | null;
-    "reserved"?: number;
-    "sessionHandles"?: Array<string>;
-    "squadId"?: string | null;
-    "stationId"?: string;
-    "status"?: string;
-}
-export interface VirtualCraftOrderList {
-    "orders": Array<VirtualCraftOrder>;
-}
-export interface VirtualCraftOrderWrite {
-    "orders"?: Array<VirtualCraftOrder>;
-}
-export interface VirtualMarketOrder {
-    "doForever"?: boolean;
-    "dumping"?: boolean;
-    "enabled"?: boolean;
-    "filled"?: number;
-    "id": string;
-    "internalOnly"?: boolean;
-    "itemId": string;
-    "priceEach": number;
-    "priority"?: number;
-    "quantity": number;
-    "reservationId"?: string | null;
-    "reserved"?: number;
-    "side": string;
-    "stationId": string;
-    "status"?: string;
-    "tippingPoint"?: number | null;
-}
-export interface VirtualOrderList {
-    "orders": Array<VirtualMarketOrder>;
-}
-export interface VirtualOrderWrite {
-    "orders"?: Array<VirtualMarketOrder>;
 }
 export interface WaitingPassengerView {
     "bio": string;

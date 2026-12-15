@@ -13,8 +13,7 @@ pub enum LensError {
     Unavailable(&'static str),
 }
 
-pub type WorldLens<'a> =
-    prayer_state::WorldLens<'a, RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>;
+pub type WorldLens<'a> = prayer_state::WorldLens<'a>;
 
 pub struct ActorLens<'a> {
     actor: &'a BotState,

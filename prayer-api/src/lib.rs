@@ -221,27 +221,6 @@ mod tests {
         assert!(execution.contains("world_read_state"));
     }
 
-    #[test]
-    fn reference_server_does_not_own_cross_bot_assignment_truth() {
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("repo");
-        let server =
-            rust_sources_under_any_extension(&repo.join("reference-client-ts/src/server"), "ts");
-        for forbidden in [
-            "assignedArbitrage",
-            "assignedLogistics",
-            "assignedCrafts",
-            "assignmentMutex",
-            "Map<string, helpers.AutoArbitrageReservation>",
-        ] {
-            assert!(
-                !server.contains(forbidden),
-                "forbidden assignment state: {forbidden}"
-            );
-        }
-    }
-
     fn rust_sources_under(root: &std::path::Path) -> String {
         let mut source = String::new();
         for entry in std::fs::read_dir(root).expect("source directory") {
@@ -289,8 +268,6 @@ mod tests {
         let mut production = String::new();
         for (path, extension) in [
             ("prayer-api/src", "rs"),
-            ("reference-client-ts/src", "ts"),
-            ("reference-client-ts/src", "tsx"),
             ("prayer-sdk/src", "rs"),
             ("prayer-sdk-ts/src", "ts"),
         ] {

@@ -3,8 +3,7 @@ pub use crate::state::PoiFacilitiesSnapshot;
 
 use super::WorldState;
 
-impl<VirtualOrder, VirtualCraftOrder> FacilitySnapshotSource
-    for WorldState<VirtualOrder, VirtualCraftOrder>
+impl FacilitySnapshotSource for WorldState
 {
     fn facility_snapshot(&self, poi_id: &str) -> Option<FacilitySnapshot> {
         self.facilities_by_poi

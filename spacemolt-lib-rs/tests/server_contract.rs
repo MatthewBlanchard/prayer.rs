@@ -2,7 +2,10 @@ use serde_json::{from_value, json, to_value};
 use spacemolt_lib_rs::{
     actions::{find_action, ActionKind},
     commands::{SpacemoltFactionTreatyAmendParams, SpacemoltGetNotificationsParams},
-    schema::{DeployClaimBeaconResponse, FactionInfoResponse, MapDataSystem},
+    schema::{
+        CatalogDumpItemsItem, DeployClaimBeaconResponse, DepositItemsResponse,
+        FactionInfoResponse, MapDataSystem, NotificationMarketUpdate, StorageResponse,
+    },
 };
 
 #[test]
@@ -118,4 +121,58 @@ fn faction_info_ignores_additive_upstream_fields() {
     assert_eq!(response.treasury, Some(123456));
     assert_eq!(response.roles.len(), 1);
     assert_eq!(response.members.len(), 1);
+}
+
+/// SpaceMolt adds response fields without notice. Union variants (here a
+/// storage mutation, a market push and catalog entries) must ignore them
+/// too, while untagged unions still pick the right variant.
+#[test]
+fn generated_responses_and_union_variants_ignore_additive_fields() {
+    let deposit = json!({
+        "action": "deposit_items",
+        "item_id": "ore",
+        "quantity": 2,
+        "storage_total": 5,
+        "cargo_remaining": 0,
+        "cargo_space": 20,
+        "future_field": {"nested": true}
+    });
+    let typed: DepositItemsResponse = from_value(deposit.clone()).unwrap();
+    assert_eq!(typed.quantity, 2);
+    assert!(matches!(
+        from_value::<StorageResponse>(deposit).unwrap(),
+        StorageResponse::DepositItemsResponse(_)
+    ));
+
+    let push: NotificationMarketUpdate = from_value(json!({
+        "base_id": "base_1",
+        "tick": 7,
+        "future_field": 1,
+        "items": [{
+            "item_id": "ore",
+            "buy_orders": [{"price_each": 5, "quantity": 3, "future_level_field": "x"}],
+            "sell_orders": [],
+            "future_book_field": []
+        }]
+    }))
+    .unwrap();
+    assert_eq!(push.items[0].buy_orders[0].price_each, 5);
+
+    let item = json!({
+        "id": "ore", "name": "Ore", "description": "", "category": "ore", "size": 1,
+        "base_value": 2, "stackable": true, "tradeable": true, "future_field": 1
+    });
+    let module = json!({
+        "id": "laser", "type_id": "laser", "type": "weapon", "slot": "weapon", "name": "Laser",
+        "description": "", "size": 2, "base_value": 10, "cpu_usage": 1, "power_usage": 1,
+        "future_field": 1
+    });
+    assert!(matches!(
+        from_value::<CatalogDumpItemsItem>(item).unwrap(),
+        CatalogDumpItemsItem::Item(_)
+    ));
+    assert!(matches!(
+        from_value::<CatalogDumpItemsItem>(module).unwrap(),
+        CatalogDumpItemsItem::Module(_)
+    ));
 }

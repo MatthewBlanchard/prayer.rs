@@ -534,29 +534,4 @@ impl RuntimeService {
         Ok(())
     }
 
-    pub async fn reanalyze_restored_script_with_actor_world(
-        &self,
-        id: Uuid,
-    ) -> Result<(), SdkError> {
-        let session = self.get_session(id).await?;
-        let mut session = session.lock().await;
-        if !session.restored_checkpoint_needs_reanalysis {
-            return Ok(());
-        }
-        let actor = Arc::clone(&session.actor.observed);
-        let knowledge = self.knowledge_state.snapshot();
-        let world =
-            world_read_state_with_metadata(&knowledge, &self.knowledge_metadata.read(), &actor);
-        let runtime = session.engine.execution_runtime_state();
-        let state_snapshot = prayer_runtime::read_context::ExecutionReadContext {
-            bot: &actor,
-            world: &world,
-            runtime: &runtime,
-        };
-        session
-            .engine
-            .reanalyze_current_script(Some(state_snapshot))?;
-        session.restored_checkpoint_needs_reanalysis = false;
-        Ok(())
-    }
 }

@@ -1039,8 +1039,6 @@ pub struct BotState {
     pub crafting_queue: Arc<Vec<CraftingQueueProjection>>,
     pub last_mined: Arc<HashMap<String, i64>>,
     pub last_stored: Arc<HashMap<String, i64>>,
-    pub script_mined_by_item: Arc<HashMap<String, i64>>,
-    pub script_stored_by_item: Arc<HashMap<String, i64>>,
     /// Complete generated player facts from the v2 game-state response.
     pub player: spacemolt_lib_rs::schema::V2GameStatePlayer,
     pub ship: ShipState,
@@ -1114,10 +1112,6 @@ pub struct FleetEntry {
     pub version: u64,
     pub observed_at: Option<chrono::DateTime<chrono::Utc>>,
     pub connection: BotConnectionState,
-    /// Canonical script lifecycle projected by the owning runtime service.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<FleetScriptExecution>")]
-    pub script_execution: Option<serde_json::Value>,
     /// Canonical active navigation route projected by the owning runtime service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<FleetActiveRoute>")]
@@ -1128,28 +1122,6 @@ pub struct FleetEntry {
     pub transit_dest_system: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transit_dest_poi: Option<String>,
-}
-
-/// Public wire shape for the canonical script projection stored in a fleet entry.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FleetScriptExecution {
-    pub id: String,
-    pub run_id: Option<prayer_actions::RunId>,
-    pub script: Option<String>,
-    pub frame_kind: Option<String>,
-    pub frame_name: Option<String>,
-    pub state: String,
-    pub current_line: Option<usize>,
-    pub last_line: Option<usize>,
-    pub outcome: Option<FleetScriptOutcome>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum FleetScriptOutcome {
-    Success { message: Option<String> },
-    Error { kind: String, message: String },
 }
 
 /// Public wire shape for the active route projection stored in a fleet entry.

@@ -43,7 +43,7 @@ pub fn merge_agent_sighting(
     }
 }
 
-pub fn world_knowledge_runtime_eq<V, C>(a: &WorldState<V, C>, b: &WorldState<V, C>) -> bool {
+pub fn world_knowledge_runtime_eq(a: &WorldState, b: &WorldState) -> bool {
     world_knowledge_persisted_eq(a, b)
         && station_market_snapshots_eq(&a.station_markets, &b.station_markets)
         && a.chat_messages_by_session == b.chat_messages_by_session
@@ -66,7 +66,7 @@ pub fn station_market_snapshot_eq(left: &StationMarketData, right: &StationMarke
         && left.current_tick == right.current_tick
 }
 
-pub fn world_knowledge_persisted_eq<V, C>(a: &WorldState<V, C>, b: &WorldState<V, C>) -> bool {
+pub fn world_knowledge_persisted_eq(a: &WorldState, b: &WorldState) -> bool {
     a.galaxy == b.galaxy
         && a.shipyard_listing_ids == b.shipyard_listing_ids
         && a.storage_by_player == b.storage_by_player

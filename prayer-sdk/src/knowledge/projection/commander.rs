@@ -4,6 +4,16 @@ use super::super::*;
 use crate::state_mapping::map_shared_runtime_world_state;
 
 impl RuntimeService {
+    pub async fn commander_versions(&self) -> (u64, u64) {
+        let knowledge_version = self.knowledge_state.read().knowledge_version;
+        let state_version = self.commander_state_sequence.load(Ordering::Acquire);
+        (state_version, knowledge_version)
+    }
+
+    pub fn knowledge_version(&self) -> u64 {
+        self.knowledge_state.read().knowledge_version
+    }
+
     pub async fn commander_roster_snapshot(&self) -> Value {
         let roster_version = self.roster_sequence.load(Ordering::Acquire);
         let state_version = self.commander_state_sequence.load(Ordering::Acquire);
@@ -108,14 +118,11 @@ impl RuntimeService {
         {
             let state = live_state
                 .map(|live| {
-                    let mut world = world_read_state_with_metadata(
+                    let world = world_read_state_with_metadata(
                         &knowledge,
                         &self.knowledge_metadata.read(),
                         &live,
                     );
-                    self.inventory_reservations
-                        .lock()
-                        .apply_market_reservations(Arc::make_mut(&mut world.market));
                     map_commander_session_state(&live, &world)
                 })
                 .transpose()?;
@@ -234,14 +241,11 @@ impl RuntimeService {
                         .saturating_add(session_probe_started.elapsed().as_millis());
                 }
                 let compose_started = Instant::now();
-                let mut world_read = world_read_state_with_metadata(
+                let world_read = world_read_state_with_metadata(
                     &knowledge,
                     &self.knowledge_metadata.read(),
                     &session.actor.observed,
                 );
-                self.inventory_reservations
-                    .lock()
-                    .apply_market_reservations(Arc::make_mut(&mut world_read.market));
                 compose_state_ms =
                     compose_state_ms.saturating_add(compose_started.elapsed().as_millis());
                 projected_waiting_total = projected_waiting_total
@@ -357,8 +361,6 @@ impl RuntimeService {
             faction_storage_item_stacks = knowledge_counts.faction_storage_item_stacks,
             faction_garages = knowledge_counts.faction_garages,
             faction_garage_ships = knowledge_counts.faction_garage_ships,
-            virtual_orders = knowledge_counts.virtual_orders,
-            virtual_craft_orders = knowledge_counts.virtual_craft_orders,
             facilities_pois = knowledge_counts.facilities_pois,
             agent_sightings = knowledge_counts.agent_sightings,
             system_agent_systems = knowledge_counts.system_agent_systems,
@@ -386,8 +388,6 @@ impl RuntimeService {
                 faction_storage_by_faction_poi_bytes =
                     knowledge_bytes.faction_storage_by_faction_poi_bytes,
                 faction_garage_by_faction_bytes = knowledge_bytes.faction_garage_by_faction_bytes,
-                virtual_orders_bytes = knowledge_bytes.virtual_orders_bytes,
-                virtual_craft_orders_bytes = knowledge_bytes.virtual_craft_orders_bytes,
                 facilities_by_poi_bytes = knowledge_bytes.facilities_by_poi_bytes,
                 agent_sightings_bytes = knowledge_bytes.agent_sightings_bytes,
                 system_agents_by_system_bytes = knowledge_bytes.system_agents_by_system_bytes,

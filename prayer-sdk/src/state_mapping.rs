@@ -1244,23 +1244,16 @@ pub fn map_arbitrage_deal(
     let source_owner = match source_kind.as_str() {
         "market" => Some("market"),
         "personal_storage" => state.player_id.as_deref().or(state.username.as_deref()),
-        "virtual_faction" => state.faction_id.as_deref(),
         _ => None,
     };
     let acquire_from = RuntimeArbitrageAcquireFromDto {
         kind: source_kind.clone(),
-        virtual_order_id: deal.acquire_from.virtual_order_id().map(str::to_string),
         claim_key: source_owner.map(|owner| {
-            let claim_kind = match source_kind.as_str() {
-                "virtual_faction" => "faction_storage",
-                other => other,
-            };
-            format!("{claim_kind}|{owner}|{source_station_id}|{}", deal.item_id)
+            format!("{source_kind}|{owner}|{source_station_id}|{}", deal.item_id)
         }),
     };
     let dispose_to = RuntimeArbitrageDisposeToDto {
         kind: deal.dispose_to.kind().to_string(),
-        virtual_order_id: deal.dispose_to.virtual_order_id().map(str::to_string),
     };
     RuntimeArbitrageDealDto {
         item_id: deal.item_id,
@@ -1419,12 +1412,10 @@ fn map_logistics_item(
         destination_price: item.destination_price,
         source: RuntimeLogisticsEndpointDto {
             kind: source_kind,
-            virtual_order_id: item.source.virtual_order_id().map(str::to_string),
             claim_key: source_claim_key,
         },
         destination: RuntimeLogisticsEndpointDto {
             kind: item.destination.kind().to_string(),
-            virtual_order_id: item.destination.virtual_order_id().map(str::to_string),
             claim_key: None,
         },
         priority: item.priority,

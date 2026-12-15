@@ -5,10 +5,10 @@ One SDK for connecting, observing, and directing your
 
 Prayer handles authentication, bot discovery, live state, durable execution,
 and background synchronization. Connect once, select a bot, and direct it with
-typed actions or PrayerLang:
+typed actions:
 
 ```ts
-import { Prayer, dock, go, refuel, selectRoute } from "@prayer/sdk";
+import { Prayer, dock, go, mine, refuel, selectRoute } from "@prayer/sdk";
 
 const prayer = await Prayer.connect({
   baseUrl: "http://127.0.0.1:7777",
@@ -30,11 +30,11 @@ const ironSource = (state.world.resources.poisByResource.iron_ore ?? [])
 
 if (!ironSource) throw new Error("No reachable source of iron is known");
 
-// Hand the bot a PrayerLang routine for the mining trip.
-const miningRun = await bot.startScript(`
-  go ${ironSource};
-  mine;
-`);
+// Queue a typed action batch for the mining trip.
+const miningRun = await bot.startActions([
+  go({ poi: ironSource }),
+  mine(),
+]);
 console.log(await miningRun.wait());
 ```
 
@@ -97,7 +97,7 @@ from prayer_sdk.actions import facility_job_add
 
 job = facility_job_add(facility_id="facility-1", recipe_id="recipe-1")
 # With a connected bot, persist a unique key for this intent before submitting.
-# run = await bot.start_actions(job, idempotency_key=key)
+# run = await bot.start_actions(job)
 # result = await run.wait()
 ```
 
@@ -105,70 +105,23 @@ job = facility_job_add(facility_id="facility-1", recipe_id="recipe-1")
 import { actions } from "@prayer/sdk";
 
 const job = actions.facilityJobAdd({ facility_id: "facility-1", recipe_id: "recipe-1" });
-// const run = await bot.startActions(job, { idempotencyKey: key });
+// const run = await bot.startActions(job);
 // const result = await run.wait();
 ```
 
-Submit `facility_job_add` alone via the normal action-run API with an
-`Idempotency-Key`. Reuse the key and identical request on retry or reattach
-by run ID. A successful enqueue has run status `succeeded` and outcome status
-`queued`. Read `outcome.receipt.job_id` and the native production estimate.
-Check the facility queue separately for completion or an unconfirmed result
-before considering another submission. A new key starts a new intent.
-
-Prayer reserves the key before scheduling and saves a dispatch marker before
-sending. A rate limit ends this attempt. If the host restarts after marking
-dispatch but before saving a receipt, the run fails as unconfirmed. The job
-may already be queued. Recovery never sends it again.
+Submit `facility_job_add` alone via the normal action-run API. A successful
+enqueue has run status `succeeded` and outcome status `queued`. Read
+`outcome.receipt.job_id` and the native production estimate. Check the facility
+queue separately for completion or an unconfirmed result before considering
+another submission.
 
 This typed action sends one forward `spacemolt_facility/job_add` with quantity
 fixed at 1. The pinned endpoint describes output units rounded up to runs,
 while its field describes runs. A run can produce multiple units. Optional
 `source` and `deliver_to` pass through unchanged. Omit them for server defaults.
-Package recipes, reverse jobs, overrides and PrayerLang input are unsupported.
+Package recipes and reverse jobs are unsupported.
 The server can reject the request, including with `no_service`. Prayer never
 falls back to `craft`. Existing `craft` with `facility_id` still uses `spacemolt/craft`.
-
-### PrayerLang
-
-PrayerLang is a strictly linear list of commands. Clients resolve dynamic
-choices such as the nearest station before submitting a script.
-
-```rust
-let run = bot
-    .start_script(
-        r#"
-        go station-sol;
-        dock;
-        "#,
-    )
-    .await?;
-
-println!("run: {:?}", run.id());
-let outcome = run.wait().await?;
-```
-
-Typed actions and PrayerLang share the same bot state, execution lane, and
-runtime. An application can use either interface—or choose based on where an
-instruction originates.
-
-Client policy can preempt normal work between atomic SpaceMolt actions without
-embedding conditions in PrayerLang:
-
-```rust
-bot.execute_action_override(
-    [prayer_sdk::Action::Refuel(prayer_sdk::ServiceTransferRequest {
-        target: None,
-        quantity: None,
-        item: None,
-    })],
-    prayer_sdk::OverrideOptions::default(),
-).await?;
-```
-
-`execute_script_override` accepts the same kind of linear PrayerLang plan.
-Set `return_to_origin` to opt into a best-effort return before normal work
-resumes; it defaults to `false`.
 
 ## Inspect live state
 
@@ -202,8 +155,8 @@ world-state cache.
 
 ## Choose your integration
 
-- **TypeScript SDK** — connect browser or Node applications with typed actions,
-  PrayerLang runs, and maintained state.
+- **TypeScript SDK** — connect browser or Node applications with typed actions
+  and maintained state.
 - **Python SDK** — use the same HTTP workflows from async Python 3.11–3.13
   applications. This SDK is currently untested.
 - **Rust SDK** — embed the Prayer runtime directly without an HTTP boundary.
@@ -212,13 +165,9 @@ world-state cache.
 The Rust SDK is the embedded runtime interface. The TypeScript and Python SDKs
 are typed clients for the HTTP API.
 
-The included **control room** is a reference consumer of these interfaces. It
-demonstrates how to operate sessions and jobs and build a complete web UI on the
-same bot, action, run, and state contracts available to other applications.
-
 ## Prerequisites and bootstrap
 
-Prayer supports Rust 1.88 or newer and Node.js (`^22.13.0 || >=23.4.0`) with built-in SQLite and npm 10 or 11. Install
+Prayer supports Rust 1.88 or newer, Node.js 22 or newer, and npm 10 or 11. Install
 Xcode Command Line Tools on macOS; a C compiler, linker, `pkg-config`, and
 TLS/build packages on Linux; or the Rust MSVC toolchain and Visual Studio C++
 Build Tools on native Windows. WSL is an optional fallback, not a requirement.
@@ -258,7 +207,7 @@ cargo run -p prayer-sdk --example bot_bootstrap
 ```
 
 The example connects available accounts, selects `my-miner`, prints maintained
-state, executes typed actions, and starts a PrayerLang run. Change the selector
+state, and executes typed actions. Change the selector
 in `prayer-sdk/examples/bot_bootstrap.rs` to the username of one of your bots.
 
 To use Prayer from another Rust project while it is developed in this
@@ -309,25 +258,21 @@ await prayer.aclose()
 ```
 
 See [`prayer-sdk-py/README.md`](prayer-sdk-py/README.md) for generated API,
-error, idempotency, and reattachment details.
+error and run recovery details.
 
-## Run the complete local control room
+## Run via xtask
 
-The canonical launcher starts the API, waits for readiness, then starts the
-selected services. The web client uses ports 3001 (agent server) and 5173
-(Vite), and the API uses 7777:
+The workspace launcher builds and starts the Prayer API on port 7777:
 
 ```console
 cargo xtask bootstrap
-cargo xtask run --client web
+cargo xtask run
 ```
 
-Omit `--client web` to run the API without the control room.
-
 The API's durable JSON defaults are under the platform data directory selected
-by `dirs`; control-room JSON defaults are in `reference-client-ts`, and logs
-default to `logs/`. Override their paths with the variables in `.env.example`.
-The process needs read/write permission for those chosen locations.
+by `dirs`, and logs default to `logs/`. Override their paths with the variables
+in `.env.example`. The process needs read/write permission for those chosen
+locations.
 
 ## Contribute
 
@@ -352,12 +297,10 @@ Network-dependent SpaceMolt smoke tests remain separate from deterministic check
 | --------------------- | -------------------------------------------------------- |
 | `prayer-sdk`          | Bot connection, selection, state, actions, and lifecycle |
 | `prayer-actions`      | Shared typed action contracts                            |
-| `prayer-lang`         | PrayerLang parsing and validation                        |
 | `prayer-scheduler`    | Durable queues, run ownership, and checkpoints           |
 | `prayer-runtime`      | Execution planning and game mechanics                    |
 | `spacemolt-lib-rs`    | Typed SpaceMolt transport and authentication             |
 | `prayer-api`          | HTTP service over the SDK                                |
-| `reference-client-ts` | Agent server and web control room                        |
 
 ## Development
 

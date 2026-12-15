@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    Action, ActionRunOutcome, BotHandle, PrayerSdk, PrayerSdkOptions, RunStatus, ScriptRunOutcome,
+    Action, ActionRunOutcome, BotHandle, PrayerSdk, PrayerSdkOptions, RunStatus,
 };
 
 fn isolated_sdk() -> PrayerSdk {
@@ -329,24 +329,6 @@ async fn facility_job_add_uses_one_mutation_and_retains_the_terminal_receipt() {
         match (outcome, expected) {
             (ActionRunOutcome::Queued { receipt: actual }, Ok(expected)) => {
                 assert_eq!(&json!(actual), expected);
-                let record =
-                    super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-                        .unwrap()
-                        .pop()
-                        .unwrap();
-                let restored = isolated_sdk();
-                restored
-                    .service()
-                    .restore_persisted_session(record)
-                    .await
-                    .unwrap();
-                let restored_bot = restored.bot("test").await.unwrap();
-                let restored_run = restored_bot.action_run(run.id().clone()).await.unwrap();
-                assert_eq!(
-                    restored_run.status().await.unwrap(),
-                    RunStatus::Terminal(ActionRunOutcome::Queued { receipt: actual })
-                );
-                assert!(restored_bot.queue().await.unwrap().owner.is_none());
             }
             (ActionRunOutcome::Failed { message, .. }, Err(error)) => {
                 assert!(message.contains(error), "{message}")
@@ -384,56 +366,31 @@ async fn facility_job_add_interrupted_after_send_never_replays() {
     let (sdk, bot, id, socket) = bot_with_job_response("hold", serde_json::Value::Null).await;
     let run = bot.start_actions([facility_action()]).await.unwrap();
     let request = socket.wait_for_action("job_add").await;
-    // Read the last actual checkpoint while the upstream reply is outstanding.
-    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let action = record
-        .execution
-        .as_ref()
-        .unwrap()
-        .action_run
-        .as_ref()
-        .unwrap();
-    assert_eq!(
-        action.facility_dispatch,
-        Some(prayer_runtime::execution::FacilityDispatch::Started)
-    );
-    assert!(action.outcome.is_none());
-    // Free the transport slot so the original pending request cannot mask replay.
+    {
+        let handle = sdk.service().get_session(id).await.unwrap();
+        let session = handle.lock().await;
+        let action = session.engine.action_run(run.id()).unwrap();
+        assert_eq!(
+            action.facility_dispatch,
+            Some(prayer_runtime::execution::FacilityDispatch::Started)
+        );
+        assert!(action.outcome.is_none());
+    }
+    // A restart mid-dispatch drops in-flight work: the bot comes back idle
+    // and nothing replays the job.
+    let record = sdk.service().persisted_session_records().await.pop().unwrap();
     socket.server_send(RawFrame {
         kind: "error".into(),
         request_id: request.request_id,
         payload: Some(serde_json::json!({"code":"no_service","message":"Unavailable"})),
     });
     run.wait().await.unwrap();
-    let session = sdk.service().get_session(id).await.unwrap();
-    let account = session.lock().await.spacemolt_account.clone();
     let restored = isolated_sdk();
     let service = restored.service();
-    let resume = service.restore_persisted_session(record).await.unwrap();
-    service
-        .get_session(id)
-        .await
-        .unwrap()
-        .lock()
-        .await
-        .spacemolt_account = account;
-    if let Some(id) = resume {
-        tokio::time::timeout(
-            Duration::from_secs(2),
-            service.execute_registered_script_run(id, "test restore", true),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    }
+    assert_eq!(service.restore_persisted_session(record).await.unwrap(), Some(id));
     let restored_bot = restored.bot("test").await.unwrap();
-    let restored_run = restored_bot.action_run(run.id().clone()).await.unwrap();
-    assert!(matches!(restored_run.status().await.unwrap(),
-        RunStatus::Terminal(ActionRunOutcome::Failed { message, .. }) if message.contains("Unconfirmed")));
     assert!(restored_bot.queue().await.unwrap().owner.is_none());
+    assert!(restored_bot.action_run(run.id().clone()).await.is_err());
     assert_eq!(
         socket
             .sent()
@@ -445,611 +402,27 @@ async fn facility_job_add_interrupted_after_send_never_replays() {
 }
 
 #[tokio::test]
-async fn facility_job_add_reservation_precedes_scheduling_and_recovers_an_empty_claim() {
-    let (sdk, bot, _, socket) = script_bot().await;
-    let path = &sdk.service().options.session_state_path;
-    let result = bot.start_actions_with_reservation([facility_action()], |run_id| async move {
-        let record = super::super::load_runtime_sessions(path).unwrap().pop().unwrap();
-        let restored = isolated_sdk();
-        assert!(restored.service().restore_persisted_session(record).await.unwrap().is_none());
-        let restored_bot = restored.bot("test").await.unwrap();
-        let run = restored_bot.action_run(run_id).await.unwrap();
-        assert!(matches!(run.status().await.unwrap(),
-            RunStatus::Terminal(ActionRunOutcome::Failed { message, .. }) if message.contains("before scheduling")));
-        assert!(restored_bot.queue().await.unwrap().owner.is_none());
-        Err(crate::SdkError::InvalidRuntimeState("reservation failed".into()))
-    }).await;
-    assert!(result.is_err());
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    assert!(!socket.sent().iter().any(|r| r.action == "job_add"));
-}
-
-#[tokio::test]
-async fn facility_job_add_checkpoint_failure_releases_lane_without_sending() {
-    let (sdk, bot, _id, socket) = script_bot().await;
-    std::fs::create_dir_all(
-        sdk.service()
-            .options
-            .session_state_path
-            .with_extension("lanes")
-            .join(format!("{_id}.tmp")),
-    )
-    .unwrap();
-    let result = bot.start_actions([facility_action()]).await;
-    assert!(
-        matches!(result,Err(crate::SdkError::InvalidRuntimeState(message)) if message.contains("checkpoint failed"))
-    );
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    assert!(!socket.sent().iter().any(|r| r.action == "job_add"));
-}
-
-async fn check_script(source: &str, after_action: bool) {
-    let (sdk, bot, id, socket) = script_bot().await;
-    let previous = if after_action {
-        let action = bot
-            .start_actions([Action::Wait { ticks: 0 }])
-            .await
-            .unwrap();
-        assert!(matches!(
-            action.wait().await.unwrap(),
-            ActionRunOutcome::Succeeded
-        ));
-        // A typed receipt can be visible before its runner unregisters.
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while sdk.service().script_run_info(id).await.is_some() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("typed runner did not exit");
-        Some(action)
-    } else {
-        None
-    };
-    let run = bot.start_script(source).await.unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(10), run.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        matches!(outcome, ScriptRunOutcome::Success { .. }),
-        "{outcome:?} {:?}",
-        socket.sent()
-    );
-    let names: Vec<_> = socket
-        .sent()
-        .into_iter()
-        .filter(|frame| frame.action == "rename_ship")
-        .map(|frame| frame.payload.unwrap()["name"].clone())
-        .collect();
-    assert_eq!(names, ["First", "Second"]);
-    if let Some(previous) = previous {
-        assert!(matches!(
-            previous.status().await.unwrap(),
-            RunStatus::Terminal(ActionRunOutcome::Succeeded)
-        ));
-    }
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    let next = bot
-        .start_actions([Action::Wait { ticks: 0 }])
-        .await
-        .unwrap();
-    assert!(matches!(
-        next.wait().await.unwrap(),
-        ActionRunOutcome::Succeeded
-    ));
-    let attached = bot.script_run(run.id().clone()).await.unwrap();
-    assert_eq!(attached.prayerlang(), run.prayerlang());
-    assert!(matches!(
-        attached.status().await.unwrap(),
-        RunStatus::Terminal(ScriptRunOutcome::Success { .. })
-    ));
-}
-
-#[tokio::test]
-async fn single_line_after_action() {
-    check_script("rename_ship First; rename_ship Second;", true).await;
-}
-
-#[tokio::test]
-async fn multiline_after_action() {
-    check_script("rename_ship First;\nrename_ship Second;", true).await;
-}
-
-#[tokio::test]
-async fn fresh_script() {
-    check_script("rename_ship First; rename_ship Second;", false).await;
-}
-
-#[tokio::test]
-async fn competing_starts_cannot_replace_an_admitted_script() {
-    let (sdk, bot, id, socket) = script_bot().await;
-    let session = sdk.service().get_session(id).await.unwrap();
-    let refresh = session.lock().await.state_refresh_lock.clone();
-    let block = refresh.lock().await;
-    // Queue both callers behind the same session lock. The winner cannot
-    // execute even its first step until the refresh barrier opens.
-    let held = session.lock().await;
-    let first = bot.start_script("rename_ship First;");
-    let second = bot.start_script("rename_ship Second;");
-    let (first, second, ()) = tokio::join!(biased; first, second, async { drop(held) });
-    let run = first.unwrap();
-    assert!(matches!(second, Err(crate::SdkError::BadRequest(_))));
-    let queue = bot.queue().await.unwrap();
-    assert!(!queue.running_action && queue.pending_actions == 0);
-    assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
-    assert!(matches!(
-        run.wait_with(crate::WaitOptions::default().with_timeout(Duration::from_millis(1)))
-            .await,
-        Err(crate::SdkError::WaitTimedOut { .. })
-    ));
-    assert!(socket.sent().is_empty());
-    drop(block);
-    assert!(matches!(
-        run.wait().await.unwrap(),
-        ScriptRunOutcome::Success { .. }
-    ));
-    assert_eq!(
-        socket.wait_for_action("rename_ship").await.payload.unwrap()["name"],
-        "First"
-    );
-}
-
-#[tokio::test]
-async fn override_wait_and_empty_queue_between_commands_are_not_terminal() {
-    let (sdk, bot, id, _) = script_bot().await;
-    let service = sdk.service();
-    service
-        .set_script(id, "refuel; go alpha;".into())
-        .await
-        .unwrap();
-    let guard = service.begin_script_run(id, "test").await.unwrap();
-    let run_id = bot
-        .script_execution()
-        .await
-        .unwrap()
-        .unwrap()
-        .run_id
-        .unwrap();
-    let run = bot.script_run(run_id).await.unwrap();
-    bot.execute_action_override(
-        [Action::Wait { ticks: 1 }],
-        crate::OverrideOptions {
-            return_to_origin: false,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(service.execute_step(id).await.unwrap().paused);
-    assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
-    let resumed = service.execute_step(id).await.unwrap();
-    assert_eq!(resumed.result_message.as_deref(), Some("Waited 1 tick(s)."));
-    assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
-    let first = service.execute_step(id).await.unwrap();
-    assert_eq!(first.command_action.as_deref(), Some("refuel"));
-    let queue = bot.queue().await.unwrap();
-    assert!(!queue.running_action && queue.pending_actions == 0 && !queue.interrupt_active);
-    assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
-    let response = service
-        .execute_script_run_after_begin(id, true, guard)
-        .await
-        .unwrap();
-    assert_eq!(response.steps_executed, 1);
-    assert!(matches!(
-        run.wait().await.unwrap(),
-        ScriptRunOutcome::Success { .. }
-    ));
-    assert!(bot.queue().await.unwrap().owner.is_none());
-}
-
-#[tokio::test]
-async fn invalid_input_and_runner_errors_leave_the_lane_available() {
-    let (sdk, bot, id, socket) = script_bot().await;
-    for source in ["  ", "refuel; unknown_command;", "wait 1;"] {
-        let Err(error) = bot.start_script(source).await else {
-            panic!("accepted {source:?}")
-        };
-        assert!(error.to_string().contains("dsl parse error"), "{error}");
-        assert!(bot.queue().await.unwrap().owner.is_none());
-        assert!(sdk.service().script_run_info(id).await.is_none());
-    }
-    assert!(socket.sent().is_empty());
-    let failed = bot
-        .start_script("go missing_destination; rename_ship Unreachable;")
-        .await
-        .unwrap();
-    assert!(matches!(
-        failed.wait().await.unwrap(),
-        ScriptRunOutcome::Error {
-            kind: crate::ScriptErrorKind::Runtime,
-            ..
-        }
-    ));
-    assert!(!socket
-        .sent()
-        .iter()
-        .any(|frame| frame.action == "rename_ship"));
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    sdk.service()
-        .get_session(id)
-        .await
-        .unwrap()
-        .lock()
-        .await
-        .spacemolt_account = None;
-    let run = bot.start_script("refuel;").await.unwrap();
-    assert!(
-        matches!(run.wait().await.unwrap(), ScriptRunOutcome::Error {
-        kind: crate::ScriptErrorKind::Internal, message
-    } if message.contains("not connected"))
-    );
-    assert!(bot.queue().await.unwrap().owner.is_none());
-}
-
-#[tokio::test]
-async fn late_finalization_cannot_stop_a_replacement() {
-    let (sdk, bot, id, _) = script_bot().await;
-    let service = sdk.service();
-    service.set_script(id, "refuel;".into()).await.unwrap();
-    let guard = service.begin_script_run(id, "test").await.unwrap();
-    let old = bot.script_execution().await.unwrap().unwrap();
-    let run = bot.script_run(old.run_id.clone().unwrap()).await.unwrap();
-    service
-        .halt(id, Some("operator stop".into()))
-        .await
-        .unwrap();
-    service
-        .execute_script_run_after_begin(id, true, guard)
-        .await
-        .unwrap();
-    assert!(
-        matches!(run.wait().await.unwrap(), ScriptRunOutcome::Error {
-        kind: crate::ScriptErrorKind::UserHalt, message
-    } if message == "operator stop")
-    );
-
-    service.set_script(id, "go alpha;".into()).await.unwrap();
-    let replacement = service.begin_script_run(id, "test").await.unwrap();
-    let session = service.get_session(id).await.unwrap();
-    let mut session = session.lock().await;
-    let claim = session.engine.normal_lane_claim().unwrap();
-    session
-        .finish_execution(
-            old.id,
-            crate::ScriptOutcomeDto::Success { message: None },
-            true,
-        )
-        .unwrap();
-    session
-        .engine
-        .fail_script(old.run_id.as_ref().unwrap(), "late failure")
-        .unwrap();
-    assert_eq!(session.engine.normal_lane_claim().unwrap(), claim);
-    drop(session);
-    assert!(matches!(
-        run.status().await.unwrap(),
-        RunStatus::Terminal(ScriptRunOutcome::Error {
-            kind: crate::ScriptErrorKind::UserHalt,
-            ..
-        })
-    ));
-    let current = bot.script_execution().await.unwrap().unwrap();
-    let new_run = bot.script_run(current.run_id.unwrap()).await.unwrap();
-    assert!(matches!(
-        new_run.status().await.unwrap(),
-        RunStatus::Running
-    ));
-    service
-        .execute_script_run_after_begin(id, true, replacement)
-        .await
-        .unwrap();
-    assert!(matches!(
-        new_run.wait().await.unwrap(),
-        ScriptRunOutcome::Success { .. }
-    ));
-}
-
-async fn check_restored_script(disconnect: bool) {
-    let (sdk, bot, id, socket) = script_bot().await;
-    let session = sdk.service().get_session(id).await.unwrap();
-    let account = session.lock().await.spacemolt_account.clone();
-    if disconnect {
-        session.lock().await.spacemolt_account = None;
-    }
-    let run = bot.start_script("rename_ship Once;").await.unwrap();
-    let execution_id = bot.script_execution().await.unwrap().unwrap().id;
-    let outcome = run.wait().await.unwrap();
-    if disconnect {
-        assert!(matches!(&outcome, ScriptRunOutcome::Error {
-            kind: crate::ScriptErrorKind::Internal, message
-        } if message.contains("not connected")));
-    } else {
-        assert!(matches!(outcome, ScriptRunOutcome::Success { .. }));
-    }
-    // Read the actual file immediately, without a shutdown or manual flush.
-    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let restored = isolated_sdk();
-    let service = restored.service();
-    let resume = service.restore_persisted_session(record).await.unwrap();
-    let session = service.get_session(id).await.unwrap();
-    session.lock().await.spacemolt_account = account;
-    if let Some(id) = resume {
-        service
-            .execute_registered_script_run(id, "test restore", true)
-            .await
-            .unwrap();
-    }
-    assert_eq!(
-        socket
-            .sent()
-            .iter()
-            .filter(|f| f.action == "rename_ship")
-            .count(),
-        usize::from(!disconnect)
-    );
-    assert!(resume.is_none());
-    let bot = restored.bot("test").await.unwrap();
-    assert_eq!(
-        bot.script_execution().await.unwrap().unwrap().id,
-        execution_id
-    );
-    let attached = bot.script_run(run.id().clone()).await.unwrap();
-    let RunStatus::Terminal(saved) = attached.status().await.unwrap() else {
-        panic!("restored a running receipt")
-    };
-    assert_eq!(
-        serde_json::to_value(saved).unwrap(),
-        serde_json::to_value(outcome).unwrap()
-    );
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    let next = bot
-        .start_actions([Action::Wait { ticks: 0 }])
-        .await
-        .unwrap();
-    assert!(matches!(
-        next.wait().await.unwrap(),
-        ActionRunOutcome::Succeeded
-    ));
-}
-
-#[tokio::test]
-async fn success_is_terminal_on_restore() {
-    check_restored_script(false).await;
-}
-
-#[tokio::test]
-async fn disconnected_failure_does_not_replay_on_reconnect() {
-    check_restored_script(true).await;
-}
-
-#[tokio::test]
-async fn halting_typed_work_preserves_the_script_receipt() {
-    let (sdk, bot, id, _) = script_bot().await;
-    let run = bot.start_script("rename_ship Once;").await.unwrap();
-    assert!(matches!(
-        run.wait().await.unwrap(),
-        ScriptRunOutcome::Success { .. }
-    ));
-    let before = bot.script_execution().await.unwrap();
-    let session = sdk.service().get_session(id).await.unwrap();
-    let refresh = session.lock().await.state_refresh_lock.clone();
-    let block = refresh.lock().await;
-    let _typed = bot
-        .start_actions([Action::Wait { ticks: 1 }])
-        .await
-        .unwrap();
-    bot.halt(Some("stop typed work".into())).await.unwrap();
-    drop(block);
-    let saved = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let expected = serde_json::to_value(before).unwrap();
-    assert_eq!(
-        serde_json::to_value(saved.script_execution).unwrap(),
-        expected
-    );
-    assert_eq!(
-        serde_json::to_value(bot.script_execution().await.unwrap()).unwrap(),
-        expected
-    );
-}
-
-#[tokio::test]
-async fn guard_exit_checkpoints_before_terminal_poll() {
-    let (sdk, bot, id, socket) = script_bot().await;
-    let service = sdk.service();
-    service
-        .set_script(id, "rename_ship Never;".into())
-        .await
-        .unwrap();
-    let guard = service.begin_script_run(id, "test").await.unwrap();
-    let execution = bot.script_execution().await.unwrap().unwrap();
-    let run = bot.script_run(execution.run_id.unwrap()).await.unwrap();
-    let writer = service.session_store.writer.lock().await;
-    drop(guard);
-    assert!(matches!(run.status().await.unwrap(), RunStatus::Running));
-    drop(writer);
-    assert!(matches!(
-        run.wait_with(crate::WaitOptions::default().with_timeout(Duration::from_secs(2)))
-            .await
-            .unwrap(),
-        ScriptRunOutcome::Error {
-            kind: crate::ScriptErrorKind::RunnerExited,
-            ..
-        }
-    ));
-    let record = super::super::load_runtime_sessions(&service.options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let restored = isolated_sdk();
-    assert!(restored
-        .service()
-        .restore_persisted_session(record)
-        .await
-        .unwrap()
-        .is_none());
-    let bot = restored.bot("test").await.unwrap();
-    assert_eq!(
-        bot.script_execution().await.unwrap().unwrap().id,
-        execution.id
-    );
-    assert!(matches!(
-        bot.script_run(run.id().clone())
-            .await
-            .unwrap()
-            .status()
-            .await
-            .unwrap(),
-        RunStatus::Terminal(ScriptRunOutcome::Error {
-            kind: crate::ScriptErrorKind::RunnerExited,
-            ..
-        })
-    ));
-    assert!(bot.queue().await.unwrap().owner.is_none());
-    assert!(socket.sent().is_empty());
-}
-
-#[tokio::test]
-async fn delayed_guard_exit_preserves_replacement_on_the_same_claim() {
-    let (sdk, bot, id, socket) = script_bot().await;
-    let service = sdk.service();
-    service
-        .set_script(id, "rename_ship Once;".into())
-        .await
-        .unwrap();
-    let old = service.begin_script_run(id, "test").await.unwrap();
-    let first = bot.script_execution().await.unwrap().unwrap();
-    let writer = service.session_store.writer.lock().await;
-    drop(old);
-    let replacement = service.begin_script_run(id, "test").await.unwrap();
-    let current = bot.script_execution().await.unwrap().unwrap();
-    assert_ne!(first.id, current.id);
-    assert_eq!(first.run_id, current.run_id);
-    drop(writer);
-    service
-        .execute_script_run_after_begin(id, true, replacement)
-        .await
-        .unwrap();
-    let record = super::super::load_runtime_sessions(&service.options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
-    let saved = record.script_execution.unwrap();
-    assert_eq!(saved.id, current.id);
-    assert!(matches!(
-        saved.state,
-        crate::ScriptExecutionStateDto::Stopped {
-            outcome: crate::ScriptOutcomeDto::Success { .. },
-            ..
-        }
-    ));
-    assert_eq!(
-        socket
-            .sent()
-            .iter()
-            .filter(|f| f.action == "rename_ship")
-            .count(),
-        1
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn hundred_independent_lane_writes_do_not_copy_history() {
-    let sdk = Arc::new(isolated_sdk());
-    let service = sdk.service();
-    let path = service.options.session_state_path.clone();
-    let mut ids = Vec::new();
-    for _ in 0..100 {
-        let id = service.create_session();
-        service
-            .session_store
-            .archive(id, "sample", "cold", &"x".repeat(65536))
-            .unwrap();
-        ids.push(id);
-    }
-    let start = Instant::now();
-    let mut tasks = tokio::task::JoinSet::new();
-    for id in ids {
-        let sdk = sdk.clone();
-        tasks.spawn(async move {
-            let now = Instant::now();
-            let service = sdk.service();
-            let run = prayer_actions::RunId(id.to_string());
-            let claim = service
-                .try_acquire_action_lane(id, run.clone())
-                .await
-                .unwrap();
-            service
-                .submit_action_batch(
-                    id,
-                    &claim,
-                    crate::action_envelopes(&run, vec![Action::Wait { ticks: 0 }]),
-                )
-                .await
-                .unwrap();
-            now.elapsed()
-        });
-    }
-    let mut times = Vec::new();
-    while let Some(t) = tasks.join_next().await {
-        times.push(t.unwrap());
-    }
-    times.sort();
-    let elapsed = start.elapsed();
-    let files = std::fs::read_dir(path.with_extension("lanes"))
-        .unwrap()
-        .map(|e| e.unwrap().metadata().unwrap().len())
-        .collect::<Vec<_>>();
-    assert_eq!(files.len(), 100);
-    assert!(files.iter().all(|n| *n < 65536));
-    assert_eq!(
-        super::super::load_runtime_sessions(&path).unwrap().len(),
-        100
-    );
-    eprintln!("100 pilots, 200 commits, cold bytes 6553600, final bytes {}, p50 {:?}, p95 {:?}, max {:?}, total {:?}",files.iter().sum::<u64>(),times[49],times[94],times[99],elapsed);
-}
-
-#[tokio::test]
-async fn cold_displaced_scripts_and_actions_keep_original_receipts() {
+async fn displaced_actions_keep_original_receipts_in_process() {
     let (sdk, bot, _, socket) = script_bot().await;
     let batch = bot
         .start_actions([Action::Wait { ticks: 0 }])
         .await
         .unwrap();
     let expected = batch.wait().await.unwrap();
-    let source = "rename_ship First; rename_ship Second;";
     let first = bot
-        .start_keyed_script(source.into(), "one".into())
+        .start_actions(vec![
+            Action::RenameShip { name: "First".into() },
+            Action::RenameShip { name: "Second".into() },
+        ])
         .await
         .unwrap();
     first.wait().await.unwrap();
     let second = bot
-        .start_keyed_script("rename_ship Third;".into(), "two".into())
+        .start_actions(vec![Action::RenameShip { name: "Third".into() }])
         .await
         .unwrap();
     second.wait().await.unwrap();
-    let restored = PrayerSdk::new(
-        PrayerSdkOptions::new(
-            Arc::new(crate::SpacemoltClient::default()),
-            "http://example.invalid",
-        )
-        .with_state_directory(sdk.service().options.session_state_path.parent().unwrap()),
-    );
-    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
-    restored
-        .service()
-        .restore_persisted_session(record)
-        .await
-        .unwrap();
-    let cold = restored.bot("test").await.unwrap();
+    let cold = sdk.bot("test").await.unwrap();
     assert_eq!(
         cold.action_run(batch.id().clone())
             .await
@@ -1059,20 +432,6 @@ async fn cold_displaced_scripts_and_actions_keep_original_receipts() {
             .unwrap(),
         expected
     );
-    let replay = cold
-        .start_keyed_script(source.into(), "one".into())
-        .await
-        .unwrap();
-    assert_eq!(replay.id(), first.id());
-    assert_eq!(replay.prayerlang(), first.prayerlang());
-    assert!(matches!(
-        replay.status().await.unwrap(),
-        RunStatus::Terminal(ScriptRunOutcome::Success { .. })
-    ));
-    assert!(matches!(
-        cold.start_keyed_script("halt;".into(), "one".into()).await,
-        Err(crate::SdkError::KeyConflict)
-    ));
     assert_eq!(
         socket
             .sent()
@@ -1092,27 +451,22 @@ fn gift() -> Action {
 }
 
 #[tokio::test]
-async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
+async fn delayed_native_transfer_reports_unknown_without_holding_the_lane() {
     let (sdk, bot, id, socket) = bot_with_job_response("hold", Value::Null).await;
     let run = bot.start_actions([gift()]).await.unwrap();
     let outcome = tokio::time::timeout(Duration::from_secs(4), run.wait())
         .await
         .unwrap()
         .unwrap();
-    let progress = run
-        .progress(&RunStatus::Terminal(outcome.clone()))
-        .await
-        .unwrap();
+    let status = RunStatus::Terminal(outcome.clone());
+    let progress = run.progress(&status).await.unwrap();
     assert_eq!(
         progress.reason,
         crate::ReceiptReason::UnknownEffect,
         "{outcome:?} {:?}",
         socket.sent()
     );
-    assert!(matches!(
-        bot.start_actions([gift()]).await,
-        Err(crate::SdkError::UnresolvedEffect)
-    ));
+    assert_eq!(progress.disposition, crate::Disposition::Reconcile);
     let request = socket
         .sent()
         .into_iter()
@@ -1122,79 +476,35 @@ async fn delayed_native_transfer_survives_commit_failure_and_displacement() {
         request.request_id,
         progress.request_id.map(|id| id.to_string())
     );
-    let service = sdk.service();
-    let handle = service.get_session(id).await.unwrap();
-    let marker = {
-        let mut session = handle.lock().await;
-        let held = session.hold.as_ref().unwrap();
-        let marker = serde_json::json!({"action":held.operation, "payload":held.arguments});
-        session.pending_write = Some(marker.clone());
-        service.session_store.commit(id, &session).unwrap();
-        marker
-    };
-    let lanes = service.options.session_state_path.with_extension("lanes");
-    let backup = lanes.with_extension("backup");
-    std::fs::rename(&lanes, &backup).unwrap();
-    std::fs::write(&lanes, b"fault").unwrap();
+    {
+        let handle = sdk.service().get_session(id).await.unwrap();
+        let session = handle.lock().await;
+        assert!(session.dispatch.is_none());
+        assert!(session.engine.normal_lane_claim().is_none());
+    }
+    // The late receipt settles the report for the original run.
     socket.server_send(RawFrame{kind:"action_result".into(),request_id:request.request_id,
         payload:Some(serde_json::json!({"command":"deposit","tick":42,"result":{"success":true,"details":{"action":"faction_deposit_credits","amount":7,"player_credits":93,"faction_credits":107}}}))});
-    assert!(run.status().await.is_err());
-    assert!(service
-        .get_session(id)
+    let mut settled = None;
+    for _ in 0..200 {
+        let p = run.progress(&status).await.unwrap();
+        if p.reason != crate::ReceiptReason::UnknownEffect {
+            settled = Some(p);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let settled = settled.expect("late receipt settles the report");
+    assert_eq!(settled.reason, crate::ReceiptReason::Confirmed);
+    assert_eq!(settled.native_success, Some(true));
+    assert_eq!((settled.tick, settled.request_id), (Some(42), progress.request_id));
+    // The lane was never held: the next run is admitted immediately.
+    bot.start_actions([Action::Wait { ticks: 0 }])
         .await
         .unwrap()
-        .lock()
-        .await
-        .hold
-        .is_some());
-    assert_eq!(handle.lock().await.pending_write.as_ref(), Some(&marker));
-    std::fs::remove_file(&lanes).unwrap();
-    std::fs::rename(backup, lanes).unwrap();
-    assert!(matches!(
-        run.status().await.unwrap(),
-        RunStatus::Terminal(ActionRunOutcome::Succeeded)
-    ));
-    assert!(handle.lock().await.pending_write.is_none());
-    let next = bot
-        .start_actions([Action::Wait { ticks: 0 }])
+        .wait()
         .await
         .unwrap();
-    next.wait().await.unwrap();
-    let path = service.options.session_state_path.clone();
-    let restored = PrayerSdk::new(
-        PrayerSdkOptions::new(
-            Arc::new(crate::SpacemoltClient::default()),
-            "http://example.invalid",
-        )
-        .with_state_directory(path.parent().unwrap()),
-    );
-    restored
-        .service()
-        .restore_persisted_session(
-            super::super::load_runtime_sessions(&path)
-                .unwrap()
-                .pop()
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let receipt = restored
-        .bot("test")
-        .await
-        .unwrap()
-        .action_run(run.id().clone())
-        .await
-        .unwrap();
-    let status = receipt.status().await.unwrap();
-    assert!(matches!(
-        status,
-        RunStatus::Terminal(ActionRunOutcome::Succeeded)
-    ));
-    let proof = receipt.progress(&status).await.unwrap();
-    assert_eq!(
-        (proof.tick, proof.request_id),
-        (Some(42), progress.request_id)
-    );
     assert_eq!(
         socket
             .sent()
@@ -1231,15 +541,20 @@ async fn explicit_transfer_refusal_is_terminal() {
 }
 
 #[tokio::test]
-async fn restart_at_dispatch_only_accepts_matching_terminal_proof() {
+async fn in_flight_dispatch_only_accepts_matching_terminal_proof() {
     let (sdk, bot, session, socket) = bot_with_job_response("hold", Value::Null).await;
-    let run = bot.start_actions([gift()]).await.unwrap();
+    let _run = bot.start_actions([gift()]).await.unwrap();
     let request = socket.wait_for_action("deposit").await;
-    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
+    let dispatch = sdk
+        .service()
+        .get_session(session)
+        .await
         .unwrap()
-        .pop()
+        .lock()
+        .await
+        .dispatch
+        .clone()
         .unwrap();
-    let dispatch = record.dispatch.as_ref().unwrap();
     assert_eq!(request.request_id, Some(dispatch.request_id.to_string()));
     let receipt = serde_json::json!({"command":"deposit","tick":82,"result":{"details":{
         "action":"faction_deposit_credits","amount":7,"player_credits":93,"faction_credits":107
@@ -1269,77 +584,18 @@ async fn restart_at_dispatch_only_accepts_matching_terminal_proof() {
             "{bad}"
         );
     }
-    for mode in [
-        "absent",
-        "empty",
-        "conflict",
-        "pending",
-        "wrong_command",
-        "error",
-        "refused",
-        "success",
-    ] {
-        let restored = isolated_sdk();
-        let service = restored.service();
-        let mut proof = receipt.clone();
-        let mut kind = "action_result";
-        match mode {
-            "empty" => proof["result"] = serde_json::json!({}),
-            "conflict" => proof["result"]["details"]["amount"] = 8.into(),
-            "pending" => proof["pending"] = true.into(),
-            "wrong_command" => proof["command"] = "withdraw".into(),
-            "error" => proof["result"]["error"] = "failed".into(),
-            "refused" => {
-                kind = "action_error";
-                proof = serde_json::json!({"command":"deposit","tick":82,"code":"insufficient_credits","message":"declined"});
-            }
-            _ => {}
-        }
-        if mode != "absent" {
-            let frame = RawFrame {
-                kind: kind.into(),
-                request_id: request.request_id.clone(),
-                payload: Some(proof),
-            };
-            service
-                .session_store
-                .archive(session, "wire", &dispatch.request_id.to_string(), &frame)
-                .unwrap();
-        }
-        service
-            .restore_persisted_session(record.clone())
-            .await
-            .unwrap();
-        let cold = restored.bot("test").await.unwrap();
-        let found = cold.action_run(run.id().clone()).await.unwrap();
-        let status = found.status().await.unwrap();
-        let evidence = found.progress(&status).await.unwrap();
-        let expected = match mode {
-            "success" => crate::ReceiptReason::Confirmed,
-            "refused" => crate::ReceiptReason::Refused,
-            _ => crate::ReceiptReason::UnknownEffect,
-        };
-        assert_eq!(evidence.reason, expected, "{mode}: {status:?}");
-        assert_eq!(evidence.request_id, Some(dispatch.request_id));
-        if expected == crate::ReceiptReason::UnknownEffect {
-            assert!(matches!(
-                cold.start_actions([gift()]).await,
-                Err(crate::SdkError::UnresolvedEffect)
-            ));
-        }
-    }
     assert_eq!(
-        socket
-            .sent()
-            .iter()
-            .filter(|f| f.action == "deposit")
-            .count(),
-        1
+        dispatch.transfer_proof(&RawFrame {
+            kind: "action_result".into(),
+            request_id: request.request_id.clone(),
+            payload: Some(receipt)
+        }),
+        Some(true)
     );
 }
 
 #[tokio::test]
-async fn cancellation_during_dispatch_preserves_exclusion() {
+async fn cancellation_during_dispatch_reports_reconcile_and_frees_the_lane() {
     let (_sdk, bot, _, socket) = bot_with_job_response("hold", Value::Null).await;
     let run = bot.start_actions([gift()]).await.unwrap();
     socket.wait_for_action("deposit").await;
@@ -1349,10 +605,12 @@ async fn cancellation_during_dispatch_preserves_exclusion() {
         run.progress(&status).await.unwrap().disposition,
         crate::Disposition::Reconcile
     );
-    assert!(matches!(
-        bot.start_actions([gift()]).await,
-        Err(crate::SdkError::UnresolvedEffect)
-    ));
+    bot.start_actions([Action::Wait { ticks: 0 }])
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
     assert_eq!(
         socket
             .sent()
@@ -1364,75 +622,9 @@ async fn cancellation_during_dispatch_preserves_exclusion() {
 }
 
 #[tokio::test]
-async fn embedded_callers_share_one_durable_action_binding() {
-    let (sdk, bot, _, socket) = script_bot().await;
-    let mut calls = tokio::task::JoinSet::new();
-    for _ in 0..16 {
-        let bot = bot.clone();
-        calls.spawn(async move {
-            bot.start_keyed_actions([Action::Wait { ticks: 0 }], "same".into())
-                .await
-                .unwrap()
-        });
-    }
-    let first = calls.join_next().await.unwrap().unwrap();
-    while let Some(call) = calls.join_next().await {
-        assert_eq!(call.unwrap().id(), first.id());
-    }
-    let expected = first.wait().await.unwrap();
-    assert!(matches!(
-        bot.start_keyed_actions([Action::Dock], "same".into()).await,
-        Err(crate::SdkError::KeyConflict)
-    ));
-    bot.start_actions([Action::Wait { ticks: 0 }])
-        .await
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
-    let path = sdk.service().options.session_state_path.clone();
-    let restored = PrayerSdk::new(
-        PrayerSdkOptions::new(
-            Arc::new(crate::SpacemoltClient::default()),
-            "http://example.invalid",
-        )
-        .with_state_directory(path.parent().unwrap()),
-    );
-    restored
-        .service()
-        .restore_persisted_session(
-            super::super::load_runtime_sessions(&path)
-                .unwrap()
-                .pop()
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let replay = restored
-        .bot("test")
-        .await
-        .unwrap()
-        .start_keyed_actions([Action::Wait { ticks: 0 }], "same".into())
-        .await
-        .unwrap();
-    assert_eq!(replay.id(), first.id());
-    assert_eq!(replay.wait().await.unwrap(), expected);
-    assert!(!socket.sent().iter().any(|f| f.action == "dock"));
-}
-
-#[tokio::test]
-async fn original_offline_claim_resumes_once_after_attachment() {
+async fn restart_drops_queued_work_and_restores_the_bot_idle() {
     let (sdk, _, id, socket) = script_bot().await;
     let original = sdk.service();
-    let account = original
-        .get_session(id)
-        .await
-        .unwrap()
-        .lock()
-        .await
-        .spacemolt_account
-        .clone()
-        .unwrap();
     let run = prayer_actions::RunId("queued".into());
     let claim = original
         .try_acquire_action_lane(id, run.clone())
@@ -1446,49 +638,29 @@ async fn original_offline_claim_resumes_once_after_attachment() {
         )
         .await
         .unwrap();
-    let record = super::super::load_runtime_sessions(&original.options.session_state_path)
-        .unwrap()
+    let record = original
+        .persisted_session_records()
+        .await
         .pop()
         .unwrap();
-    let mut options = PrayerSdkOptions::new(
-        Arc::new(crate::SpacemoltClient::default()),
-        "http://example.invalid",
-    )
-    .with_state_directory(std::env::temp_dir().join(Uuid::new_v4().to_string()));
-    options.runtime.local_auth_bypass = false;
-    options.runtime.script_wait_override = Some(Duration::ZERO);
-    let cold = PrayerSdk::new(options);
+    let cold = isolated_sdk();
     let service = cold.service();
     assert_eq!(
         service.restore_persisted_session(record).await.unwrap(),
         Some(id)
     );
-    assert!(!service.resume_attached_runner(id).await.unwrap());
-    let (created, attached) = service
-        .attach_connected_owned_spacemolt_accounts(vec![account], "http://example.invalid".into())
+    {
+        let handle = service.get_session(id).await.unwrap();
+        let session = handle.lock().await;
+        let lane = session.engine.scheduler_snapshot();
+        assert!(lane.claim.is_none() && lane.running.is_none() && lane.pending.is_empty());
+        assert!(!session.engine.has_unfinished_action_run());
+        assert!(session.engine.action_run(&run).is_none());
+    }
+    service
+        .try_acquire_action_lane(id, prayer_actions::RunId("fresh".into()))
         .await
         .unwrap();
-    assert_eq!((created, attached), (0, vec![id]));
-    let (a, b) = tokio::join!(
-        service.resume_attached_runner(id),
-        service.resume_attached_runner(id)
-    );
-    assert_ne!(a.unwrap(), b.unwrap());
-    let handle = cold
-        .bot("test")
-        .await
-        .unwrap()
-        .action_run(run)
-        .await
-        .unwrap();
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(4), handle.wait())
-            .await
-            .unwrap()
-            .unwrap(),
-        ActionRunOutcome::Succeeded
-    ));
-    assert!(!service.resume_attached_runner(id).await.unwrap());
     assert_eq!(
         socket
             .sent()
@@ -1503,15 +675,15 @@ async fn original_offline_claim_resumes_once_after_attachment() {
 async fn exact_player_and_bulk_receipts_only() {
     use prayer_actions::{TransferEndpoint as E, TransferItem, TransferSubject as S};
     use serde_json::json;
-    let (sdk, bot, _, socket) = bot_with_job_response("hold", Value::Null).await;
+    let (sdk, bot, id, socket) = bot_with_job_response("hold", Value::Null).await;
     let _run = bot.start_actions([gift()]).await.unwrap();
     let request = socket.wait_for_action("deposit").await;
-    let mut effect = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap()
-        .dispatch
-        .unwrap();
+    let mut effect = {
+        let service = sdk.service();
+        let handle = service.get_session(id).await.unwrap();
+        let session = handle.lock().await;
+        session.dispatch.clone().unwrap()
+    };
     let evidence = |details: Value| RawFrame {
         kind: "result".into(),
         request_id: request.request_id.clone(),
@@ -1647,13 +819,7 @@ async fn crossing_buy_validates_withdrawal_without_completing_parent() {
                     "withdraw" => {
                         writes.push(name.to_owned());
                         assert_eq!(request.payload.unwrap()["quantity"], 2);
-                        let record = super::super::load_runtime_sessions(
-                            &service.options.session_state_path,
-                        )
-                        .unwrap()
-                        .pop()
-                        .unwrap();
-                        let dispatch = record.dispatch.unwrap();
+                        let dispatch = session.lock().await.dispatch.clone().unwrap();
                         assert_eq!(dispatch.action.action, action);
                         let mut result = json!({"command":"withdraw","tick":14,"result":{"player":{"id":"test","credits":500},"credits":500,"ship":{"id":"ship","fuel":100},"cargo":[{"item_id":"ore","quantity":2}],"details":{"action":"withdraw_items","item_id":"ore","quantity":2,"cargo_space":48,"cargo_total":2,"storage_remaining":0}}});
                         let frame = |v: Value| RawFrame {
@@ -1710,9 +876,7 @@ async fn crossing_buy_validates_withdrawal_without_completing_parent() {
                     payload: Some(body),
                 });
             }
-            if session.lock().await.hold.is_some()
-                || matches!(run.status().await.unwrap(), RunStatus::Terminal(_))
-            {
+            if matches!(run.status().await.unwrap(), RunStatus::Terminal(_)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -1731,7 +895,7 @@ async fn crossing_buy_validates_withdrawal_without_completing_parent() {
             );
         }
         assert_eq!(
-            session.lock().await.hold.is_some(),
+            run.progress(&status).await.unwrap().reason == crate::ReceiptReason::UnknownEffect,
             matches!(mode, "wrong" | "pending"),
             "{mode} {status:?}"
         );
@@ -1915,9 +1079,6 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
     pending["pending"] = json!(true);
     assert_eq!(verify(&dispatch, &pending), None);
     let mut wrong = dispatch.clone();
-    wrong.interrupt = true;
-    assert_eq!(verify(&wrong, &body), None);
-    wrong = dispatch.clone();
     wrong.player_id = Some("other".into());
     assert_eq!(verify(&wrong, &body), None);
     wrong = dispatch.clone();
@@ -1940,10 +1101,10 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
 }
 
 #[tokio::test]
-async fn storage_receipt_restores_the_original_inventory_run_once() {
+async fn storage_receipt_settles_the_inventory_run_once() {
     use prayer_actions::{TransferEndpoint, TransferRequest, TransferSubject};
     use serde_json::json;
-    let (sdk, bot, id, server) = seeded_job_bot(
+    let (_sdk, bot, _id, server) = seeded_job_bot(
         "hold",
         Value::Null,
         json!({
@@ -1968,10 +1129,6 @@ async fn storage_receipt_restores_the_original_inventory_run_once() {
     let sent = tokio::time::timeout(Duration::from_secs(3), server.wait_for_action("deposit"))
         .await
         .unwrap();
-    let record = super::super::load_runtime_sessions(&sdk.service().options.session_state_path)
-        .unwrap()
-        .pop()
-        .unwrap();
     let proof = RawFrame {
         kind: "action_result".into(),
         request_id: sent.request_id.clone(),
@@ -1990,103 +1147,8 @@ async fn storage_receipt_restores_the_original_inventory_run_once() {
         ActionRunOutcome::Succeeded
     ));
 
-    // Restore the same receipt against a pinned transfer. The on-disk
-    // envelope remains pinned, including when proof is missing or wrong.
-    for mode in [
-        "match",
-        "wrong_poi",
-        "wrong_marker",
-        "wrong_request",
-        "unknown_marker",
-    ] {
-        let cold = isolated_sdk();
-        let service = cold.service();
-        let mut saved = record.clone();
-        let dispatch = saved.dispatch.as_mut().unwrap();
-        let Action::Transfer(transfer) = dispatch.action.action.clone() else {
-            unreachable!()
-        };
-        dispatch.action.action = Action::TransferAt {
-            poi: "poi_home".into(),
-            transfer,
-        };
-        let execution = saved.execution.as_mut().unwrap();
-        execution.scheduler.running.as_mut().unwrap().envelope = dispatch.action.clone();
-        execution.action_run.as_mut().unwrap().actions[0] = dispatch.action.clone();
-        let mut marker = json!({"action":dispatch.operation,"payload":dispatch.arguments});
-        if mode == "wrong_marker" {
-            marker["payload"]["quantity"] = json!(3);
-        }
-        if mode == "unknown_marker" {
-            marker["request_id"] = json!("different");
-        }
-        saved.pending_write = Some(marker.clone());
-        let mut frame = proof.clone();
-        frame.payload.as_mut().unwrap()["result"]["location"]["poi_id"] =
-            json!(if mode == "wrong_poi" {
-                "elsewhere"
-            } else {
-                "poi_home"
-            });
-        if mode == "wrong_request" {
-            frame.request_id = Some(Uuid::new_v4().to_string());
-        }
-        service
-            .session_store
-            .archive(id, "wire", frame.request_id.as_deref().unwrap(), &frame)
-            .unwrap();
-        service.restore_persisted_session(saved).await.unwrap();
-        let found = cold
-            .bot("test")
-            .await
-            .unwrap()
-            .action_run(run.id().clone())
-            .await
-            .unwrap();
-        let status = found.status().await.unwrap();
-        let progress = found.progress(&status).await.unwrap();
-        let lane = service.get_session(id).await.unwrap();
-        let session = lane.lock().await;
-        if mode == "match" {
-            assert!(matches!(
-                status,
-                RunStatus::Terminal(ActionRunOutcome::Succeeded)
-            ));
-            assert!(session.pending_write.is_none() && session.hold.is_none());
-            assert_eq!(progress.native_success, Some(true));
-            assert!(progress.transfer.is_some());
-        } else {
-            assert_eq!(
-                progress.reason,
-                crate::ReceiptReason::UnknownEffect,
-                "{mode}"
-            );
-            assert_eq!(session.pending_write, Some(marker));
-            assert!(progress.native_success.is_none());
-            assert!(session.hold.is_some());
-        }
-    }
-
-    let cold = isolated_sdk();
-    let service = cold.service();
-    service
-        .session_store
-        .archive(id, "wire", sent.request_id.as_deref().unwrap(), &proof)
-        .unwrap();
-    service.restore_persisted_session(record).await.unwrap();
-    let found = cold
-        .bot("test")
-        .await
-        .unwrap()
-        .action_run(run.id().clone())
-        .await
-        .unwrap();
-    let status = found.status().await.unwrap();
-    assert!(matches!(
-        status,
-        RunStatus::Terminal(ActionRunOutcome::Succeeded)
-    ));
-    let progress = found.progress(&status).await.unwrap();
+    let status = run.status().await.unwrap();
+    let progress = run.progress(&status).await.unwrap();
     assert_eq!(progress.native_success, Some(true));
     assert_eq!(
         progress.request_id.unwrap().to_string(),
@@ -2219,7 +1281,7 @@ fn storage_test_state() -> Value {
 }
 
 #[tokio::test]
-async fn late_storage_receipt_settles_only_the_stopped_prefix() {
+async fn late_storage_receipt_settles_the_report_without_holding_the_lane() {
     use prayer_actions::{TransferEndpoint as E, TransferRequest, TransferSubject as S};
     use serde_json::json;
     let deposit = |id: &str| {
@@ -2242,7 +1304,7 @@ async fn late_storage_receipt_settles_only_the_stopped_prefix() {
         to: E::Player("Guest".into()),
         subject: S::Credits { quantity: 7 },
     });
-    for (actions, verb, result, settled) in [
+    for (actions, verb, result) in [
         (
             vec![draw.clone(), send],
             "withdraw",
@@ -2250,7 +1312,6 @@ async fn late_storage_receipt_settles_only_the_stopped_prefix() {
             "details":{"action":"faction_withdraw_credits","amount":7,"player_credits":27,"faction_credits":18},
             "player":{"id":"test","faction_id":"group","credits":27},
             "location":{"docked_at":"base"},"cargo":[]}),
-            true,
         ),
         (
             vec![deposit("ore"), deposit("ice")],
@@ -2259,7 +1320,6 @@ async fn late_storage_receipt_settles_only_the_stopped_prefix() {
             "details":{"action":"deposit_items","item_id":"ore","quantity":2,"storage_total":3,"cargo_remaining":0,"cargo_space":20},
             "ship":{"id":"ship","cargo_capacity":20,"cargo_used":0},
             "location":{"docked_at":"base"},"cargo":[]}),
-            true,
         ),
         (
             vec![draw, Action::Wait { ticks: 1 }],
@@ -2268,7 +1328,6 @@ async fn late_storage_receipt_settles_only_the_stopped_prefix() {
             "details":{"action":"faction_withdraw_credits","amount":7,"player_credits":27,"faction_credits":18},
             "player":{"id":"test","faction_id":"group","credits":27},
             "location":{"docked_at":"base"},"cargo":[]}),
-            false,
         ),
     ] {
         let (sdk, bot, id, socket) =
@@ -2308,17 +1367,13 @@ async fn late_storage_receipt_settles_only_the_stopped_prefix() {
         );
         assert_eq!(progress.action_index, Some(0));
         assert_eq!(progress.native_success, Some(true));
-        assert_eq!(
-            progress.disposition,
-            if settled {
-                crate::Disposition::Stop
-            } else {
-                crate::Disposition::Reconcile
-            }
-        );
+        // The receipt proves only the first step; the batch stays stopped.
+        assert_eq!(progress.reason, crate::ReceiptReason::Rejected);
+        assert_eq!(progress.disposition, crate::Disposition::Stop);
         let lane = sdk.service().get_session(id).await.unwrap();
         let session = lane.lock().await;
-        assert_eq!(session.hold.is_none(), settled);
+        assert!(session.dispatch.is_none());
+        assert!(session.engine.normal_lane_claim().is_none());
         assert!(session.engine.scheduler_snapshot().pending.is_empty());
         assert_eq!(
             socket
@@ -2332,44 +1387,30 @@ async fn late_storage_receipt_settles_only_the_stopped_prefix() {
 }
 
 #[tokio::test]
-async fn imported_marker_survives_restart_and_fences_only_its_own_lane() {
+async fn legacy_hold_fields_load_idle_and_never_block_the_lane() {
     let first = isolated_sdk();
     let service = first.service();
     let id = service.create_session();
-    let marker = serde_json::json!({"action":"example/write","payload":{"amount":4}});
-    let handle = service.get_session(id).await.unwrap();
-    let mut session = handle.lock().await;
-    session.pending_write = Some(marker.clone());
-    service.session_store.commit(id, &session).unwrap();
-    drop(session);
-    let path = service
-        .options
-        .session_state_path
-        .with_extension("lanes")
-        .join(format!("{id}.json"));
-    let record = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut record = serde_json::to_value(service.persisted_session_records().await.pop().unwrap())
+        .unwrap();
+    // Fields written by older builds that bricked the bot until reconciled.
+    record["pending_write"] = serde_json::json!({"action":"example/write","payload":{"amount":4}});
+    record["hold"] = serde_json::json!({"request_id": Uuid::new_v4(), "opaque": true});
+    record["dispatch"] = serde_json::json!({"anything": "goes"});
+    let record = serde_json::from_value(record).unwrap();
     let second = isolated_sdk();
     let restored = second.service();
-    restored.restore_persisted_session(record).await.unwrap();
-    let blocked = restored
-        .session_store
-        .fence(id, &None, "example/write", None, false)
-        .await;
-    assert!(blocked.is_err());
-    let lane = restored.get_session(id).await.unwrap();
-    let saved = lane.lock().await;
-    assert_eq!(saved.pending_write.as_ref(), Some(&marker));
-    assert!(saved.dispatch.is_none());
-    assert!(saved.restored_runner.is_none());
-    let other = restored.create_session();
-    assert!(restored
-        .get_session(other)
+    assert_eq!(restored.restore_persisted_session(record).await.unwrap(), Some(id));
+    {
+        let lane = restored.get_session(id).await.unwrap();
+        let saved = lane.lock().await;
+        assert!(saved.dispatch.is_none());
+        assert!(saved.engine.normal_lane_claim().is_none());
+    }
+    restored
+        .try_acquire_action_lane(id, prayer_actions::RunId("after-restart".into()))
         .await
-        .unwrap()
-        .lock()
-        .await
-        .pending_write
-        .is_none());
+        .unwrap();
 }
 
 #[path = "shipments.rs"]
@@ -2547,9 +1588,7 @@ async fn immediate_buy_uses_current_depth_and_checkpoints_local_stops() {
                     payload: Some(body),
                 });
             }
-            if session.lock().await.hold.is_some()
-                || matches!(run.status().await.unwrap(), RunStatus::Terminal(_))
-            {
+            if matches!(run.status().await.unwrap(), RunStatus::Terminal(_)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
@@ -2567,7 +1606,10 @@ async fn immediate_buy_uses_current_depth_and_checkpoints_local_stops() {
             assert!(proof.request_id.is_some());
         } else if mode == "uncertain" {
             assert_eq!(proof.reason, ReceiptReason::UnknownEffect);
-            assert!(session.lock().await.hold.is_some());
+            // Unknown outcomes are reported, never held: the lane is free.
+            let s = session.lock().await;
+            assert!(s.dispatch.is_none());
+            assert!(s.engine.normal_lane_claim().is_none());
         } else {
             let expected = if mode == "empty" {
                 ReceiptReason::EmptyBook
@@ -2577,30 +1619,103 @@ async fn immediate_buy_uses_current_depth_and_checkpoints_local_stops() {
             assert_eq!(proof.reason, expected, "{status:?}");
             assert_eq!(proof.action_index, Some(1));
             assert!(proof.request_id.is_none());
-            let record = super::super::load_runtime_sessions(&service.options.session_state_path)
-                .unwrap()
-                .pop()
-                .unwrap();
-            let restored = isolated_sdk();
-            restored
-                .service()
-                .restore_persisted_session(record)
-                .await
-                .unwrap();
-            let retry = restored
-                .bot("test")
-                .await
-                .unwrap()
-                .action_run(run.id().clone())
-                .await
-                .unwrap();
-            let after = retry
-                .progress(&retry.status().await.unwrap())
-                .await
-                .unwrap();
-            assert_eq!(after.reason, expected);
-            assert_eq!(after.action_id, proof.action_id);
-            assert_eq!(after.action_index, Some(1));
         }
     }
+}
+
+/// An upgraded host may hold its only roster copy in per-session legacy
+/// `.lanes/*.json` checkpoints, including bricking `hold`/`pending_write`
+/// fields and in-flight execution. Every bot must come back, idle.
+#[tokio::test]
+async fn legacy_lane_checkpoints_migrate_every_bot_idle() {
+    use serde_json::json;
+    let directory = std::env::temp_dir().join(format!("roster-migration-{}", Uuid::new_v4()));
+    let path = directory.join("sessions.json");
+    let lanes = path.with_extension("lanes");
+    std::fs::create_dir_all(&lanes).unwrap();
+    let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let row = |id: Uuid, label: &str, bot: &str, updated: &str| {
+        json!({
+            "id": id, "label": label, "bot_id": bot,
+            "created_utc": "2026-01-01T00:00:00Z", "last_updated_utc": updated,
+            "spacemolt_account_selector": bot, "spacemolt_base_url": "https://game.example",
+        })
+    };
+    let in_flight = |mut v: Value| {
+        let held = json!({"request_id": Uuid::new_v4(), "operation": "spacemolt_storage/deposit"});
+        v["hold"] = held.clone();
+        v["dispatch"] = held;
+        v["pending_write"] = json!({"action": "spacemolt_storage/deposit", "payload": {"quantity": 2}});
+        v["execution"] = json!({"scheduler": {"claim": {"owner": "x"}, "running": {}, "pending": [{}]},
+            "action_run": {"run_id": "stale", "actions": []}, "active_continuation": {"opaque": true}});
+        v
+    };
+    // a: roster file is older than its lane; c: roster file is newer.
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({"session_schema_version": 3, "sessions": [
+            row(a, "alpha-old", "pilot-a", "2026-01-02T00:00:00Z"),
+            row(c, "gamma", "pilot-c", "2026-01-05T00:00:00Z"),
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    for (id, value) in [
+        (a, in_flight(row(a, "alpha", "pilot-a", "2026-01-03T00:00:00Z"))),
+        (b, in_flight(row(b, "beta", "pilot-b", "2026-01-03T00:00:00Z"))),
+        (c, in_flight(row(c, "gamma-stale", "pilot-c", "2026-01-04T00:00:00Z"))),
+    ] {
+        std::fs::write(lanes.join(format!("{id}.json")), serde_json::to_vec(&value).unwrap())
+            .unwrap();
+    }
+    std::fs::write(lanes.join(format!("{}.json", Uuid::new_v4())), b"{truncated").unwrap();
+
+    let mut options = PrayerSdkOptions::new(
+        Arc::new(crate::SpacemoltClient::default()),
+        "http://example.invalid",
+    )
+    .with_state_directory(&directory);
+    options.runtime.session_state_path = path.clone();
+    let sdk = PrayerSdk::new(options);
+    let service = sdk.service().clone();
+    service.validate_journals().unwrap();
+    service.clone().restore_persisted_sessions_on_startup().await.unwrap();
+
+    let mut labels = Vec::new();
+    for id in [a, b, c] {
+        let handle = service.get_session(id).await.unwrap();
+        let session = handle.lock().await;
+        let lane = session.engine.scheduler_snapshot();
+        assert!(session.dispatch.is_none(), "{id}");
+        assert!(lane.claim.is_none() && lane.running.is_none() && lane.pending.is_empty());
+        assert!(!session.engine.has_unfinished_action_run());
+        assert_eq!(session.spacemolt_base_url.as_deref(), Some("https://game.example"));
+        labels.push(session.label.clone());
+    }
+    assert_eq!(labels, ["alpha", "beta", "gamma"]);
+    service
+        .try_acquire_action_lane(b, prayer_actions::RunId("after-upgrade".into()))
+        .await
+        .unwrap();
+
+    // The merged roster is now in the roster file alone, without in-flight
+    // fields, and the legacy directory is left for rollback.
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let sessions = saved["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 3);
+    for row in sessions {
+        for field in ["hold", "dispatch", "pending_write", "execution"] {
+            assert!(row.get(field).is_none(), "{field}");
+        }
+    }
+    std::fs::remove_dir_all(&lanes).unwrap();
+    let mut reloaded = super::super::load_runtime_sessions(&path)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.label)
+        .collect::<Vec<_>>();
+    reloaded.sort();
+    assert_eq!(reloaded, ["alpha", "beta", "gamma"]);
+    assert!(!path.with_extension("receipts").exists());
+    let _ = std::fs::remove_dir_all(directory);
 }
