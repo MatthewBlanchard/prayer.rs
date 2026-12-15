@@ -213,6 +213,6 @@ async fn abandoned_pause_reopens_admission_and_shutdown_blocks_waiters() {
     drop(guard);
     assert!(matches!(
         service.execute_step(Uuid::new_v4()).await,
-        Err(SdkError::ShutdownInProgress)
+        Err(crate::SdkError::ShutdownInProgress)
     ));
 }
