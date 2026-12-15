@@ -175,3 +175,44 @@ async fn jump_hold_requires_matching_receipt_owner_and_live_arrival() {
     service.validate_journals().unwrap();
     responder.abort();
 }
+
+#[tokio::test]
+async fn pause_waits_for_current_step_and_blocks_the_next_until_release() {
+    let sdk = sdk();
+    let service = sdk.service();
+    let current = service.step_gate.read().await;
+    let mut pause = Box::pin(sdk.pause_execution_steps());
+    assert!(tokio::time::timeout(Duration::from_millis(10), &mut pause)
+        .await
+        .is_err());
+    assert!(service.step_gate.try_read().is_err());
+    drop(current);
+    let guard = pause.await;
+    let mut next = Box::pin(service.execute_step(Uuid::new_v4()));
+    assert!(tokio::time::timeout(Duration::from_millis(10), &mut next)
+        .await
+        .is_err());
+    drop(guard);
+    assert!(next.await.is_err());
+}
+
+#[tokio::test]
+async fn abandoned_pause_reopens_admission_and_shutdown_blocks_waiters() {
+    let sdk = sdk();
+    let service = sdk.service();
+    let current = service.step_gate.read().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), sdk.pause_execution_steps())
+            .await
+            .is_err()
+    );
+    assert!(service.step_gate.try_read().is_ok());
+    drop(current);
+    let guard = sdk.pause_execution_steps().await;
+    sdk.shutdown().await.unwrap();
+    drop(guard);
+    assert!(matches!(
+        service.execute_step(Uuid::new_v4()).await,
+        Err(SdkError::ShutdownInProgress)
+    ));
+}

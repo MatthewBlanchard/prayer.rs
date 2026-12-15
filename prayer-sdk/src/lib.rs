@@ -1144,6 +1144,16 @@ impl PrayerSdk {
         bots
     }
 
+    /// Waits for active execution steps and pauses new steps until the guard drops.
+    ///
+    /// Stop accepting new commands first. Hold the guard through shutdown to
+    /// checkpoint multi-step routes between hops. Cancelling the wait releases
+    /// the queue without cancelling any running step. This only covers the
+    /// step executor. Independent operations such as combat are unaffected.
+    pub async fn pause_execution_steps(&self) -> impl Drop + '_ {
+        self.service.step_gate.write().await
+    }
+
     /// Flushes durable state, stops workers, and closes SpaceMolt accounts.
     pub async fn shutdown(&self) -> Result<(), SdkError> {
         let _shutdown = self.shutdown_gate.lock().await;
