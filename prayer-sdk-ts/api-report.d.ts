@@ -90,6 +90,33 @@ export declare function stoppedFailure(r: {
 }, bot: string, id: string): boolean;
 export {};
 
+// action-step.d.ts
+import type { ActionInput, Prayer } from "./client.js";
+import type { ActionRunResponse } from "./generated/types.js";
+/** One action, supplied directly or in a singleton array. Persist this intent before dispatch. Reuse the same payload throughout recovery. */
+export type ActionStep = {
+    botId: string;
+    key: string;
+    actions: ActionInput;
+    runId?: string;
+    deadline: number;
+};
+export type ActionStepObservation = {
+    state: "waiting" | "escalated";
+    runId?: string;
+} | {
+    state: "conflict";
+} | {
+    state: "confirmed" | "refused";
+    receipt: ActionRunResponse;
+};
+/** One read-only observation. Callers retain custody through waiting, escalation and conflict. */
+export declare function resolveActionStep(prayer: Pick<Prayer, "lookupRun" | "advanced">, step: ActionStep, options: {
+    signal: AbortSignal;
+    validate: () => void;
+    now?: () => number;
+}): Promise<ActionStepObservation>;
+
 // actions.d.ts
 import type { Action } from "./generated/types.js";
 import type { GoTarget } from "./conveniences.js";
@@ -563,6 +590,7 @@ export type * from "./conveniences.js";
 export * from "./errors.js";
 export type * from "./transport.js";
 export * from "./jobs.js";
+export * from "./action-step.js";
 
 // api.d.ts
 /** Advanced, generated HTTP client. Prefer the high-level root package API. */
