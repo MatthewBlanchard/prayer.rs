@@ -163,6 +163,7 @@ export default function StoragePanel({ sessions }: StoragePanelProps) {
   const inventoryGroups = useMemo(() => groupStorageRows(rows.filter((row) => row.sourceKind !== "financial")), [rows]);
   const observedCount = view?.sessionsObserved ?? 0;
   const totalCount = view?.sessionsTotal ?? sessions.length;
+  const missingFactionTreasuries = view?.missingFactionTreasuries ?? [];
 
   function toggleItem(itemId: string) {
     setExpandedItemIds((current) => {
@@ -209,6 +210,15 @@ export default function StoragePanel({ sessions }: StoragePanelProps) {
       </div>
 
       {error && <div className="storage-status">Storage view unavailable: {error}</div>}
+      {missingFactionTreasuries.length > 0 && (
+        <div className="storage-status" role="status">
+          Faction treasury unavailable for{" "}
+          {missingFactionTreasuries.length === 1
+            ? `faction ${missingFactionTreasuries[0]}`
+            : `${missingFactionTreasuries.length} factions (${missingFactionTreasuries.join(", ")})`}
+          ; credit totals exclude unobserved faction treasury balances.
+        </div>
+      )}
 
       <div className="storage-body">
         {financialGroups.length > 0 && (

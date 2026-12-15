@@ -954,6 +954,45 @@ fn facility_snapshot_freshness_uses_twenty_four_hour_ttl() {
 }
 
 #[test]
+fn faction_snapshots_are_persisted_world_knowledge() {
+    let mut with_faction = WorldState::default();
+    with_faction.faction_by_session.insert(
+        "session_a".to_string(),
+        prayer_state::FactionSnapshotData {
+            id: "faction_example".to_string(),
+            name: "Example Guild".to_string(),
+            tag: "EXG".to_string(),
+            leader_id: "pilot_1".to_string(),
+            leader_username: "pilot_one".to_string(),
+            member_count: 1,
+            treasury: Some(42_000),
+            is_member: true,
+            description: String::new(),
+            primary_color: "#112233".to_string(),
+            secondary_color: "#445566".to_string(),
+            members: Vec::new(),
+            roles: Vec::new(),
+        },
+    );
+
+    assert!(!world_knowledge_persisted_eq(
+        &WorldState::default(),
+        &with_faction
+    ));
+
+    let serialized = serde_json::to_vec(&with_faction).expect("serialize world state");
+    let restored: WorldState =
+        serde_json::from_slice(&serialized).expect("deserialize world state");
+    assert_eq!(restored.faction_by_session, with_faction.faction_by_session);
+
+    let mut legacy = serde_json::to_value(&with_faction).expect("world state json");
+    legacy.as_object_mut().unwrap().remove("faction_by_session");
+    let legacy_restored: WorldState =
+        serde_json::from_value(legacy).expect("deserialize legacy world state");
+    assert!(legacy_restored.faction_by_session.is_empty());
+}
+
+#[test]
 fn facility_snapshots_are_persisted_world_knowledge() {
     let mut with_facilities = WorldState::default();
     with_facilities.facilities_by_poi.insert(

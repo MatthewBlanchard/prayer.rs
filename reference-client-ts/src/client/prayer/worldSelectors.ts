@@ -868,12 +868,28 @@ export function selectCommanderStorage(
     }
   }
 
+  const expectedFactionIds = new Set<string>();
+  for (const bot of fleet) {
+    const factionId = optionalString(bot.state.player.faction_id);
+    if (factionId) expectedFactionIds.add(factionId);
+  }
+  for (const factionId of Object.keys(factionStorageByFactionPoi)) {
+    if (factionId.trim()) expectedFactionIds.add(factionId);
+  }
+  const missingFactionTreasuries = Array.from(expectedFactionIds)
+    .filter((factionId) => {
+      const entry = factions.get(factionId);
+      return !entry || !entry.snapshot.is_member;
+    })
+    .sort();
+
   return {
     stateVersion: fleet.length ? Math.max(...fleet.map((bot) => bot.version)) : null,
     knowledgeVersion: null,
     sessionsObserved: fleet.length,
     sessionsTotal: fleet.length,
     rows: rows.filter((item) => item.quantity > 0 || item.sourceKind === "financial"),
+    missingFactionTreasuries,
   };
 }
 

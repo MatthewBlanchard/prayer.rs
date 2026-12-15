@@ -196,6 +196,7 @@ export type CommanderStorageView = {
   sessionsObserved: number;
   sessionsTotal: number;
   rows: CommanderStorageRow[];
+  missingFactionTreasuries?: string[];
 };
 
 export type FacilityOwnerKind = "personal" | "faction" | "other";

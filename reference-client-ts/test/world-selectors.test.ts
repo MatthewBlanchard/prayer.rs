@@ -415,6 +415,20 @@ test("composes commander storage rows from canonical fleet and world facts", () 
   const treasury = view.rows.find((row) => row.details?.["kind"] === "faction_treasury");
   assert.equal(treasury?.ownerName, "Solar Union");
   assert.deepEqual(treasury?.observedBy, ["silver"]);
+  assert.deepEqual(view.missingFactionTreasuries, []);
+
+  const missingView = selectCommanderStorage(
+    storageFleet,
+    map,
+    { "player-1": { "sol-belt": { copper: 3 } } },
+    { "faction-1": { "sol-belt": { water: 4 } } },
+    {},
+  );
+  assert.deepEqual(missingView.missingFactionTreasuries, ["faction-1"]);
+  assert.equal(
+    missingView.rows.find((row) => row.details?.["kind"] === "faction_treasury"),
+    undefined,
+  );
 });
 
 test("projects market books and global price aggregates from canonical facts", () => {
