@@ -38,10 +38,8 @@ export type CraftJobResponseKind = "job";
 export type CraftJobResponseMode = "craft" | "recycle";
 export type CraftJobStatus = "optimistic" | "active" | "completed" | "cancelled" | "failed" | "lost";
 export interface CraftRequest { "destination"?: string | null; "facility_id"?: string | null; "preset"?: string | null; "quantity": number; "recipe_id": string; "source"?: string | null; }
-export interface CraftReservationResponse { "orders": Array<VirtualCraftOrder>; "reservationResults": Array<RuntimeVirtualOrderReservationResultDto>; }
 export interface CraftingQueueProjection { "crafts"?: number | null; "facility_id"?: string | null; "item_id"?: string | null; "job_id"?: string | null; "order_id"?: string | null; "preset"?: string | null; "quantity"?: number | null; "raw_text"?: string | null; "recipe_id"?: string | null; "reservation_id"?: string | null; "source"?: string | null; "station_id"?: string | null; "status"?: CraftJobStatus | null; }
 export type Disposition = "await_receipt" | "reconcile" | "complete" | "stop" | "retry_same_key" | "wait_for_owner";
-export type EmptyRequest = Record<string, never>;
 export interface ErrorEnvelope { "error": V1ErrorDetail; "requestId": string; }
 export interface EscrowSummary { "fee"?: number | null; "inputs"?: Array<ItemQuantity>; "labor"?: number | null; }
 export interface ExchangeOrder { "created_at": string; "created_by"?: string | null; "faction_order"?: boolean | null; "filled_quantity": number; "item_id": string; "item_name"?: string | null; "listing_fee": number; "order_id": string; "order_type": string; "price_each": number; "quantity": number; "remaining": number; "side": string; }
@@ -141,7 +139,6 @@ export interface GalaxyMap { "knownPois": Array<RuntimeGalaxyKnownPoiInfoDto>; "
 export interface GalaxyResources { "poisByResource": Record<string, Array<string>>; "systemsByResource": Record<string, Array<string>>; }
 export interface GalaxyWildlife { "pois": Array<RuntimeWildlifePoiDto>; "systems": Array<RuntimeWildlifeSystemDto>; }
 export type GoTarget = { "kind": "identifier"; "value": string; } | { "kind": "system"; "value": string; } | { "kind": "poi"; "value": string; } | { "kind": "coordinate"; "value": { "x": number; "y": number; }; };
-export interface InventoryClaim { "itemId": string; "locationId": string; "lotId"?: string | null; "ownerId": string; "quantity": number; "sourceKind": string; }
 export interface Item { "base_value": number; "category": string; "compression"?: string | null; "description": string; "effect"?: ItemEffect | null; "extracted_by"?: string | null; "food_type"?: string | null; "hazardous"?: boolean | null; "hidden"?: boolean | null; "id": string; "mining_group"?: string | null; "name": string; "quest_item"?: boolean | null; "rarity"?: string | null; "region_lock"?: Array<string>; "size": number; "stackable": boolean; "tradeable": boolean; }
 export interface ItemEffect { "ammo"?: AmmoStats | null; "amount"?: number | null; "duration"?: number | null; "mine"?: MineStats | null; "secondary_amount"?: number | null; "secondary_stat"?: string | null; "stat"?: string | null; "subtype"?: string | null; "type": string; }
 export interface ItemQuantity { "item_id": string; "name": string; "quantity": number; }
@@ -161,13 +158,6 @@ export interface LootedModule { "id": string; "name": string; "type": string; "t
 export interface MarketBookRequest { "baseId": string; "eligibleBotIds": Array<string>; "itemId": string; "poiId": string; }
 export interface MarketDepthItem { "best_buy": number; "best_buy_qty": number; "best_sell": number; "best_sell_qty": number; "buy_orders"?: Array<OrderLevel> | null; "buy_price": number; "buy_quantity": number; "category": string; "item_id": string; "item_name": string; "sell_orders"?: Array<OrderLevel> | null; "sell_price": number; "sell_quantity": number; "spread"?: number | null; }
 export interface MarketDepthResponse { "action": string; "base": string; "base_id": string; "categories"?: Array<string>; "current_tick": number; "incremental"?: boolean | null; "items": Array<MarketDepthItem>; "message"?: string | null; }
-export interface MarketMovement { "claims": Array<InventoryClaim>; "context": unknown; "createdAtUnix": number; "kind": string; "movementId": string; "sessionId": string; "status": MarketMovementStatus; "updatedAtUnix": number; "virtualOrderUses": Array<ReservationUse>; }
-export interface MarketMovementHealth { "active": boolean; "backedQuantity": number; "claims": Array<RuntimeInventoryClaimHealthDto>; "fullyBacked": boolean; "movementId": string; "requestedQuantity": number; "shortfallQuantity": number; "status": MarketMovementStatus; }
-export interface MarketMovementList { "movements": Array<MarketMovement>; }
-export interface MarketMovementReserveRequest { "claims"?: Array<InventoryClaim>; "context"?: unknown; "kind": string; "sessionId": string; "virtualOrderUses"?: Array<ReservationUse>; }
-export interface MarketMovementReserveResponse { "accepted": boolean; "movement"?: MarketMovement | null; "unavailableClaims"?: Array<InventoryClaim>; "unavailableVirtualOrderUses"?: Array<ReservationUse>; }
-export type MarketMovementStatus = "reserved" | "running" | "completed" | "failed" | "released" | "needs_reconciliation";
-export interface MarketMovementTransitionRequest { "reason": string; }
 export interface Meta { "actionSchemaVersion": number; "apiVersion": string; "capabilities": Array<string>; "serverVersion": string; }
 export interface MineStats { "chance_pct": number; "concealment": number; "damage": number; "damage_type": string; "hull_cap"?: number | null; "shrapnel_damage"?: number | null; "shrapnel_targets"?: number | null; "tracking"?: boolean | null; "weapon_lock_ticks"?: number | null; }
 export interface MissionData { "active": Array<string>; "active_details": Array<V2GameStateMissionsActiveItem>; "available": Array<string>; "available_details": Array<MissionInfo>; }
@@ -210,10 +200,6 @@ export interface RecycleRequest { "destination"?: string | null; "facility_id"?:
 export interface RegisterBotRequest { "empire": string; "registrationCode": string; "username": string; }
 export interface RegisterBotResponse { "bot": V1BotSummary; "password": string; "playerId": string; }
 export interface RepeaterInfo { "hull": number; "in_battle": boolean; "max_hull": number; "max_shield": number; "name": string; "repeater_id": string; "shield": number; "ship_class": string; }
-export interface ReservationRequest { "uses"?: Array<ReservationUse>; }
-export interface ReservationResponse { "orders": Array<VirtualMarketOrder>; "reservationResults": Array<RuntimeVirtualOrderReservationResultDto>; }
-export interface ReservationResult { "accepted": number; "orderId": string; "requested": number; "reservationId"?: string | null; "reservedAfter": number; "reservedBefore": number; }
-export interface ReservationUse { "orderId": string; "quantity": number; }
 export interface RouteBatchRequest { "routes": Array<RouteQuery>; "safe"?: boolean; }
 export interface RouteBatchResponse { "routes": Array<RouteSelection | null>; }
 export interface RouteQuery { "from": string; "to": string; }
@@ -222,10 +208,8 @@ export interface RunProgress { "actionId"?: string | null; "actionIndex"?: numbe
 export interface RuntimeGalaxyKnownPoiInfoDto { "baseId"?: string | null; "baseName"?: string | null; "firstDiscoveredUnix"?: number | null; "firstVisitedUnix"?: number | null; "hasBase": boolean; "id": string; "lastObservedUnix"?: number | null; "lastVisitedUnix"?: number | null; "name": string; "resources": Array<RuntimePoiResourceInfoDto>; "stationFuel"?: RuntimeStationFuelDto | null; "systemId": string; "type": string; "wormholeDestinationId"?: string | null; "x"?: number | null; "y"?: number | null; }
 export interface RuntimeGalaxyPoiInfoDto { "id": string; "x"?: number | null; "y"?: number | null; }
 export interface RuntimeGalaxySystemInfoDto { "bloomIntensity"?: number | null; "bloomStatus"?: string | null; "connections": Array<string>; "empire": string; "faintSignatures": Array<unknown>; "firstEnteredUnix"?: number | null; "id": string; "isStronghold": boolean; "lastEnteredUnix"?: number | null; "lastScannedUnix"?: number | null; "lastSurveyedUnix"?: number | null; "name"?: string | null; "poiCount"?: number | null; "pois": Array<RuntimeGalaxyPoiInfoDto>; "poisComplete": boolean; "wildlife": Array<unknown>; "x"?: number | null; "y"?: number | null; }
-export interface RuntimeInventoryClaimHealthDto { "backedQuantity": number; "itemId": string; "locationId": string; "requestedQuantity": number; "shortfallQuantity": number; "sourceKind": string; }
 export interface RuntimePoiResourceInfoDto { "name": string; "remaining"?: number | null; "remainingDisplay": string; "resourceId": string; "richness"?: number | null; "richnessText": string; }
 export interface RuntimeStationFuelDto { "baseId": string; "capacity"?: number | null; "observedAtUnix": number; "price"?: number | null; "priceAllIn"?: number | null; "refuelService": boolean; "reserve"?: number | null; "taxPerUnit"?: number | null; }
-export interface RuntimeVirtualOrderReservationResultDto { "accepted": number; "orderId": string; "requested": number; "reservationId"?: string | null; "reservedAfter": number; "reservedBefore": number; }
 export interface RuntimeWildlifeCreatureDto { "creatureId": string; "hull": number; "inCombat": boolean; "maxHull": number; "name": string; "observedAtUnix": number; "poiId": string; "role": string; "species": string; "systemId": string; }
 export interface RuntimeWildlifePoiDto { "creatureCount": number; "creatures": Array<RuntimeWildlifeCreatureDto>; "observedAtUnix": number; "poiId": string; "systemId": string; }
 export interface RuntimeWildlifeSpeciesDto { "count": number; "name": string; "role": string; "species": string; }
@@ -302,12 +286,6 @@ export type V2GameStateShipDefaultStance = "fire" | "evade" | "brace" | "flee";
 export interface V2GameStateSkillsValue { "category"?: string | null; "level"?: number | null; "max_level"?: number | null; "name"?: string | null; "next_level_xp"?: number | null; "xp"?: number | null; }
 export interface V2Personnel { "fit_crew": number; "fit_marines": number; "injured_crew": number; "injured_marines": number; }
 export interface V2Resource { "item_id": string; "item_name": string; "lock_minimum_stock"?: number | null; "remaining": number; "richness": number; "supported_power"?: number | null; "too_sparse"?: boolean | null; }
-export interface VirtualCraftOrder { "action": string; "creditFloor"?: number | null; "doForever"?: boolean; "enabled"?: boolean; "facilityId"?: string | null; "filled"?: number; "id": string; "itemId"?: string; "preset"?: string | null; "priority"?: number; "quantity": number; "recipeId": string; "reservationId"?: string | null; "reserved"?: number; "sessionHandles"?: Array<string>; "squadId"?: string | null; "stationId"?: string; "status"?: string; }
-export interface VirtualCraftOrderList { "orders": Array<VirtualCraftOrder>; }
-export interface VirtualCraftOrderWrite { "orders"?: Array<VirtualCraftOrder>; }
-export interface VirtualMarketOrder { "doForever"?: boolean; "dumping"?: boolean; "enabled"?: boolean; "filled"?: number; "id": string; "internalOnly"?: boolean; "itemId": string; "priceEach": number; "priority"?: number; "quantity": number; "reservationId"?: string | null; "reserved"?: number; "side": string; "stationId": string; "status"?: string; "tippingPoint"?: number | null; }
-export interface VirtualOrderList { "orders": Array<VirtualMarketOrder>; }
-export interface VirtualOrderWrite { "orders"?: Array<VirtualMarketOrder>; }
 export interface WaitingPassengerView { "bio": string; "citizen_id": string; "citizenship": string; "class": string; "destination": string; "destination_access_denied"?: boolean | null; "destination_name": string; "destination_system"?: string | null; "estimated_fare"?: number | null; "name": string; }
 export interface WatchedMarketBook { "book": MarketDepthResponse; "botId": string; "poiId": string; }
 export interface WorldState { "agentSightings": Record<string, AgentSightingData> | Record<string, AgentSightingData>; "chatMessagesBySession": Record<string, Array<ChatMessageData>> | Record<string, Array<ChatMessageData>>; "facilitiesByPoi": Record<string, PoiFacilitiesSnapshot> | Record<string, PoiFacilitiesSnapshot>; "factionBySession": Record<string, FactionSnapshotData> | Record<string, FactionSnapshotData>; "factionStorageByFactionPoi": Record<string, Record<string, Record<string, number>>> | Record<string, Record<string, Record<string, number>>>; "map": GalaxyMap | null; "ownedFacilitiesByFaction": Record<string, FacilityResponse> | Record<string, FacilityResponse>; "ownedFacilitiesByPlayer": Record<string, FacilityResponse> | Record<string, FacilityResponse>; "resources": GalaxyResources | null; "salvageByPoi": Record<string, SalvageData> | Record<string, SalvageData>; "stationMarketDelta": StationMarketDelta | null; "stationMarkets": StationMarkets; "stationPassengers": Record<string, PassengerState> | Record<string, PassengerState>; "storageByPlayer": Record<string, Record<string, Record<string, number>>> | Record<string, Record<string, Record<string, number>>>; "updatedAtUtc": string; "wildlife": GalaxyWildlife | null; }

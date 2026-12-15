@@ -5,7 +5,6 @@ import {
   readHistory,
   historyBetween,
   stoppedFailure,
-  reserveMovement,
 } from "../dist/src/index.js";
 
 test("absence of busy flags is weaker than confirmed idle", () => {
@@ -88,36 +87,3 @@ test("failure evidence rejects ambiguous progress and interrupted writes", () =>
     );
 });
 
-test("reservation errors never start or release a movement", async () => {
-  const log = [];
-  const api = {
-    reserveMarketMovement: async (_, key) => {
-      log.push(key);
-      return { accepted: true, movement: { movementId: "m" } };
-    },
-  };
-  await assert.rejects(
-    reserveMovement(
-      api,
-      {},
-      "k",
-      async (id) => {
-        log.push(id);
-        throw Error("disk");
-      },
-      "busy",
-    ),
-    /disk/,
-  );
-  await assert.rejects(
-    reserveMovement(
-      { reserveMarketMovement: async () => ({ accepted: false }) },
-      {},
-      "k",
-      () => assert.fail(),
-      "busy",
-    ),
-    /busy/,
-  );
-  assert.deepEqual(log, ["k", "m"]);
-});

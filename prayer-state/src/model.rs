@@ -18,15 +18,8 @@ pub struct FactionTreasuryInfo {
 }
 
 /// Canonical shared state for the fleet.
-///
-/// Application-coordinated virtual market and craft orders remain generic so
-/// the runtime model stays independent of SDK and HTTP types.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound(
-    serialize = "VirtualOrder: Serialize, VirtualCraftOrder: Serialize",
-    deserialize = "VirtualOrder: Deserialize<'de>, VirtualCraftOrder: Deserialize<'de>"
-))]
-pub struct WorldState<VirtualOrder, VirtualCraftOrder> {
+pub struct WorldState {
     #[serde(default)]
     pub knowledge_version: u64,
     #[serde(default)]
@@ -47,10 +40,6 @@ pub struct WorldState<VirtualOrder, VirtualCraftOrder> {
     pub faction_garage_by_faction: HashMap<String, FactionGarageInfo>,
     #[serde(skip, default)]
     pub faction_treasury_by_faction: HashMap<String, FactionTreasuryInfo>,
-    #[serde(default)]
-    pub virtual_orders: Vec<VirtualOrder>,
-    #[serde(default)]
-    pub virtual_craft_orders: Vec<VirtualCraftOrder>,
     #[serde(default)]
     pub facilities_by_poi: HashMap<String, PoiFacilitiesSnapshot>,
     /// Last observed personally-owned facility response keyed by player id.
@@ -75,25 +64,25 @@ pub struct WorldState<VirtualOrder, VirtualCraftOrder> {
 }
 
 #[derive(Debug, Clone)]
-pub struct WorldSnapshot<VirtualOrder, VirtualCraftOrder> {
-    pub state: Arc<WorldState<VirtualOrder, VirtualCraftOrder>>,
+pub struct WorldSnapshot {
+    pub state: Arc<WorldState>,
     pub version: u64,
 }
 
 #[derive(Debug, Clone)]
-pub struct StateSnapshot<VirtualOrder, VirtualCraftOrder> {
+pub struct StateSnapshot {
     pub fleet: crate::FleetSnapshot,
-    pub world: WorldSnapshot<VirtualOrder, VirtualCraftOrder>,
+    pub world: WorldSnapshot,
     pub version: u64,
 }
 
 /// Borrowed read lens over one canonical shared-world snapshot.
-pub struct WorldLens<'a, VirtualOrder, VirtualCraftOrder> {
-    knowledge: &'a WorldState<VirtualOrder, VirtualCraftOrder>,
+pub struct WorldLens<'a> {
+    knowledge: &'a WorldState,
 }
 
-impl<'a, VirtualOrder, VirtualCraftOrder> WorldLens<'a, VirtualOrder, VirtualCraftOrder> {
-    pub fn new(knowledge: &'a WorldState<VirtualOrder, VirtualCraftOrder>) -> Self {
+impl<'a> WorldLens<'a> {
+    pub fn new(knowledge: &'a WorldState) -> Self {
         Self { knowledge }
     }
 
@@ -105,12 +94,12 @@ impl<'a, VirtualOrder, VirtualCraftOrder> WorldLens<'a, VirtualOrder, VirtualCra
         &self.knowledge.catalog
     }
 
-    pub fn knowledge(&self) -> &'a WorldState<VirtualOrder, VirtualCraftOrder> {
+    pub fn knowledge(&self) -> &'a WorldState {
         self.knowledge
     }
 }
 
-impl<VirtualOrder, VirtualCraftOrder> Default for WorldState<VirtualOrder, VirtualCraftOrder> {
+impl Default for WorldState {
     fn default() -> Self {
         Self {
             knowledge_version: 0,
@@ -124,8 +113,6 @@ impl<VirtualOrder, VirtualCraftOrder> Default for WorldState<VirtualOrder, Virtu
             faction_storage_by_faction_poi: HashMap::new(),
             faction_garage_by_faction: HashMap::new(),
             faction_treasury_by_faction: HashMap::new(),
-            virtual_orders: Vec::new(),
-            virtual_craft_orders: Vec::new(),
             facilities_by_poi: HashMap::new(),
             owned_facilities_by_player: HashMap::new(),
             owned_facilities_by_faction: HashMap::new(),
@@ -144,14 +131,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn virtual_order_ledgers_preserve_their_persisted_field_names() {
-        type Knowledge = WorldState<String, String>;
-        let value = serde_json::to_value(Knowledge::default()).expect("serialize knowledge");
-        assert_eq!(value.get("virtual_orders"), Some(&serde_json::json!([])));
-        assert_eq!(
-            value.get("virtual_craft_orders"),
-            Some(&serde_json::json!([]))
-        );
+    fn world_state_skips_ephemeral_fields_when_serialized() {
+        let value = serde_json::to_value(WorldState::default()).expect("serialize knowledge");
         assert!(value.get("craft_jobs").is_none());
         assert!(value.get("station_markets").is_none());
         assert!(value.get("map_fetched_at").is_none());

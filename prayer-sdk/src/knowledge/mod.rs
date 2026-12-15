@@ -2,7 +2,6 @@ use super::sessions::SessionHandle;
 use super::*;
 
 pub mod inventory;
-pub use inventory::InventoryReservationLedger;
 mod model;
 mod store;
 
@@ -23,7 +22,30 @@ impl QuartermasterPlanningSource for RuntimeService {
         station_id: &str,
         item_id: &str,
     ) -> i64 {
-        self.faction_storage_quantity_at_station(state, station_id, item_id)
+        let Some(faction) = state
+            .faction_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return 0;
+        };
+        let knowledge = self.knowledge_state.read();
+        let resolved_station = state
+            .galaxy
+            .poi_id_for_base(station_id)
+            .unwrap_or(station_id);
+        let poi = knowledge
+            .galaxy
+            .poi_id_for_base(resolved_station)
+            .unwrap_or(resolved_station);
+        knowledge
+            .faction_storage_by_faction_poi
+            .get(faction)
+            .and_then(|by_poi| by_poi.get(poi).or_else(|| by_poi.get(resolved_station)))
+            .and_then(|items| items.get(item_id))
+            .copied()
+            .unwrap_or(0)
     }
 }
 mod metrics;
@@ -506,10 +528,4 @@ pub use ingestion::mobile_capital::*;
 mod ingestion;
 
 pub use ingestion::*;
-mod virtual_market;
-
-pub use virtual_market::*;
-
-mod crafting;
-
 mod projection;

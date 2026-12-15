@@ -50,12 +50,11 @@ impl RuntimeService {
             knowledge_version = knowledge.knowledge_version,
             "market lineage building economy read snapshot"
         );
-        let mut market = MarketData {
+        let market = MarketData {
             shipyard_listings: knowledge.shipyard_listing_ids.clone(),
             station_markets: knowledge.station_markets.clone(),
             ..MarketData::default()
         };
-        overlay_virtual_market_orders_for_actor(&knowledge, actor, &mut market);
         let faction_storage = actor
             .player
             .faction_id

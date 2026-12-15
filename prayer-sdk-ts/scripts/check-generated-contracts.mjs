@@ -7,8 +7,6 @@ const generated = readFileSync(resolve(root, "prayer-sdk-ts/src/generated/types.
 // These are upstream or workflow-owned JSON bags whose keys are not a stable
 // Prayer contract. Every other generated public declaration must be typed.
 const opaqueContracts = new Map([
-  ["MarketMovement", "Prayer-owned restart context is intentionally caller-defined JSON."],
-  ["MarketMovementReserveRequest", "Prayer-owned restart context is intentionally caller-defined JSON."],
   ["RuntimeGalaxySystemInfoDto", "SpaceMolt survey signatures and wildlife summaries have no published stable shape."],
   ["CatalogShip", "SpaceMolt's generated required_items catalog field is intentionally open JSON."],
   ["V1ErrorDetail", "Error details vary by error code and are intentionally open JSON."],

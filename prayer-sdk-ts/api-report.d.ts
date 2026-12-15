@@ -1,6 +1,6 @@
 // jobs.d.ts
 import type { PrayerApi } from "./generated/api.js";
-import type { ActionRunResponse, QueueResponse, MarketMovementReserveRequest } from "./generated/types.js";
+import type { ActionRunResponse, QueueResponse } from "./generated/types.js";
 /** Describe the queue without claiming it or interpreting plugin policy. */
 export declare function queueFacts(queue: QueueResponse): {
     occupied: boolean;
@@ -21,9 +21,6 @@ export declare function readHistory<T>(read: (page: number) => Promise<{
     complete: (rows: readonly T[], more: boolean | undefined) => boolean;
     accept?: (page: readonly T[], previous: readonly T[]) => boolean;
 }): Promise<T[] | undefined>;
-/** Save a reservation before any later transition. Caller supplies the original key
- * and owns recovery after a failed checkpoint. No automatic start, release or retry. */
-export declare function reserveMovement(api: Pick<PrayerApi, "reserveMarketMovement">, request: MarketMovementReserveRequest, key: string, persist: (id: string) => Promise<void>, unavailable: string): Promise<string>;
 /** Validate contiguous history for a closed time interval. The newest page is first.
  * Require an older boundary or explicit exhaustion. Equal timestamps may cross pages. */
 export declare function historyBetween<T extends {
@@ -537,28 +534,10 @@ export type * from "./generated/types.js";
 // generated/api.d.ts
 import type { RequestOptions } from "../transport.js";
 import { Transport } from "../transport.js";
-import type { ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, CraftReservationResponse, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, MarketMovement, MarketMovementHealth, MarketMovementList, MarketMovementReserveRequest, MarketMovementReserveResponse, MarketMovementTransitionRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, ReservationRequest, ReservationResponse, RouteBatchRequest, RouteBatchResponse, StateResponse, VirtualCraftOrderList, VirtualCraftOrderWrite, VirtualOrderList, VirtualOrderWrite, WatchedMarketBook } from "./types.js";
+import type { ActionRunRequest, ActionRunResponse, BotList, BotSummary, CancelRequest, FleetFuelReadings, FreshState, FuelQuoteList, FuelQuoteRequest, MarketBookRequest, Meta, QueueLane, QueueResponse, RegisterBotRequest, RegisterBotResponse, RouteBatchRequest, RouteBatchResponse, StateResponse, WatchedMarketBook } from "./types.js";
 export declare class PrayerApi {
     private readonly transport;
     constructor(transport: Transport);
-    listMarketMovements(options?: RequestOptions): Promise<MarketMovementList>;
-    reserveMarketMovement(body: MarketMovementReserveRequest, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovementReserveResponse>;
-    completeMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    failMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    getMarketMovementHealth(movementId: string, options?: RequestOptions): Promise<MarketMovementHealth>;
-    reconcileMarketMovement(movementId: string, body: MarketMovementTransitionRequest, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    releaseMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    startMarketMovement(movementId: string, idempotencyKey: string, options?: RequestOptions): Promise<MarketMovement>;
-    listVirtualCraftOrders(options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    createVirtualCraftOrders(body: VirtualCraftOrderWrite, idempotencyKey: string, options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    reserveVirtualCraftOrders(body: ReservationRequest, idempotencyKey: string, options?: RequestOptions): Promise<CraftReservationResponse>;
-    fillVirtualCraftOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    releaseVirtualCraftOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualCraftOrderList>;
-    listVirtualOrders(options?: RequestOptions): Promise<VirtualOrderList>;
-    createVirtualOrders(body: VirtualOrderWrite, idempotencyKey: string, options?: RequestOptions): Promise<VirtualOrderList>;
-    reserveVirtualOrders(body: ReservationRequest, idempotencyKey: string, options?: RequestOptions): Promise<ReservationResponse>;
-    fillVirtualOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualOrderList>;
-    releaseVirtualOrder(orderId: string, idempotencyKey: string, options?: RequestOptions): Promise<VirtualOrderList>;
     listBots(options?: RequestOptions): Promise<BotList>;
     registerBot(body: RegisterBotRequest, options?: RequestOptions): Promise<RegisterBotResponse>;
     getBot(botId: string, options?: RequestOptions): Promise<BotSummary>;
@@ -1386,10 +1365,6 @@ export interface CraftRequest {
     "recipe_id": string;
     "source"?: string | null;
 }
-export interface CraftReservationResponse {
-    "orders": Array<VirtualCraftOrder>;
-    "reservationResults": Array<RuntimeVirtualOrderReservationResultDto>;
-}
 export interface CraftingQueueProjection {
     "crafts"?: number | null;
     "facility_id"?: string | null;
@@ -1406,7 +1381,6 @@ export interface CraftingQueueProjection {
     "status"?: CraftJobStatus | null;
 }
 export type Disposition = "await_receipt" | "reconcile" | "complete" | "stop" | "retry_same_key" | "wait_for_owner";
-export type EmptyRequest = Record<string, never>;
 export interface ErrorEnvelope {
     "error": V1ErrorDetail;
     "requestId": string;
@@ -2142,14 +2116,6 @@ export type GoTarget = {
         "y": number;
     };
 };
-export interface InventoryClaim {
-    "itemId": string;
-    "locationId": string;
-    "lotId"?: string | null;
-    "ownerId": string;
-    "quantity": number;
-    "sourceKind": string;
-}
 export interface Item {
     "base_value": number;
     "category": string;
@@ -2291,47 +2257,6 @@ export interface MarketDepthResponse {
     "incremental"?: boolean | null;
     "items": Array<MarketDepthItem>;
     "message"?: string | null;
-}
-export interface MarketMovement {
-    "claims": Array<InventoryClaim>;
-    "context": unknown;
-    "createdAtUnix": number;
-    "kind": string;
-    "movementId": string;
-    "sessionId": string;
-    "status": MarketMovementStatus;
-    "updatedAtUnix": number;
-    "virtualOrderUses": Array<ReservationUse>;
-}
-export interface MarketMovementHealth {
-    "active": boolean;
-    "backedQuantity": number;
-    "claims": Array<RuntimeInventoryClaimHealthDto>;
-    "fullyBacked": boolean;
-    "movementId": string;
-    "requestedQuantity": number;
-    "shortfallQuantity": number;
-    "status": MarketMovementStatus;
-}
-export interface MarketMovementList {
-    "movements": Array<MarketMovement>;
-}
-export interface MarketMovementReserveRequest {
-    "claims"?: Array<InventoryClaim>;
-    "context"?: unknown;
-    "kind": string;
-    "sessionId": string;
-    "virtualOrderUses"?: Array<ReservationUse>;
-}
-export interface MarketMovementReserveResponse {
-    "accepted": boolean;
-    "movement"?: MarketMovement | null;
-    "unavailableClaims"?: Array<InventoryClaim>;
-    "unavailableVirtualOrderUses"?: Array<ReservationUse>;
-}
-export type MarketMovementStatus = "reserved" | "running" | "completed" | "failed" | "released" | "needs_reconciliation";
-export interface MarketMovementTransitionRequest {
-    "reason": string;
 }
 export interface Meta {
     "actionSchemaVersion": number;
@@ -2767,25 +2692,6 @@ export interface RepeaterInfo {
     "shield": number;
     "ship_class": string;
 }
-export interface ReservationRequest {
-    "uses"?: Array<ReservationUse>;
-}
-export interface ReservationResponse {
-    "orders": Array<VirtualMarketOrder>;
-    "reservationResults": Array<RuntimeVirtualOrderReservationResultDto>;
-}
-export interface ReservationResult {
-    "accepted": number;
-    "orderId": string;
-    "requested": number;
-    "reservationId"?: string | null;
-    "reservedAfter": number;
-    "reservedBefore": number;
-}
-export interface ReservationUse {
-    "orderId": string;
-    "quantity": number;
-}
 export interface RouteBatchRequest {
     "routes": Array<RouteQuery>;
     "safe"?: boolean;
@@ -2863,14 +2769,6 @@ export interface RuntimeGalaxySystemInfoDto {
     "x"?: number | null;
     "y"?: number | null;
 }
-export interface RuntimeInventoryClaimHealthDto {
-    "backedQuantity": number;
-    "itemId": string;
-    "locationId": string;
-    "requestedQuantity": number;
-    "shortfallQuantity": number;
-    "sourceKind": string;
-}
 export interface RuntimePoiResourceInfoDto {
     "name": string;
     "remaining"?: number | null;
@@ -2888,14 +2786,6 @@ export interface RuntimeStationFuelDto {
     "refuelService": boolean;
     "reserve"?: number | null;
     "taxPerUnit"?: number | null;
-}
-export interface RuntimeVirtualOrderReservationResultDto {
-    "accepted": number;
-    "orderId": string;
-    "requested": number;
-    "reservationId"?: string | null;
-    "reservedAfter": number;
-    "reservedBefore": number;
 }
 export interface RuntimeWildlifeCreatureDto {
     "creatureId": string;
@@ -3536,56 +3426,6 @@ export interface V2Resource {
     "richness": number;
     "supported_power"?: number | null;
     "too_sparse"?: boolean | null;
-}
-export interface VirtualCraftOrder {
-    "action": string;
-    "creditFloor"?: number | null;
-    "doForever"?: boolean;
-    "enabled"?: boolean;
-    "facilityId"?: string | null;
-    "filled"?: number;
-    "id": string;
-    "itemId"?: string;
-    "preset"?: string | null;
-    "priority"?: number;
-    "quantity": number;
-    "recipeId": string;
-    "reservationId"?: string | null;
-    "reserved"?: number;
-    "sessionHandles"?: Array<string>;
-    "squadId"?: string | null;
-    "stationId"?: string;
-    "status"?: string;
-}
-export interface VirtualCraftOrderList {
-    "orders": Array<VirtualCraftOrder>;
-}
-export interface VirtualCraftOrderWrite {
-    "orders"?: Array<VirtualCraftOrder>;
-}
-export interface VirtualMarketOrder {
-    "doForever"?: boolean;
-    "dumping"?: boolean;
-    "enabled"?: boolean;
-    "filled"?: number;
-    "id": string;
-    "internalOnly"?: boolean;
-    "itemId": string;
-    "priceEach": number;
-    "priority"?: number;
-    "quantity": number;
-    "reservationId"?: string | null;
-    "reserved"?: number;
-    "side": string;
-    "stationId": string;
-    "status"?: string;
-    "tippingPoint"?: number | null;
-}
-export interface VirtualOrderList {
-    "orders": Array<VirtualMarketOrder>;
-}
-export interface VirtualOrderWrite {
-    "orders"?: Array<VirtualMarketOrder>;
 }
 export interface WaitingPassengerView {
     "bio": string;

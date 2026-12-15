@@ -16,7 +16,7 @@ use prayer_runtime::economy::quartermaster::{
 };
 use prayer_runtime::engine::{
     AgentSightingData, CatalogData, EngineExecutionResult, FactionGarageInfo,
-    GalaxyData, MarketData, MarketOrder, RuntimeEngine, RuntimeEvent, RuntimeSnapshot, SalvageData,
+    GalaxyData, MarketData, RuntimeEngine, RuntimeEvent, RuntimeSnapshot, SalvageData,
 };
 use prayer_runtime::navigation::{active_command_navigation_target, nearest_station_poi};
 use prayer_runtime::operation_failure::OperationFailure;
@@ -45,9 +45,7 @@ use crate::{
     CommanderWorldStateResponse, FacilitiesSnapshotResponse,
     GameChatChannelSummaryDto, GameChatMessageDto, GameChatResponse,
     RuntimeFactionGarageShipProjectionDto, RuntimeHostSnapshotDto, RuntimeOwnedShipProjectionDto,
-    RuntimeSnapshotResponse, RuntimeStationContextDto, RuntimeVirtualCraftOrderDto,
-    RuntimeVirtualMarketOrderDto, RuntimeVirtualOrderReservationResultDto,
-    RuntimeVirtualOrderUseDto, ScriptRunnerDto, SdkError,
+    RuntimeSnapshotResponse, RuntimeStationContextDto, ScriptRunnerDto, SdkError,
     SessionSummary, SocialBotDto, SocialResponse, StationShipyardResponse, StationStorageResponse,
     StepResponse,
 };
@@ -615,8 +613,6 @@ pub struct RuntimeService {
     observation_watchers_by_poi: ParkingMutex<HashMap<String, Uuid>>,
     faction_storage_watchers_by_key: ParkingMutex<HashMap<String, Uuid>>,
     faction_garage_watchers_by_key: ParkingMutex<HashMap<String, Uuid>>,
-    inventory_reservations: ParkingMutex<InventoryReservationLedger>,
-    inventory_reservation_gate: ParkingMutex<()>,
     knowledge_persistence: KnowledgePersistence,
     session_state_path: PathBuf,
     persistence_telemetry: Arc<PersistenceTelemetry>,
@@ -707,8 +703,6 @@ impl RuntimeService {
             observation_watchers_by_poi: ParkingMutex::new(HashMap::new()),
             faction_storage_watchers_by_key: ParkingMutex::new(HashMap::new()),
             faction_garage_watchers_by_key: ParkingMutex::new(HashMap::new()),
-            inventory_reservations: ParkingMutex::new(InventoryReservationLedger::default()),
-            inventory_reservation_gate: ParkingMutex::new(()),
             knowledge_persistence,
             session_state_path,
             persistence_telemetry,

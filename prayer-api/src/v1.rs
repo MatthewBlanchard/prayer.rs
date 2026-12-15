@@ -30,10 +30,7 @@ struct V1State {
     world_domains: Arc<Mutex<WorldDomainCache>>,
 }
 
-type SharedWorldState = prayer_state::WorldState<
-    prayer_api_contracts::RuntimeVirtualMarketOrderDto,
-    prayer_api_contracts::RuntimeVirtualCraftOrderDto,
->;
+type SharedWorldState = prayer_state::WorldState;
 
 struct CachedWorldRevision {
     version: u64,

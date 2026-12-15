@@ -21,12 +21,6 @@ pub struct RouteBatchResponse {
     pub routes: Vec<Option<prayer_sdk::RouteSelection>>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ErrorBody {
-    pub error: String,
-}
-
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct V1MetaResponse {
@@ -172,11 +166,3 @@ pub struct V1QueueResponse {
     pub scheduler: prayer_sdk::QueueSnapshot,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct EmptyRequest {}
-
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-pub struct MarketMovementTransitionRequest {
-    pub reason: String,
-}

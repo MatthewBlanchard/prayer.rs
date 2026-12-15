@@ -691,18 +691,10 @@ pub fn load_knowledge_state(path: &Path) -> Result<WorldState, io::Error> {
             )))
         }
     };
-    let mut persisted: PersistedWorldKnowledgeV4 =
+    let persisted: PersistedWorldKnowledgeV4 =
         serde_json::from_value(value).map_err(io::Error::other)?;
     // Managed-order automation used reserved ids. Drop those legacy rows while
     // preserving user-authored virtual market and craft orders.
-    persisted
-        .state
-        .virtual_orders
-        .retain(|order| !order.id.starts_with("qm:"));
-    persisted
-        .state
-        .virtual_craft_orders
-        .retain(|order| !order.id.starts_with("qmc:"));
     Ok(persisted.state)
 }
 

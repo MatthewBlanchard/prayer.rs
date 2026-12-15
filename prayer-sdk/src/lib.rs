@@ -636,7 +636,7 @@ pub struct BotHandle {
 /// is synchronous and never performs transport I/O or takes runtime locks.
 #[derive(Debug, Clone)]
 pub struct PrayerState {
-    inner: prayer_state::StateSnapshot<RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>,
+    inner: prayer_state::StateSnapshot,
 }
 
 impl PrayerState {
@@ -679,8 +679,7 @@ impl PrayerState {
 }
 
 impl std::ops::Deref for PrayerState {
-    type Target =
-        prayer_state::StateSnapshot<RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>;
+    type Target = prayer_state::StateSnapshot;
     fn deref(&self) -> &Self::Target {
         &self.inner
     }
@@ -1003,10 +1002,7 @@ impl PrayerSdk {
 
     /// Raw host projection input. Application code should use [`Self::state`].
     #[doc(hidden)]
-    pub async fn host_state(
-        &self,
-    ) -> prayer_state::StateSnapshot<RuntimeVirtualMarketOrderDto, RuntimeVirtualCraftOrderDto>
-    {
+    pub async fn host_state(&self) -> prayer_state::StateSnapshot {
         self.service.state_snapshot().await
     }
 
@@ -1118,12 +1114,6 @@ impl PrayerSdk {
         session.spacemolt_account = Some(account);
         session.has_state = false;
         Ok(())
-    }
-
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn inject_market_depth(&self) {
-        self.service.inject_market_depth()
     }
 
     #[cfg(feature = "test-support")]
@@ -1912,7 +1902,6 @@ mod architecture_tests {
             "src/lib.rs",
             "src/knowledge/inventory/mod.rs",
             "src/knowledge/projection/commander.rs",
-            "src/knowledge/virtual_market/service.rs",
             "src/knowledge/ingestion/service.rs",
             "src/service/execution/mod.rs",
         ] {

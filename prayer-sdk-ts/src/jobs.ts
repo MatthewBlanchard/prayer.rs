@@ -2,7 +2,6 @@ import type { PrayerApi } from "./generated/api.js";
 import type {
   ActionRunResponse,
   QueueResponse,
-  MarketMovementReserveRequest,
 } from "./generated/types.js";
 
 /** Describe the queue without claiming it or interpreting plugin policy. */
@@ -68,22 +67,6 @@ export async function readHistory<T>(
     if (options.complete(rows, response.has_more)) return rows;
     if (!response.entries.length || response.has_more === false) return;
   }
-}
-
-/** Save a reservation before any later transition. Caller supplies the original key
- * and owns recovery after a failed checkpoint. No automatic start, release or retry. */
-export async function reserveMovement(
-  api: Pick<PrayerApi, "reserveMarketMovement">,
-  request: MarketMovementReserveRequest,
-  key: string,
-  persist: (id: string) => Promise<void>,
-  unavailable: string,
-) {
-  if (!key.trim()) throw Error("Missing reservation key");
-  const r = await api.reserveMarketMovement(request, key);
-  if (!r.accepted || !r.movement?.movementId) throw Error(unavailable);
-  await persist(r.movement.movementId);
-  return r.movement.movementId;
 }
 
 /** Validate contiguous history for a closed time interval. The newest page is first.

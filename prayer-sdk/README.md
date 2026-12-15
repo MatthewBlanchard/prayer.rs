@@ -55,8 +55,8 @@ sdk.shutdown().await?;
   reattachment, and cancellation.
 - `PrayerState` separates fleet snapshots from shared world knowledge and
   provides synchronous queries over a captured snapshot.
-- `PrayerAdministration` exposes host-level virtual-order, crafting, and
-  inventory-movement operations.
+- `PrayerAdministration` exposes host-level journal validation and planning
+  read snapshots.
 
 For host-managed construction, use `options_from_client`,
 `with_runtime_options`, `sdk_from_options`, `restore`, and

@@ -134,6 +134,4 @@ from incomplete telemetry. A snapshot does not reserve a bot.
 
 `readHistory` takes a one-based page reader and a completion predicate.
 `historyBetween` uses inclusive Unix millisecond bounds on newest-first ISO
-timestamps. Incomplete evidence returns undefined. For inventory claims,
-`reserveMovement` persists an accepted ID before returning. On checkpoint
-failure retain the original key for reconciliation.
+timestamps. Incomplete evidence returns undefined.

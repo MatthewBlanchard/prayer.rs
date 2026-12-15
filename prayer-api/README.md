@@ -32,7 +32,6 @@ Important configuration:
   durable state locations.
 - `RUST_LOG` controls tracing output.
 
-Mutating administrative routes require an `Idempotency-Key` header.
 
 ## API contract
 

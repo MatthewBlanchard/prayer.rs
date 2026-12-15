@@ -1,6 +1,5 @@
 //! Public arbitrage DTOs, enums, score options, and compatibility constants.
 
-use serde::{Deserialize, Serialize};
 
 use crate::economy::EconomyReadState;
 
@@ -86,22 +85,12 @@ impl ArbitrageRiskBand {
 pub enum ArbitrageAcquireFrom {
     /// Buy from the station market order book.
     Market,
-    /// Pull from faction storage through a local virtual sell order.
-    VirtualFaction { order_id: Option<String> },
 }
 
 impl ArbitrageAcquireFrom {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Market => "market",
-            Self::VirtualFaction { .. } => "virtual_faction",
-        }
-    }
-
-    pub fn virtual_order_id(&self) -> Option<&str> {
-        match self {
-            Self::Market => None,
-            Self::VirtualFaction { order_id } => order_id.as_deref(),
         }
     }
 }
@@ -117,22 +106,12 @@ impl Default for ArbitrageAcquireFrom {
 pub enum ArbitrageDisposeTo {
     /// Sell to the station market order book.
     Market,
-    /// Deposit into faction storage through a local virtual buy order.
-    VirtualFaction { order_id: Option<String> },
 }
 
 impl ArbitrageDisposeTo {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Market => "market",
-            Self::VirtualFaction { .. } => "virtual_faction",
-        }
-    }
-
-    pub fn virtual_order_id(&self) -> Option<&str> {
-        match self {
-            Self::Market => None,
-            Self::VirtualFaction { order_id } => order_id.as_deref(),
         }
     }
 }
@@ -141,36 +120,6 @@ impl Default for ArbitrageDisposeTo {
     fn default() -> Self {
         Self::Market
     }
-}
-
-/// Side of a local virtual faction-storage order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VirtualFactionOrderSide {
-    /// Faction wants to receive this item.
-    Buy,
-    /// Faction offers this item from storage.
-    Sell,
-}
-
-/// Local planning-only liquidity backed by faction storage.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VirtualFactionOrder {
-    /// Local virtual order id.
-    pub id: String,
-    /// Whether this order acts as supply or demand.
-    pub side: VirtualFactionOrderSide,
-    /// Item id.
-    pub item_id: String,
-    /// Station where bots should treat this virtual liquidity as available.
-    pub station_id: String,
-    /// Price used for scoring only.
-    pub price_each: i64,
-    /// Maximum units exposed by this virtual order.
-    pub quantity: i64,
-    /// Disabled virtual orders are ignored.
-    pub enabled: bool,
 }
 
 /// One profitable buy-here/sell-there opportunity.
@@ -396,10 +345,6 @@ pub struct ArbitradePackage {
 
 /// Minimum gross margin accepted for thin filler deals.
 pub const DEFAULT_THIN_FILLER_MARGIN_FLOOR: f64 = 0.05;
-
-/// Virtual faction sell orders are intentionally favored in arbitrage ranking
-/// while still respecting their configured price floor.
-pub const VIRTUAL_SOURCE_ARBITRAGE_SCORE_MULTIPLIER: f64 = 1.25;
 
 /// Keep live arbitrage scans responsive even when market memory contains very
 /// deep books across many stations. Candidates are pre-ranked per route before

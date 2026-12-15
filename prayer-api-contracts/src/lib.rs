@@ -1029,210 +1029,6 @@ pub struct RuntimeMarketStateDto {
     pub current_tick: Option<i64>,
 }
 
-/// Planning-only faction-storage market order.
-pub type RuntimeVirtualMarketOrderDto = prayer_runtime::knowledge::VirtualMarketOrder;
-
-/// Virtual market orders response.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualMarketOrdersResponse {
-    /// Configured virtual orders.
-    pub orders: Vec<RuntimeVirtualMarketOrderDto>,
-}
-
-/// Result of trying to reserve a virtual market order.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualOrderReservationResultDto {
-    /// Virtual order id.
-    pub order_id: String,
-    /// Stable id for the active reservation, when any quantity was accepted.
-    pub reservation_id: Option<String>,
-    /// Quantity requested in this reservation call.
-    pub requested: i64,
-    /// Quantity accepted by this reservation call.
-    pub accepted: i64,
-    /// Reserved quantity before this reservation call.
-    pub reserved_before: i64,
-    /// Reserved quantity after this reservation call.
-    pub reserved_after: i64,
-}
-
-/// Reserve response including both the updated orders and accepted quantities.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualOrderReserveResponse {
-    /// Configured virtual orders after the reservation attempt.
-    pub orders: Vec<RuntimeVirtualMarketOrderDto>,
-    /// Per-order accepted quantities for this reservation attempt.
-    pub reservation_results: Vec<RuntimeVirtualOrderReservationResultDto>,
-}
-
-/// Reserve response for virtual craft orders.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualCraftOrderReserveResponse {
-    /// Configured craft orders after the reservation attempt.
-    pub orders: Vec<RuntimeVirtualCraftOrderDto>,
-    /// Per-order accepted quantities for this reservation attempt.
-    pub reservation_results: Vec<RuntimeVirtualOrderReservationResultDto>,
-}
-
-/// Replace all virtual market orders.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualMarketOrdersRequest {
-    /// New order list.
-    #[serde(default)]
-    pub orders: Vec<RuntimeVirtualMarketOrderDto>,
-}
-
-/// Virtual order reservation row.
-pub type RuntimeVirtualOrderUseDto = prayer_runtime::knowledge::VirtualOrderUse;
-
-/// Reserve one or more virtual order quantities.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualOrderReserveRequest {
-    /// Reservation requests.
-    #[serde(default)]
-    pub uses: Vec<RuntimeVirtualOrderUseDto>,
-}
-
-/// One canonical physical-inventory claim in a market movement.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryClaimDto {
-    /// Stable lot id returned by inventory projection when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lot_id: Option<String>,
-    /// Source kind: cargo, personal_storage, or faction_storage.
-    pub source_kind: String,
-    /// Canonical player/faction owner id.
-    pub owner_id: String,
-    /// Canonical POI id or accepted station/base alias.
-    pub location_id: String,
-    /// Item id being claimed.
-    pub item_id: String,
-    /// Positive quantity requested.
-    pub quantity: i64,
-}
-
-/// Atomic inventory reservation request for one movement package.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementReserveRequest {
-    /// Public bot selector whose current state establishes identity and live stock.
-    pub session_id: String,
-    /// Caller-defined movement kind, normally arbitrage or logistics.
-    pub kind: String,
-    /// All physical lots required before launch.
-    #[serde(default)]
-    pub claims: Vec<RuntimeInventoryClaimDto>,
-    /// Virtual faction order capacities required by the same package.
-    #[serde(default)]
-    pub virtual_order_uses: Vec<RuntimeVirtualOrderUseDto>,
-    /// Prayer-owned workflow context used to recover after an MCP restart.
-    #[serde(default)]
-    pub context: Value,
-}
-
-/// Lifecycle of an inventory-backed movement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeInventoryMovementStatusDto {
-    Reserved,
-    Running,
-    Completed,
-    Failed,
-    Released,
-    NeedsReconciliation,
-}
-
-/// One inventory-backed market movement record.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementDto {
-    #[schemars(with = "String")]
-    pub movement_id: Uuid,
-    #[schemars(with = "String")]
-    pub session_id: Uuid,
-    pub kind: String,
-    pub status: RuntimeInventoryMovementStatusDto,
-    pub claims: Vec<RuntimeInventoryClaimDto>,
-    pub virtual_order_uses: Vec<RuntimeVirtualOrderUseDto>,
-    pub context: Value,
-    pub created_at_unix: i64,
-    pub updated_at_unix: i64,
-}
-
-/// Result of an all-or-nothing inventory reservation.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementReserveResponse {
-    pub accepted: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub movement: Option<RuntimeInventoryMovementDto>,
-    #[serde(default)]
-    pub unavailable_claims: Vec<RuntimeInventoryClaimDto>,
-    #[serde(default)]
-    pub unavailable_virtual_order_uses: Vec<RuntimeVirtualOrderUseDto>,
-}
-
-/// Active and historical inventory movements.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementsResponse {
-    pub movements: Vec<RuntimeInventoryMovementDto>,
-}
-
-/// FIFO backing allocated to one market-depth claim in a movement.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryClaimHealthDto {
-    pub source_kind: String,
-    pub location_id: String,
-    pub item_id: String,
-    pub requested_quantity: i64,
-    pub backed_quantity: i64,
-    pub shortfall_quantity: i64,
-}
-
-/// Current backing health for one inventory-backed market movement.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeInventoryMovementHealthDto {
-    #[schemars(with = "String")]
-    pub movement_id: Uuid,
-    pub status: RuntimeInventoryMovementStatusDto,
-    pub active: bool,
-    pub fully_backed: bool,
-    pub requested_quantity: i64,
-    pub backed_quantity: i64,
-    pub shortfall_quantity: i64,
-    pub claims: Vec<RuntimeInventoryClaimHealthDto>,
-}
-
-/// Planning-only faction-storage craft goal.
-pub type RuntimeVirtualCraftOrderDto = prayer_runtime::knowledge::VirtualCraftOrder;
-
-/// Virtual craft orders response.
-#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualCraftOrdersResponse {
-    /// Configured virtual craft orders.
-    pub orders: Vec<RuntimeVirtualCraftOrderDto>,
-}
-
-/// Replace all virtual craft orders.
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeVirtualCraftOrdersRequest {
-    /// New craft order list.
-    #[serde(default)]
-    pub orders: Vec<RuntimeVirtualCraftOrderDto>,
-}
-
 /// Craft job lifecycle state.
 pub type RuntimeCraftJobStatusDto = prayer_state::CraftJobStatus;
 
@@ -1247,10 +1043,8 @@ pub struct RuntimeCraftingQueueResponse {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeLogisticsEndpointDto {
-    /// Endpoint kind: "market", "virtual_faction", or "personal_storage".
+    /// Endpoint kind: "market" or "personal_storage".
     pub kind: String,
-    /// Local virtual order id when this endpoint came from faction storage liquidity.
-    pub virtual_order_id: Option<String>,
     /// Stable inventory/depth claim key for atomic movement reservation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_key: Option<String>,
@@ -1370,10 +1164,8 @@ pub struct RuntimeCraftProfitDealDto {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeArbitrageAcquireFromDto {
-    /// Source kind: "market", "virtual_faction", or "personal_storage".
+    /// Source kind: "market" or "personal_storage".
     pub kind: String,
-    /// Local virtual order id when this source came from configured faction storage liquidity.
-    pub virtual_order_id: Option<String>,
     /// Stable physical/depth claim key for movement reservation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_key: Option<String>,
@@ -1383,10 +1175,8 @@ pub struct RuntimeArbitrageAcquireFromDto {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeArbitrageDisposeToDto {
-    /// Target kind: "market" or "virtual_faction".
+    /// Target kind: "market".
     pub kind: String,
-    /// Local virtual order id when this target came from configured faction storage liquidity.
-    pub virtual_order_id: Option<String>,
 }
 
 /// Scored arbitrage deal DTO.

@@ -18,9 +18,6 @@ use std::{
 use tower::ServiceExt;
 use uuid::Uuid;
 
-#[derive(Clone)]
-pub(crate) struct Probe;
-
 pub const HANDLER_SCHEMA: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Revision {
@@ -204,32 +201,10 @@ impl ApiOwner {
     }
     async fn stores_ready(&self) -> bool {
         let admin = self.0.sdk.administration();
-        if !matches!(
+        matches!(
             tokio::task::spawn_blocking(move || admin.validate_journals()).await,
             Ok(Ok(()))
-        ) {
-            return false;
-        }
-        for path in ["/health"] {
-            let probe = Request::builder()
-                .uri(path)
-                .extension(Probe)
-                .body(Body::empty())
-                .unwrap();
-            if !self
-                .0
-                .core
-                .clone()
-                .oneshot(probe)
-                .await
-                .unwrap()
-                .status()
-                .is_success()
-            {
-                return false;
-            }
-        }
-        true
+        )
     }
     pub fn router(&self) -> Router {
         let owner = self.clone();

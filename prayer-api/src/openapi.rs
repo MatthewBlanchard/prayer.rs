@@ -50,15 +50,15 @@ pub fn openapi_v1() -> Value {
         json!({"description":"Invalid item book","content":{"application/json":{"schema":error}}});
     paths.insert(
         "/api/v1/markets/book".into(),
-        json!({"post":request_operation("getWatchedMarketBook", "Read one item from an idle subscribed owner", "MarketBookRequest", "WatchedMarketBook", book_errors, false)}),
+        json!({"post":request_operation("getWatchedMarketBook", "Read one item from an idle subscribed owner", "MarketBookRequest", "WatchedMarketBook", book_errors)}),
     );
     paths.insert(
         "/api/v1/routes".into(),
-        json!({"post":request_operation("selectRoutes", "Select authoritative cached galaxy routes", "RouteBatchRequest", "RouteBatchResponse", errors.clone(), false)}),
+        json!({"post":request_operation("selectRoutes", "Select authoritative cached galaxy routes", "RouteBatchRequest", "RouteBatchResponse", errors.clone())}),
     );
     paths.insert(
         "/api/v1/routes/fuel".into(),
-        json!({"post":request_operation("quoteFuelRoutes", "Quote approach and loaded fuel stops for one pilot", "FuelQuoteRequest", "FuelQuoteList", errors.clone(), false)}),
+        json!({"post":request_operation("quoteFuelRoutes", "Quote approach and loaded fuel stops for one pilot", "FuelQuoteRequest", "FuelQuoteList", errors.clone())}),
     );
     paths.insert(
         "/api/v1/fleet/fuel".into(),
@@ -70,7 +70,7 @@ pub fn openapi_v1() -> Value {
     );
     paths.insert(
         "/api/v1/bots/register".into(),
-        json!({"post":request_operation("registerBot", "Register a new SpaceMolt bot", "RegisterBotRequest", "RegisterBotResponse", errors.clone(), false)}),
+        json!({"post":request_operation("registerBot", "Register a new SpaceMolt bot", "RegisterBotRequest", "RegisterBotResponse", errors.clone())}),
     );
     paths.insert(
         "/api/v1/bots/{botId}".into(),
@@ -110,49 +110,6 @@ pub fn openapi_v1() -> Value {
         "/api/v1/bots/{botId}/action-runs/{runId}/cancel".into(),
         json!({"post":optional_request_operation("cancelActionRun", "Cancel typed action run", "CancelRequest", "ActionRunResponse")}),
     );
-    paths.insert("/api/v1/admin/virtual-orders".into(), json!({
-        "get": operation("listVirtualOrders", "List virtual market orders", "VirtualOrderList"),
-        "post": request_operation("createVirtualOrders", "Create or update virtual market orders", "VirtualOrderWrite", "VirtualOrderList", errors.clone(), true)
-    }));
-    paths.insert("/api/v1/admin/virtual-orders/reservations".into(), json!({"post":request_operation("reserveVirtualOrders", "Reserve virtual market orders", "ReservationRequest", "ReservationResponse", errors.clone(), true)}));
-    paths.insert("/api/v1/admin/virtual-orders/{orderId}/fills".into(), json!({"post":request_operation("fillVirtualOrder", "Fill a virtual market order", "EmptyRequest", "VirtualOrderList", errors.clone(), true)}));
-    paths.insert("/api/v1/admin/virtual-orders/{orderId}/reservation".into(), json!({"delete":request_operation("releaseVirtualOrder", "Release a virtual market reservation", "EmptyRequest", "VirtualOrderList", errors.clone(), true)}));
-    paths.insert("/api/v1/admin/virtual-craft-orders".into(), json!({
-        "get": operation("listVirtualCraftOrders", "List virtual craft orders", "VirtualCraftOrderList"),
-        "post": request_operation("createVirtualCraftOrders", "Create or update virtual craft orders", "VirtualCraftOrderWrite", "VirtualCraftOrderList", errors.clone(), true)
-    }));
-    paths.insert("/api/v1/admin/virtual-craft-orders/reservations".into(), json!({"post":request_operation("reserveVirtualCraftOrders", "Reserve virtual craft orders", "ReservationRequest", "CraftReservationResponse", errors.clone(), true)}));
-    paths.insert("/api/v1/admin/virtual-craft-orders/{orderId}/fills".into(), json!({"post":request_operation("fillVirtualCraftOrder", "Fill a virtual craft order", "EmptyRequest", "VirtualCraftOrderList", errors.clone(), true)}));
-    paths.insert("/api/v1/admin/virtual-craft-orders/{orderId}/reservation".into(), json!({"delete":request_operation("releaseVirtualCraftOrder", "Release a virtual craft reservation", "EmptyRequest", "VirtualCraftOrderList", errors.clone(), true)}));
-    paths.insert("/api/v1/admin/market-movements".into(), json!({"get":operation("listMarketMovements", "List market movements", "MarketMovementList")}));
-    paths.insert("/api/v1/admin/market-movements/reservations".into(), json!({"post":request_operation("reserveMarketMovement", "Reserve a market movement", "MarketMovementReserveRequest", "MarketMovementReserveResponse", errors.clone(), true)}));
-    paths.insert("/api/v1/admin/market-movements/{movementId}/health".into(), json!({"get":operation("getMarketMovementHealth", "Read current FIFO backing for a market movement", "MarketMovementHealth")}));
-    for (suffix, id, summary) in [
-        ("start", "startMarketMovement", "Start a market movement"),
-        (
-            "complete",
-            "completeMarketMovement",
-            "Complete a market movement",
-        ),
-        ("fail", "failMarketMovement", "Fail a market movement"),
-        (
-            "release",
-            "releaseMarketMovement",
-            "Release a market movement",
-        ),
-        (
-            "reconcile",
-            "reconcileMarketMovement",
-            "Reconcile a market movement with an audit reason",
-        ),
-    ] {
-        let request = if suffix == "reconcile" {
-            "MarketMovementTransitionRequest"
-        } else {
-            "EmptyRequest"
-        };
-        paths.insert(format!("/api/v1/admin/market-movements/{{movementId}}/{suffix}"), json!({"post":request_operation(id, summary, request, "MarketMovement", errors.clone(), true)}));
-    }
 
     // Path parameters are route metadata, shared by every operation on a path.
     for (path, item) in &mut paths {
@@ -184,19 +141,14 @@ fn request_operation(
     request: &str,
     response: &str,
     errors: Value,
-    idempotent: bool,
 ) -> Value {
     let mut responses = errors.as_object().cloned().unwrap_or_default();
     responses.insert("200".into(), json!({"description":"Success","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}}));
-    let mut parameters = Vec::new();
-    if idempotent {
-        parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string","minLength":1}}));
-    }
     json!({
         "operationId": operation_id,
         "summary": summary,
-        "parameters": parameters,
-        "requestBody": if request == "EmptyRequest" { Value::Null } else { json!({"required":true, "content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}}) },
+        "parameters": [],
+        "requestBody": {"required":true, "content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{request}")}}}},
         "responses": responses
     })
 }
@@ -265,64 +217,6 @@ fn schemas() -> Value {
             std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
         >,
     >(&mut schemas, "StorageByOwner");
-    insert_schema::<prayer_api_contracts::RuntimeVirtualMarketOrdersResponse>(
-        &mut schemas,
-        "VirtualOrderList",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeVirtualMarketOrdersRequest>(
-        &mut schemas,
-        "VirtualOrderWrite",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeVirtualOrderReserveResponse>(
-        &mut schemas,
-        "ReservationResponse",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeVirtualCraftOrdersResponse>(
-        &mut schemas,
-        "VirtualCraftOrderList",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeVirtualCraftOrdersRequest>(
-        &mut schemas,
-        "VirtualCraftOrderWrite",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeVirtualCraftOrderReserveResponse>(
-        &mut schemas,
-        "CraftReservationResponse",
-    );
-    insert_schema::<crate::contracts::EmptyRequest>(&mut schemas, "EmptyRequest");
-    insert_schema::<crate::contracts::MarketMovementTransitionRequest>(
-        &mut schemas,
-        "MarketMovementTransitionRequest",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeVirtualOrderReservationResultDto>(
-        &mut schemas,
-        "ReservationResult",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeVirtualOrderReserveRequest>(
-        &mut schemas,
-        "ReservationRequest",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeInventoryClaimDto>(&mut schemas, "InventoryClaim");
-    insert_schema::<prayer_api_contracts::RuntimeInventoryMovementReserveRequest>(
-        &mut schemas,
-        "MarketMovementReserveRequest",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeInventoryMovementDto>(
-        &mut schemas,
-        "MarketMovement",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeInventoryMovementReserveResponse>(
-        &mut schemas,
-        "MarketMovementReserveResponse",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeInventoryMovementsResponse>(
-        &mut schemas,
-        "MarketMovementList",
-    );
-    insert_schema::<prayer_api_contracts::RuntimeInventoryMovementHealthDto>(
-        &mut schemas,
-        "MarketMovementHealth",
-    );
     Value::Object(schemas)
 }
 
@@ -360,12 +254,8 @@ fn rewrite_definition_refs(value: &mut Value) {
 
 fn public_schema_name(name: &str) -> &str {
     match name {
-        "RuntimeInventoryClaimDto" => "InventoryClaim",
-        "RuntimeInventoryMovementDto" => "MarketMovement",
-        "RuntimeInventoryMovementStatusDto" => "MarketMovementStatus",
         "FleetActiveRoute" => "ActiveRoute",
         "OwnedShipInfo" => "OwnedShipDetail",
-        "VirtualOrderUse" => "ReservationUse",
         "RuntimeGalaxyCatalogDto" => "GalaxyCatalog",
         "RuntimeGalaxyMapSnapshotDto" => "GalaxyMap",
         "RuntimeGalaxyResourcesDto" => "GalaxyResources",
@@ -411,18 +301,13 @@ mod tests {
             );
         }
 
-        // A closed empty request is intentional: these operations have no body.
-        let opaque_or_empty_allowlist = std::collections::HashMap::from([(
-            "EmptyRequest",
-            "closed marker used to suppress request bodies for bodyless mutations",
-        )]);
         for (name, schema) in schemas {
             let untyped_object = schema == &json!({})
                 || (schema.get("type") == Some(&json!("object"))
                     && schema.get("properties").is_none()
                     && schema.get("additionalProperties").is_none());
             assert!(
-                !untyped_object || opaque_or_empty_allowlist.contains_key(name.as_str()),
+                !untyped_object,
                 "structured public schema {name} is an untyped object"
             );
         }
@@ -431,7 +316,7 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let schema = openapi_v1();
         assert_eq!(schema["openapi"], "3.1.0");
-        assert_eq!(schema["paths"].as_object().unwrap().len(), 32);
+        assert_eq!(schema["paths"].as_object().unwrap().len(), 16);
         assert_eq!(schema["paths"]["/api/v1/routes/fuel"]["post"]["operationId"], "quoteFuelRoutes");
         assert_eq!(schema["paths"]["/api/v1/fleet/fuel"]["get"]["operationId"], "getFleetFuel");
         assert_eq!(schema["paths"]["/api/v1/bots/{botId}/fresh-state"]["get"]["operationId"], "getFreshState");
@@ -467,37 +352,6 @@ mod tests {
         assert!(schemas["BotState"]["properties"]
             .get("ownedShips")
             .is_none());
-    }
-
-    #[test]
-    fn rejected_movement_serialization_matches_generated_contract() {
-        let response = prayer_api_contracts::RuntimeInventoryMovementReserveResponse {
-            accepted: false,
-            movement: None,
-            unavailable_claims: vec![prayer_api_contracts::RuntimeInventoryClaimDto {
-                lot_id: None,
-                source_kind: "cargo".into(),
-                owner_id: "player-1".into(),
-                location_id: "station-1".into(),
-                item_id: "ore".into(),
-                quantity: 2,
-            }],
-            unavailable_virtual_order_uses: vec![],
-        };
-        let value = serde_json::to_value(response).unwrap();
-        assert_eq!(value["accepted"], false);
-        assert!(value.get("movement").is_none());
-        assert_eq!(value["unavailableClaims"][0]["sourceKind"], "cargo");
-
-        let contract = openapi_v1();
-        let schema = &contract["components"]["schemas"]["MarketMovementReserveResponse"];
-        assert!(schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|field| field == "accepted"));
-        assert!(schema["properties"].get("movement").is_some());
-        assert!(schema["properties"].get("unavailableClaims").is_some());
     }
 
     #[test]

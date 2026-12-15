@@ -1013,10 +1013,6 @@ class CraftRequest(WireModel):
     recipe_id: str = Field(...)
     source: str | None = Field(None)
 
-class CraftReservationResponse(WireModel):
-    orders: tuple[VirtualCraftOrder, ...] = Field(...)
-    reservation_results: tuple[RuntimeVirtualOrderReservationResultDto, ...] = Field(..., alias='reservationResults')
-
 class CraftingQueueProjection(WireModel):
     crafts: int | None = Field(None)
     facility_id: str | None = Field(None)
@@ -1033,9 +1029,6 @@ class CraftingQueueProjection(WireModel):
     status: CraftJobStatus | None = Field(None)
 
 class Disposition(RootModel["Literal['await_receipt', 'reconcile', 'complete', 'stop', 'retry_same_key', 'wait_for_owner']"]):
-    model_config = ConfigDict(frozen=True)
-
-class EmptyRequest(RootModel['FrozenDict[str, Any]']):
     model_config = ConfigDict(frozen=True)
 
 class ErrorEnvelope(WireModel):
@@ -1846,14 +1839,6 @@ class GoTargetVariant4(WireModel):
 class GoTarget(RootModel['GoTargetVariant1 | GoTargetVariant2 | GoTargetVariant3 | GoTargetVariant4']):
     model_config = ConfigDict(frozen=True)
 
-class InventoryClaim(WireModel):
-    item_id: str = Field(..., alias='itemId')
-    location_id: str = Field(..., alias='locationId')
-    lot_id: str | None = Field(None, alias='lotId')
-    owner_id: str = Field(..., alias='ownerId')
-    quantity: int = Field(...)
-    source_kind: str = Field(..., alias='sourceKind')
-
 class Item(WireModel):
     base_value: int = Field(...)
     category: str = Field(...)
@@ -2011,49 +1996,6 @@ class MarketDepthResponse(WireModel):
     incremental: bool | None = Field(None)
     items: tuple[MarketDepthItem, ...] = Field(...)
     message: str | None = Field(None)
-
-class MarketMovement(WireModel):
-    claims: tuple[InventoryClaim, ...] = Field(...)
-    context: Any = Field(...)
-    created_at_unix: int = Field(..., alias='createdAtUnix')
-    kind: str = Field(...)
-    movement_id: str = Field(..., alias='movementId')
-    session_id: str = Field(..., alias='sessionId')
-    status: MarketMovementStatus = Field(...)
-    updated_at_unix: int = Field(..., alias='updatedAtUnix')
-    virtual_order_uses: tuple[ReservationUse, ...] = Field(..., alias='virtualOrderUses')
-
-class MarketMovementHealth(WireModel):
-    active: bool = Field(...)
-    backed_quantity: int = Field(..., alias='backedQuantity')
-    claims: tuple[RuntimeInventoryClaimHealthDto, ...] = Field(...)
-    fully_backed: bool = Field(..., alias='fullyBacked')
-    movement_id: str = Field(..., alias='movementId')
-    requested_quantity: int = Field(..., alias='requestedQuantity')
-    shortfall_quantity: int = Field(..., alias='shortfallQuantity')
-    status: MarketMovementStatus = Field(...)
-
-class MarketMovementList(WireModel):
-    movements: tuple[MarketMovement, ...] = Field(...)
-
-class MarketMovementReserveRequest(WireModel):
-    claims: tuple[InventoryClaim, ...] | None = Field(None)
-    context: Any | None = Field(None)
-    kind: str = Field(...)
-    session_id: str = Field(..., alias='sessionId')
-    virtual_order_uses: tuple[ReservationUse, ...] | None = Field(None, alias='virtualOrderUses')
-
-class MarketMovementReserveResponse(WireModel):
-    accepted: bool = Field(...)
-    movement: MarketMovement | None = Field(None)
-    unavailable_claims: tuple[InventoryClaim, ...] | None = Field(None, alias='unavailableClaims')
-    unavailable_virtual_order_uses: tuple[ReservationUse, ...] | None = Field(None, alias='unavailableVirtualOrderUses')
-
-class MarketMovementStatus(RootModel["Literal['reserved', 'running', 'completed', 'failed', 'released', 'needs_reconciliation']"]):
-    model_config = ConfigDict(frozen=True)
-
-class MarketMovementTransitionRequest(WireModel):
-    reason: str = Field(...)
 
 class Meta(WireModel):
     action_schema_version: int = Field(..., alias='actionSchemaVersion')
@@ -2501,25 +2443,6 @@ class RepeaterInfo(WireModel):
     shield: int = Field(...)
     ship_class: str = Field(...)
 
-class ReservationRequest(WireModel):
-    uses: tuple[ReservationUse, ...] | None = Field(None)
-
-class ReservationResponse(WireModel):
-    orders: tuple[VirtualMarketOrder, ...] = Field(...)
-    reservation_results: tuple[RuntimeVirtualOrderReservationResultDto, ...] = Field(..., alias='reservationResults')
-
-class ReservationResult(WireModel):
-    accepted: int = Field(...)
-    order_id: str = Field(..., alias='orderId')
-    requested: int = Field(...)
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved_after: int = Field(..., alias='reservedAfter')
-    reserved_before: int = Field(..., alias='reservedBefore')
-
-class ReservationUse(WireModel):
-    order_id: str = Field(..., alias='orderId')
-    quantity: int = Field(...)
-
 class RouteBatchRequest(WireModel):
     routes: tuple[RouteQuery, ...] = Field(...)
     safe: bool | None = Field(None)
@@ -2597,14 +2520,6 @@ class RuntimeGalaxySystemInfoDto(WireModel):
     x: float | None = Field(None)
     y: float | None = Field(None)
 
-class RuntimeInventoryClaimHealthDto(WireModel):
-    backed_quantity: int = Field(..., alias='backedQuantity')
-    item_id: str = Field(..., alias='itemId')
-    location_id: str = Field(..., alias='locationId')
-    requested_quantity: int = Field(..., alias='requestedQuantity')
-    shortfall_quantity: int = Field(..., alias='shortfallQuantity')
-    source_kind: str = Field(..., alias='sourceKind')
-
 class RuntimePoiResourceInfoDto(WireModel):
     name: str = Field(...)
     remaining: int | None = Field(None)
@@ -2622,14 +2537,6 @@ class RuntimeStationFuelDto(WireModel):
     refuel_service: bool = Field(..., alias='refuelService')
     reserve: int | None = Field(None)
     tax_per_unit: int | None = Field(None, alias='taxPerUnit')
-
-class RuntimeVirtualOrderReservationResultDto(WireModel):
-    accepted: int = Field(...)
-    order_id: str = Field(..., alias='orderId')
-    requested: int = Field(...)
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved_after: int = Field(..., alias='reservedAfter')
-    reserved_before: int = Field(..., alias='reservedBefore')
 
 class RuntimeWildlifeCreatureDto(WireModel):
     creature_id: str = Field(..., alias='creatureId')
@@ -3325,56 +3232,6 @@ class V2Resource(WireModel):
     supported_power: int | None = Field(None)
     too_sparse: bool | None = Field(None)
 
-class VirtualCraftOrder(WireModel):
-    action: str = Field(...)
-    credit_floor: int | None = Field(None, alias='creditFloor')
-    do_forever: bool | None = Field(None, alias='doForever')
-    enabled: bool | None = Field(None)
-    facility_id: str | None = Field(None, alias='facilityId')
-    filled: int | None = Field(None)
-    id: str = Field(...)
-    item_id: str | None = Field(None, alias='itemId')
-    preset: str | None = Field(None)
-    priority: float | None = Field(None)
-    quantity: int = Field(...)
-    recipe_id: str = Field(..., alias='recipeId')
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved: int | None = Field(None)
-    session_handles: tuple[str, ...] | None = Field(None, alias='sessionHandles')
-    squad_id: str | None = Field(None, alias='squadId')
-    station_id: str | None = Field(None, alias='stationId')
-    status: str | None = Field(None)
-
-class VirtualCraftOrderList(WireModel):
-    orders: tuple[VirtualCraftOrder, ...] = Field(...)
-
-class VirtualCraftOrderWrite(WireModel):
-    orders: tuple[VirtualCraftOrder, ...] | None = Field(None)
-
-class VirtualMarketOrder(WireModel):
-    do_forever: bool | None = Field(None, alias='doForever')
-    dumping: bool | None = Field(None)
-    enabled: bool | None = Field(None)
-    filled: int | None = Field(None)
-    id: str = Field(...)
-    internal_only: bool | None = Field(None, alias='internalOnly')
-    item_id: str = Field(..., alias='itemId')
-    price_each: int = Field(..., alias='priceEach')
-    priority: float | None = Field(None)
-    quantity: int = Field(...)
-    reservation_id: str | None = Field(None, alias='reservationId')
-    reserved: int | None = Field(None)
-    side: str = Field(...)
-    station_id: str = Field(..., alias='stationId')
-    status: str | None = Field(None)
-    tipping_point: int | None = Field(None, alias='tippingPoint')
-
-class VirtualOrderList(WireModel):
-    orders: tuple[VirtualMarketOrder, ...] = Field(...)
-
-class VirtualOrderWrite(WireModel):
-    orders: tuple[VirtualMarketOrder, ...] | None = Field(None)
-
 class WaitingPassengerView(WireModel):
     bio: str = Field(...)
     citizen_id: str = Field(...)
@@ -3449,10 +3306,8 @@ CraftJobResponseKind.model_rebuild()
 CraftJobResponseMode.model_rebuild()
 CraftJobStatus.model_rebuild()
 CraftRequest.model_rebuild()
-CraftReservationResponse.model_rebuild()
 CraftingQueueProjection.model_rebuild()
 Disposition.model_rebuild()
-EmptyRequest.model_rebuild()
 ErrorEnvelope.model_rebuild()
 EscrowSummary.model_rebuild()
 ExchangeOrder.model_rebuild()
@@ -3552,7 +3407,6 @@ GalaxyMap.model_rebuild()
 GalaxyResources.model_rebuild()
 GalaxyWildlife.model_rebuild()
 GoTarget.model_rebuild()
-InventoryClaim.model_rebuild()
 Item.model_rebuild()
 ItemEffect.model_rebuild()
 ItemQuantity.model_rebuild()
@@ -3572,13 +3426,6 @@ LootedModule.model_rebuild()
 MarketBookRequest.model_rebuild()
 MarketDepthItem.model_rebuild()
 MarketDepthResponse.model_rebuild()
-MarketMovement.model_rebuild()
-MarketMovementHealth.model_rebuild()
-MarketMovementList.model_rebuild()
-MarketMovementReserveRequest.model_rebuild()
-MarketMovementReserveResponse.model_rebuild()
-MarketMovementStatus.model_rebuild()
-MarketMovementTransitionRequest.model_rebuild()
 Meta.model_rebuild()
 MineStats.model_rebuild()
 MissionData.model_rebuild()
@@ -3621,10 +3468,6 @@ RecycleRequest.model_rebuild()
 RegisterBotRequest.model_rebuild()
 RegisterBotResponse.model_rebuild()
 RepeaterInfo.model_rebuild()
-ReservationRequest.model_rebuild()
-ReservationResponse.model_rebuild()
-ReservationResult.model_rebuild()
-ReservationUse.model_rebuild()
 RouteBatchRequest.model_rebuild()
 RouteBatchResponse.model_rebuild()
 RouteQuery.model_rebuild()
@@ -3633,10 +3476,8 @@ RunProgress.model_rebuild()
 RuntimeGalaxyKnownPoiInfoDto.model_rebuild()
 RuntimeGalaxyPoiInfoDto.model_rebuild()
 RuntimeGalaxySystemInfoDto.model_rebuild()
-RuntimeInventoryClaimHealthDto.model_rebuild()
 RuntimePoiResourceInfoDto.model_rebuild()
 RuntimeStationFuelDto.model_rebuild()
-RuntimeVirtualOrderReservationResultDto.model_rebuild()
 RuntimeWildlifeCreatureDto.model_rebuild()
 RuntimeWildlifePoiDto.model_rebuild()
 RuntimeWildlifeSpeciesDto.model_rebuild()
@@ -3713,12 +3554,6 @@ V2GameStateShipDefaultStance.model_rebuild()
 V2GameStateSkillsValue.model_rebuild()
 V2Personnel.model_rebuild()
 V2Resource.model_rebuild()
-VirtualCraftOrder.model_rebuild()
-VirtualCraftOrderList.model_rebuild()
-VirtualCraftOrderWrite.model_rebuild()
-VirtualMarketOrder.model_rebuild()
-VirtualOrderList.model_rebuild()
-VirtualOrderWrite.model_rebuild()
 WaitingPassengerView.model_rebuild()
 WatchedMarketBook.model_rebuild()
 WorldState.model_rebuild()
