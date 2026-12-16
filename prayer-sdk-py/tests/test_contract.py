@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -10,29 +11,20 @@ from prayer_sdk.actions import ACTION_TYPES
 from prayer_sdk.generated.api import PrayerApi
 from prayer_sdk.generated.models import Action, ActionRunOutcome
 
-ROOT = Path(__file__).resolve().parents[1]
-SPEC = json.loads((ROOT.parent / "prayer-api/openapi/prayer-v1.json").read_text())
+SPEC = json.loads((Path(__file__).resolve().parents[2] / "prayer-api/openapi/prayer-v1.json").read_text())
 
 
 def snake(value: str) -> str:
-    import re
     return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value).replace("-", "_").lower()
 
 
 def test_every_operation_id_is_generated() -> None:
-    operation_ids = {
-        operation["operationId"]
-        for item in SPEC["paths"].values()
-        for method, operation in item.items()
-        if method in {"get", "post", "put", "patch", "delete"}
-    }
-    assert {snake(name) for name in operation_ids} <= set(dir(PrayerApi))
+    ops = {op["operationId"] for item in SPEC["paths"].values() for m, op in item.items() if m in {"get", "post", "put", "patch", "delete"}}
+    assert {snake(name) for name in ops} <= set(dir(PrayerApi))
 
 
 def test_action_helpers_match_contract_discriminators() -> None:
-    variants = SPEC["components"]["schemas"]["Action"]["oneOf"]
-    discriminators = {variant["properties"]["type"]["enum"][0] for variant in variants}
-    assert set(ACTION_TYPES) == discriminators
+    assert set(ACTION_TYPES) == {v["properties"]["type"]["enum"][0] for v in SPEC["components"]["schemas"]["Action"]["oneOf"]}
 
 
 def test_tagged_unions_reject_unknown_or_incomplete_payloads() -> None:

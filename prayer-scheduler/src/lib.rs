@@ -37,30 +37,14 @@ pub struct CompletedAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SchedulerEvent {
-    Claimed {
-        claim: QueueClaim,
-    },
-    Appended {
-        generation: u64,
-        count: usize,
-    },
-    Started {
-        action: ActionEnvelope,
-    },
+    Claimed { claim: QueueClaim },
+    Appended { generation: u64, count: usize },
+    Started { action: ActionEnvelope },
     Continued,
-    Completed {
-        completed: CompletedAction,
-    },
-    Halted {
-        reason: String,
-    },
-    Cancelled {
-        generation: u64,
-        reason: String,
-    },
-    Released {
-        generation: u64,
-    },
+    Completed { completed: CompletedAction },
+    Halted { reason: String },
+    Cancelled { generation: u64, reason: String },
+    Released { generation: u64 },
     Drained,
 }
 
@@ -139,9 +123,7 @@ impl Default for Scheduler {
 }
 
 impl Scheduler {
-    pub fn new() -> Self {
-        Self::default()
-    }
+    pub fn new() -> Self { Self::default() }
 
     pub fn checkpoint(&self) -> SchedulerCheckpoint {
         SchedulerCheckpoint {
@@ -156,38 +138,25 @@ impl Scheduler {
         }
     }
 
-    pub fn from_checkpoint(checkpoint: SchedulerCheckpoint) -> Result<Self, SchedulerError> {
-        if checkpoint.schema_version != SCHEDULER_SCHEMA_VERSION {
-            return Err(SchedulerError::InvalidCheckpointSchema(
-                checkpoint.schema_version,
-            ));
+    pub fn from_checkpoint(cp: SchedulerCheckpoint) -> Result<Self, SchedulerError> {
+        if cp.schema_version != SCHEDULER_SCHEMA_VERSION {
+            return Err(SchedulerError::InvalidCheckpointSchema(cp.schema_version));
         }
-        let action_schema = checkpoint
-            .pending
-            .iter()
-            .chain(checkpoint.running.iter().map(|running| &running.envelope))
-            .chain(
-                checkpoint
-                    .completed
-                    .iter()
-                    .map(|completed| &completed.envelope),
-            )
-            .find_map(|envelope| {
-                (envelope.schema_version != ACTION_SCHEMA_VERSION)
-                    .then_some(envelope.schema_version)
-            });
-        if let Some(version) = action_schema {
+        let bad = cp.pending.iter()
+            .chain(cp.running.iter().map(|r| &r.envelope))
+            .chain(cp.completed.iter().map(|c| &c.envelope))
+            .find_map(|e| (e.schema_version != ACTION_SCHEMA_VERSION).then_some(e.schema_version));
+        if let Some(version) = bad {
             return Err(SchedulerError::InvalidActionSchema(version));
         }
         Ok(Self {
-            schema_version: checkpoint.schema_version,
-            generation: checkpoint.generation,
-            claim: checkpoint.claim,
-            pending: checkpoint.pending.into(),
-            running: checkpoint.running,
-            completed: checkpoint.completed,
+            schema_version: cp.schema_version,
+            generation: cp.generation,
+            claim: cp.claim,
+            pending: cp.pending.into(),
+            running: cp.running,
+            completed: cp.completed,
             // Halt is a terminal clear operation, not a persisted scheduler mode.
-            // Normalize checkpoints written by older versions back to reusable state.
             halted: false,
             halt_reason: None,
             events: Vec::new(),
@@ -195,30 +164,17 @@ impl Scheduler {
     }
 
     pub fn claim(&mut self, owner: QueueOwner) -> Result<QueueClaim, SchedulerError> {
-        if self.halted {
-            return Err(SchedulerError::Halted);
-        }
-        if self.claim.is_some() {
-            return Err(SchedulerError::AlreadyClaimed);
-        }
+        if self.halted { return Err(SchedulerError::Halted); }
+        if self.claim.is_some() { return Err(SchedulerError::AlreadyClaimed); }
         self.generation = self.generation.saturating_add(1);
-        let claim = QueueClaim {
-            owner,
-            generation: self.generation,
-        };
+        let claim = QueueClaim { owner, generation: self.generation };
         self.claim = Some(claim.clone());
-        self.events.push(SchedulerEvent::Claimed {
-            claim: claim.clone(),
-        });
+        self.events.push(SchedulerEvent::Claimed { claim: claim.clone() });
         Ok(claim)
     }
 
     /// Acquire an unowned scheduler only if its generation is still the one observed.
-    pub fn reclaim(
-        &mut self,
-        expected_generation: u64,
-        owner: QueueOwner,
-    ) -> Result<QueueClaim, SchedulerError> {
+    pub fn reclaim(&mut self, expected_generation: u64, owner: QueueOwner) -> Result<QueueClaim, SchedulerError> {
         if self.generation != expected_generation {
             return Err(SchedulerError::GenerationMismatch);
         }
@@ -241,90 +197,48 @@ impl Scheduler {
     }
 
     pub fn start_next(&mut self) -> Result<Option<ActionEnvelope>, SchedulerError> {
-        if self.halted {
-            return Err(SchedulerError::Halted);
-        }
-        if self.running.is_some() {
-            return Err(SchedulerError::AlreadyRunning);
-        }
+        if self.halted { return Err(SchedulerError::Halted); }
+        if self.running.is_some() { return Err(SchedulerError::AlreadyRunning); }
         let Some(envelope) = self.pending.pop_front() else {
             self.events.push(SchedulerEvent::Drained);
             return Ok(None);
         };
-        self.running = Some(RunningAction {
-            envelope: envelope.clone(),
-            continuation: None,
-        });
-        self.events.push(SchedulerEvent::Started {
-            action: envelope.clone(),
-        });
+        self.running = Some(RunningAction { envelope: envelope.clone(), continuation: None });
+        self.events.push(SchedulerEvent::Started { action: envelope.clone() });
         Ok(Some(envelope))
     }
 
-    pub fn set_continuation(
-        &mut self,
-        continuation: ContinuationEnvelope,
-    ) -> Result<(), SchedulerError> {
-        let running = self.running.as_mut().ok_or(SchedulerError::NothingRunning)?;
-        running.continuation = Some(continuation);
+    pub fn set_continuation(&mut self, continuation: ContinuationEnvelope) -> Result<(), SchedulerError> {
+        self.running.as_mut().ok_or(SchedulerError::NothingRunning)?.continuation = Some(continuation);
         self.events.push(SchedulerEvent::Continued);
         Ok(())
     }
 
     pub fn clear_continuation(&mut self) -> Result<(), SchedulerError> {
-        self.running
-            .as_mut()
-            .ok_or(SchedulerError::NothingRunning)?
-            .continuation = None;
+        self.running.as_mut().ok_or(SchedulerError::NothingRunning)?.continuation = None;
         Ok(())
     }
 
-    pub fn complete(
-        &mut self,
-        outcome: ActionOutcome,
-    ) -> Result<CompletedAction, SchedulerError> {
+    pub fn complete(&mut self, outcome: ActionOutcome) -> Result<CompletedAction, SchedulerError> {
         let running = self.running.take().ok_or(SchedulerError::NothingRunning)?;
-        let completed = CompletedAction {
-            envelope: running.envelope,
-            outcome,
-        };
+        let completed = CompletedAction { envelope: running.envelope, outcome };
         self.completed.push(completed.clone());
-        self.events.push(SchedulerEvent::Completed {
-            completed: completed.clone(),
-        });
+        self.events.push(SchedulerEvent::Completed { completed: completed.clone() });
         Ok(completed)
     }
 
     pub fn release(&mut self, claim: &QueueClaim) -> Result<(), SchedulerError> {
         self.authorize(claim)?;
         self.invalidate();
-        self.events.push(SchedulerEvent::Released {
-            generation: self.generation,
-        });
+        self.events.push(SchedulerEvent::Released { generation: self.generation });
         Ok(())
     }
 
-    pub fn cancel(
-        &mut self,
-        claim: &QueueClaim,
-        reason: impl Into<String>,
-    ) -> Result<(), SchedulerError> {
+    pub fn cancel(&mut self, claim: &QueueClaim, reason: impl Into<String>) -> Result<(), SchedulerError> {
         self.authorize(claim)?;
         let reason = reason.into();
-        self.pending.clear();
-        if let Some(running) = self.running.take() {
-            self.completed.push(CompletedAction {
-                envelope: running.envelope,
-                outcome: ActionOutcome::Cancelled {
-                    reason: reason.clone(),
-                },
-            });
-        }
-        self.invalidate();
-        self.events.push(SchedulerEvent::Cancelled {
-            generation: self.generation,
-            reason,
-        });
+        self.clear_active(&reason);
+        self.events.push(SchedulerEvent::Cancelled { generation: self.generation, reason });
         Ok(())
     }
 
@@ -332,16 +246,7 @@ impl Scheduler {
         let reason = reason.into();
         self.halted = false;
         self.halt_reason = None;
-        self.pending.clear();
-        if let Some(running) = self.running.take() {
-            self.completed.push(CompletedAction {
-                envelope: running.envelope,
-                outcome: ActionOutcome::Cancelled {
-                    reason: reason.clone(),
-                },
-            });
-        }
-        self.invalidate();
+        self.clear_active(&reason);
         self.events.push(SchedulerEvent::Halted { reason });
     }
 
@@ -357,22 +262,23 @@ impl Scheduler {
         }
     }
 
-    pub fn completed(&self) -> &[CompletedAction] {
-        &self.completed
-    }
-    pub fn take_events(&mut self) -> Vec<SchedulerEvent> {
-        std::mem::take(&mut self.events)
+    pub fn completed(&self) -> &[CompletedAction] { &self.completed }
+    pub fn take_events(&mut self) -> Vec<SchedulerEvent> { std::mem::take(&mut self.events) }
+
+    fn clear_active(&mut self, reason: &str) {
+        self.pending.clear();
+        if let Some(running) = self.running.take() {
+            self.completed.push(CompletedAction {
+                envelope: running.envelope,
+                outcome: ActionOutcome::Cancelled { reason: reason.to_owned() },
+            });
+        }
+        self.invalidate();
     }
 
     fn authorize(&self, claim: &QueueClaim) -> Result<(), SchedulerError> {
-        if self.halted {
-            return Err(SchedulerError::Halted);
-        }
-        if self.claim.as_ref() == Some(claim) {
-            Ok(())
-        } else {
-            Err(SchedulerError::StaleClaim)
-        }
+        if self.halted { return Err(SchedulerError::Halted); }
+        if self.claim.as_ref() == Some(claim) { Ok(()) } else { Err(SchedulerError::StaleClaim) }
     }
 
     fn invalidate(&mut self) {
@@ -386,139 +292,72 @@ mod tests {
     use super::*;
     use prayer_actions::{Action, ActionOrigin};
 
+    fn manual(id: &str) -> QueueOwner { QueueOwner::Manual { run_id: id.into() } }
     fn action(id: &str) -> ActionEnvelope {
-        ActionEnvelope::new(
-            id,
-            Action::Wait { ticks: 1 },
-            ActionOrigin::Manual {
-                run_id: "test".into(),
-            },
-        )
+        ActionEnvelope::new(id, Action::Wait { ticks: 1 }, ActionOrigin::Manual { run_id: "test".into() })
+    }
+    fn claimed(id: &str) -> (Scheduler, QueueClaim) {
+        let mut s = Scheduler::new();
+        let c = s.claim(manual(id)).expect("claim");
+        (s, c)
     }
 
     #[test]
     fn stale_writer_is_rejected_after_release() {
-        let mut scheduler = Scheduler::new();
-        let claim = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "one".into(),
-            })
-            .expect("claim");
-        scheduler.release(&claim).expect("release");
-        assert_eq!(
-            scheduler.append(&claim, [action("late")]),
-            Err(SchedulerError::StaleClaim)
-        );
+        let (mut s, claim) = claimed("one");
+        s.release(&claim).expect("release");
+        assert_eq!(s.append(&claim, [action("late")]), Err(SchedulerError::StaleClaim));
     }
 
     #[test]
     fn continuation_survives_serialization() {
-        let mut scheduler = Scheduler::new();
-        let claim = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "one".into(),
-            })
-            .expect("claim");
-        scheduler.append(&claim, [action("go")]).expect("append");
-        scheduler.start_next().expect("start");
-        scheduler
-            .set_continuation(ContinuationEnvelope {
-                schema_version: 1,
-                executor: "go".into(),
-                state: serde_json::json!({"hop": 2}),
-            })
-            .expect("continuation");
-        let json = serde_json::to_string(&scheduler).expect("serialize");
-        let restored: Scheduler = serde_json::from_str(&json).expect("restore");
-        assert_eq!(restored.snapshot(), scheduler.snapshot());
+        let (mut s, claim) = claimed("one");
+        s.append(&claim, [action("go")]).expect("append");
+        s.start_next().expect("start");
+        s.set_continuation(ContinuationEnvelope {
+            schema_version: 1,
+            executor: "go".into(),
+            state: serde_json::json!({"hop": 2}),
+        }).expect("continuation");
+        let restored: Scheduler = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(restored.snapshot(), s.snapshot());
     }
 
     #[test]
     fn restore_rejects_incompatible_action_schema_before_mutation() {
-        let mut scheduler = Scheduler::default();
-        let claim = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "request-1".into(),
-            })
-            .expect("claim");
-        scheduler
-            .append(&claim, vec![action("old-action")])
-            .expect("append");
-        let mut checkpoint = scheduler.checkpoint();
-        checkpoint.pending[0].schema_version = 1;
-        assert!(matches!(
-            Scheduler::from_checkpoint(checkpoint),
-            Err(SchedulerError::InvalidActionSchema(1))
-        ));
+        let (mut s, claim) = claimed("request-1");
+        s.append(&claim, [action("old-action")]).expect("append");
+        let mut cp = s.checkpoint();
+        cp.pending[0].schema_version = 1;
+        assert!(matches!(Scheduler::from_checkpoint(cp), Err(SchedulerError::InvalidActionSchema(1))));
     }
 
     #[test]
     fn drained_does_not_release_the_producer() {
-        let mut scheduler = Scheduler::new();
-        let claim = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "one".into(),
-            })
-            .expect("claim");
-        assert_eq!(scheduler.start_next().expect("drained"), None);
-        assert_eq!(scheduler.snapshot().claim, Some(claim));
+        let (mut s, claim) = claimed("one");
+        assert_eq!(s.start_next().expect("drained"), None);
+        assert_eq!(s.snapshot().claim, Some(claim));
     }
 
     #[test]
     fn reclaim_is_compare_and_swap() {
-        let mut scheduler = Scheduler::new();
-        let first = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "one".into(),
-            })
-            .expect("claim");
-        scheduler.release(&first).expect("release");
-        let generation = scheduler.snapshot().generation;
-        assert_eq!(
-            scheduler.reclaim(
-                generation - 1,
-                QueueOwner::Manual {
-                    run_id: "stale".into()
-                }
-            ),
-            Err(SchedulerError::GenerationMismatch)
-        );
-        let next = scheduler
-            .reclaim(
-                generation,
-                QueueOwner::Manual {
-                    run_id: "next".into(),
-                },
-            )
-            .expect("reclaim");
-        assert!(next.generation > generation);
+        let (mut s, first) = claimed("one");
+        s.release(&first).expect("release");
+        let gen = s.snapshot().generation;
+        assert_eq!(s.reclaim(gen - 1, manual("stale")), Err(SchedulerError::GenerationMismatch));
+        assert!(s.reclaim(gen, manual("next")).expect("reclaim").generation > gen);
     }
 
     #[test]
     fn halt_clears_running_and_pending_actions() {
-        let mut scheduler = Scheduler::new();
-        let claim = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "one".into(),
-            })
-            .expect("claim");
-        scheduler
-            .append(&claim, [action("normal"), action("pending")])
-            .expect("append");
-        scheduler.start_next().expect("start normal");
-
-        scheduler.halt("stop everything");
-
-        let snapshot = scheduler.snapshot();
-        assert!(snapshot.claim.is_none());
-        assert!(snapshot.running.is_none());
-        assert!(snapshot.pending.is_empty());
-        assert!(!snapshot.halted);
-        assert!(snapshot.halt_reason.is_none());
-        assert_eq!(scheduler.completed().len(), 1);
-        assert!(matches!(
-            &scheduler.completed()[0].outcome,
-            ActionOutcome::Cancelled { reason } if reason == "stop everything"
-        ));
+        let (mut s, claim) = claimed("one");
+        s.append(&claim, [action("normal"), action("pending")]).expect("append");
+        s.start_next().expect("start normal");
+        s.halt("stop everything");
+        let snap = s.snapshot();
+        assert!(snap.claim.is_none() && snap.running.is_none() && snap.pending.is_empty());
+        assert!(!snap.halted && snap.halt_reason.is_none());
+        assert_eq!(s.completed().len(), 1);
+        assert!(matches!(&s.completed()[0].outcome, ActionOutcome::Cancelled { reason } if reason == "stop everything"));
     }
 }

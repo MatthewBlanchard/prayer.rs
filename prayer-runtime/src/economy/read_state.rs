@@ -1,10 +1,10 @@
 //! Focused immutable inputs for economy and logistics planning.
 
 use std::{collections::HashMap, sync::Arc};
-
 use crate::{
-    read_context::ExecutionReadContext, ActiveCommissionInfo, CatalogData, CraftingQueueProjection,
-    GalaxyData, MarketData, PassengerState,
+    read_context::{merge_passengers, ExecutionReadContext},
+    ActiveCommissionInfo, CatalogData, CraftingQueueProjection, GalaxyData, MarketData,
+    PassengerState,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -29,65 +29,39 @@ pub struct EconomyReadState {
 
 impl EconomyReadState {
     pub fn effective_system_id(&self) -> Option<&str> {
-        self.system
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        self.system.as_deref().map(str::trim).filter(|v| !v.is_empty())
     }
 
     pub fn effective_poi_system_id(&self, poi_id: &str) -> Option<&str> {
-        self.galaxy
-            .poi_records
-            .get(poi_id)
-            .map(|poi| poi.system_id.as_str())
-            .or_else(|| {
-                (self.current_poi.as_deref() == Some(poi_id))
-                    .then(|| self.effective_system_id())
-                    .flatten()
-            })
+        self.galaxy.poi_records.get(poi_id).map(|p| p.system_id.as_str()).or_else(|| {
+            (self.current_poi.as_deref() == Some(poi_id)).then(|| self.effective_system_id()).flatten()
+        })
     }
 
     pub fn item_cargo_size(&self, item_id: &str) -> i64 {
-        self.catalog
-            .items
-            .get(item_id)
-            .and_then(spacemolt_lib_rs::schema::CatalogDumpItemsItem::cargo_size)
-            .filter(|size| *size > 0)
-            .unwrap_or(1)
+        self.catalog.items.get(item_id).and_then(spacemolt_lib_rs::schema::CatalogDumpItemsItem::cargo_size).filter(|s| *s > 0).unwrap_or(1)
     }
 }
 
 impl From<ExecutionReadContext<'_>> for EconomyReadState {
-    fn from(state: ExecutionReadContext<'_>) -> Self {
+    fn from(s: ExecutionReadContext<'_>) -> Self {
         Self {
-            system: state.bot.location.system_id.clone(),
-            current_poi: state.bot.location.poi_id.clone(),
-            cargo_used: state.bot.cargo_used,
-            cargo_capacity: state.bot.cargo_capacity,
-            credits: state.bot.player.credits.unwrap_or_default(),
-            catalog: Arc::clone(&state.world.catalog),
-            galaxy: Arc::clone(&state.world.galaxy),
-            market: Arc::clone(&state.world.market),
-            faction_storage: state.world.faction_storage.clone().unwrap_or_default(),
-            passengers: PassengerState {
-                aboard_count: state.bot.passengers.aboard_count,
-                economy_berths: state.bot.passengers.economy_berths,
-                economy_berths_raw: state.bot.passengers.economy_berths_raw.clone(),
-                business_berths: state.bot.passengers.business_berths,
-                business_berths_raw: state.bot.passengers.business_berths_raw.clone(),
-                first_berths: state.bot.passengers.first_berths,
-                first_berths_raw: state.bot.passengers.first_berths_raw.clone(),
-                aboard: Arc::clone(&state.bot.passengers.aboard),
-                station: state.world.station_passengers.station.clone(),
-                waiting_count: state.world.station_passengers.waiting_count,
-                waiting: Arc::clone(&state.world.station_passengers.waiting),
-            },
-            username: state.bot.player.username.clone(),
-            player_id: state.bot.player.id.clone(),
-            faction_id: state.bot.player.faction_id.clone(),
-            clan_tag: state.bot.player.clan_tag.clone(),
-            active_commissions: Arc::clone(&state.bot.active_commissions),
-            crafting_queue: Arc::clone(&state.bot.crafting_queue),
+            system: s.bot.location.system_id.clone(),
+            current_poi: s.bot.location.poi_id.clone(),
+            cargo_used: s.bot.cargo_used,
+            cargo_capacity: s.bot.cargo_capacity,
+            credits: s.bot.player.credits.unwrap_or_default(),
+            catalog: Arc::clone(&s.world.catalog),
+            galaxy: Arc::clone(&s.world.galaxy),
+            market: Arc::clone(&s.world.market),
+            faction_storage: s.world.faction_storage.clone().unwrap_or_default(),
+            passengers: merge_passengers(&s.bot.passengers, &s.world.station_passengers),
+            username: s.bot.player.username.clone(),
+            player_id: s.bot.player.id.clone(),
+            faction_id: s.bot.player.faction_id.clone(),
+            clan_tag: s.bot.player.clan_tag.clone(),
+            active_commissions: Arc::clone(&s.bot.active_commissions),
+            crafting_queue: Arc::clone(&s.bot.crafting_queue),
         }
     }
 }

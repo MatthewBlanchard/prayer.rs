@@ -35,125 +35,59 @@ pub struct ObservationCache {
 }
 
 impl ObservationCache {
-    pub fn seed(&mut self, snapshot: SubscribeObservationResponse) -> &ObservationView {
+    pub fn seed(&mut self, s: SubscribeObservationResponse) -> &ObservationView {
         self.view = Some(ObservationView {
-            poi_id: Some(snapshot.poi_id),
-            system_id: Some(snapshot.system_id),
-            nearby: index(snapshot.nearby, |row| &row.player_id),
-            pirates: index(snapshot.pirates, |row| &row.pirate_id),
-            empire_npcs: index(snapshot.empire_npcs, |row| &row.npc_id),
-            creatures: index(snapshot.creatures, |row| &row.creature_id),
-            prizes: index(snapshot.prizes, |row| &row.prize_id),
-            arena_npcs: index(snapshot.arena_npcs, |row| &row.npc_id),
-            repeaters: index(snapshot.repeaters, |row| &row.repeater_id),
-            cloaked: index(snapshot.cloaked_contacts, |row| &row.target_id),
-            ship_counts: snapshot.ship_counts,
-            offline_collapsed: snapshot.offline_collapsed.unwrap_or_default(),
-            unknown_signature: snapshot.unknown_signature,
-            active_scan: snapshot.active_scan,
+            poi_id: Some(s.poi_id),
+            system_id: Some(s.system_id),
+            nearby: index(s.nearby, |r| &r.player_id),
+            pirates: index(s.pirates, |r| &r.pirate_id),
+            empire_npcs: index(s.empire_npcs, |r| &r.npc_id),
+            creatures: index(s.creatures, |r| &r.creature_id),
+            prizes: index(s.prizes, |r| &r.prize_id),
+            arena_npcs: index(s.arena_npcs, |r| &r.npc_id),
+            repeaters: index(s.repeaters, |r| &r.repeater_id),
+            cloaked: index(s.cloaked_contacts, |r| &r.target_id),
+            ship_counts: s.ship_counts,
+            offline_collapsed: s.offline_collapsed.unwrap_or_default(),
+            unknown_signature: s.unknown_signature,
+            active_scan: s.active_scan,
             tick: 0,
         });
         self.view.as_ref().expect("view was just seeded")
     }
 
-    pub fn apply_update(&mut self, update: NotificationObservationUpdate, has_ship_counts: bool) {
-        if let Some(current) = self.current() {
-            if current.poi_id.as_deref() != Some(update.poi_id.as_str())
-                || update.tick < current.tick
-            {
-                return;
-            }
+    pub fn apply_update(&mut self, u: NotificationObservationUpdate, has_ship_counts: bool) {
+        if let Some(cur) = self.current() {
+            if cur.poi_id.as_deref() != Some(u.poi_id.as_str()) || u.tick < cur.tick { return; }
         }
-        if update.ended == Some(true) {
-            self.clear();
-            return;
-        }
-        let view = self.view.get_or_insert_with(Default::default);
-        view.poi_id = Some(update.poi_id);
-        view.system_id = Some(update.system_id);
-        view.tick = update.tick;
-        merge(
-            &mut view.nearby,
-            update.nearby_changed,
-            update.nearby_departed,
-            |row| &row.player_id,
-        );
-        merge(
-            &mut view.pirates,
-            update.pirates_changed,
-            update.pirates_departed,
-            |row| &row.pirate_id,
-        );
-        merge(
-            &mut view.empire_npcs,
-            update.empire_npcs_changed,
-            update.empire_npcs_departed,
-            |row| &row.npc_id,
-        );
-        merge(
-            &mut view.creatures,
-            update.creatures_changed,
-            update.creatures_departed,
-            |row| &row.creature_id,
-        );
-        merge(
-            &mut view.prizes,
-            update.prizes_changed,
-            update.prizes_departed,
-            |row| &row.prize_id,
-        );
-        merge(
-            &mut view.arena_npcs,
-            update.arena_npcs_changed,
-            update.arena_npcs_departed,
-            |row| &row.npc_id,
-        );
-        merge(
-            &mut view.repeaters,
-            update.repeaters_changed,
-            update.repeaters_departed,
-            |row| &row.repeater_id,
-        );
-        merge(
-            &mut view.cloaked,
-            update.cloaked_resolved,
-            update.cloaked_lost,
-            |row| &row.target_id,
-        );
-        if has_ship_counts {
-            view.ship_counts = update.ship_counts;
-        }
-        if let Some(count) = update.offline_collapsed {
-            view.offline_collapsed = count;
-        }
-        view.unknown_signature = update.unknown_signature;
-        view.active_scan = update.active_scan;
+        if u.ended == Some(true) { self.clear(); return; }
+        let v = self.view.get_or_insert_with(Default::default);
+        v.poi_id = Some(u.poi_id);
+        v.system_id = Some(u.system_id);
+        v.tick = u.tick;
+        merge(&mut v.nearby, u.nearby_changed, u.nearby_departed, |r| &r.player_id);
+        merge(&mut v.pirates, u.pirates_changed, u.pirates_departed, |r| &r.pirate_id);
+        merge(&mut v.empire_npcs, u.empire_npcs_changed, u.empire_npcs_departed, |r| &r.npc_id);
+        merge(&mut v.creatures, u.creatures_changed, u.creatures_departed, |r| &r.creature_id);
+        merge(&mut v.prizes, u.prizes_changed, u.prizes_departed, |r| &r.prize_id);
+        merge(&mut v.arena_npcs, u.arena_npcs_changed, u.arena_npcs_departed, |r| &r.npc_id);
+        merge(&mut v.repeaters, u.repeaters_changed, u.repeaters_departed, |r| &r.repeater_id);
+        merge(&mut v.cloaked, u.cloaked_resolved, u.cloaked_lost, |r| &r.target_id);
+        if has_ship_counts { v.ship_counts = u.ship_counts; }
+        if let Some(count) = u.offline_collapsed { v.offline_collapsed = count; }
+        v.unknown_signature = u.unknown_signature;
+        v.active_scan = u.active_scan;
     }
 
-    pub fn current(&self) -> Option<&ObservationView> {
-        self.view.as_ref()
-    }
-    pub fn clear(&mut self) {
-        self.view = None;
-    }
+    pub fn current(&self) -> Option<&ObservationView> { self.view.as_ref() }
+    pub fn clear(&mut self) { self.view = None; }
 }
 
 fn index<T>(rows: Vec<T>, id: impl Fn(&T) -> &str) -> HashMap<String, T> {
-    rows.into_iter()
-        .map(|row| (id(&row).to_owned(), row))
-        .collect()
+    rows.into_iter().map(|r| (id(&r).to_owned(), r)).collect()
 }
 
-fn merge<T>(
-    map: &mut HashMap<String, T>,
-    changed: Vec<T>,
-    departed: Vec<String>,
-    id: impl Fn(&T) -> &str,
-) {
-    for row in changed {
-        map.insert(id(&row).to_owned(), row);
-    }
-    for key in departed {
-        map.remove(&key);
-    }
+fn merge<T>(map: &mut HashMap<String, T>, changed: Vec<T>, departed: Vec<String>, id: impl Fn(&T) -> &str) {
+    for row in changed { map.insert(id(&row).to_owned(), row); }
+    for key in departed { map.remove(&key); }
 }

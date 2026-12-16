@@ -3,6 +3,20 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Current persisted action-envelope schema.
+pub const ACTION_SCHEMA_VERSION: u32 = 6;
+
+macro_rules! string_id {
+    ($($name:ident),+ $(,)?) => {$(
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+        #[serde(transparent)]
+        pub struct $name(pub String);
+        impl From<String> for $name { fn from(v: String) -> Self { Self(v) } }
+        impl From<&str> for $name { fn from(v: &str) -> Self { Self(v.to_owned()) } }
+    )+};
+}
+string_id!(ActionId, RunId, ItemId);
+
 /// Exact listing terms authorized for a personal carrier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -26,12 +40,6 @@ pub struct ShipmentDelivery {
     pub package_id: String,
 }
 
-impl Action {
-    pub fn is_shipment(&self) -> bool {
-        matches!(self, Self::AcceptShipment(_) | Self::DeliverShipment(_))
-    }
-}
-
 /// Queue one forward production run. Quantity and direction are fixed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -41,33 +49,6 @@ pub struct FacilityJobAddRequest {
     pub source: Option<String>,
     pub deliver_to: Option<String>,
 }
-
-/// Current persisted action-envelope schema.
-pub const ACTION_SCHEMA_VERSION: u32 = 6;
-
-macro_rules! string_id {
-    ($name:ident) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-        #[serde(transparent)]
-        pub struct $name(pub String);
-
-        impl From<String> for $name {
-            fn from(value: String) -> Self {
-                Self(value)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(value: &str) -> Self {
-                Self(value.to_owned())
-            }
-        }
-    };
-}
-
-string_id!(ActionId);
-string_id!(RunId);
-string_id!(ItemId);
 
 /// A source location retained for diagnostics and active-line projection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -257,33 +238,17 @@ pub enum ActionArg {
 impl ActionArg {
     pub fn as_text(&self) -> String {
         match self {
-            Self::Integer(value) => value.to_string(),
-            Self::Any(value)
-            | Self::ItemId(value)
-            | Self::SystemId(value)
-            | Self::PoiId(value)
-            | Self::GoTarget(value)
-            | Self::ShipId(value)
-            | Self::ListingId(value)
-            | Self::MissionId(value)
-            | Self::ModuleId(value)
-            | Self::RecipeId(value) => value.clone(),
+            Self::Integer(v) => v.to_string(),
+            other => other.as_str().expect("string variant").to_owned(),
         }
     }
 
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Integer(_) => None,
-            Self::Any(value)
-            | Self::ItemId(value)
-            | Self::SystemId(value)
-            | Self::PoiId(value)
-            | Self::GoTarget(value)
-            | Self::ShipId(value)
-            | Self::ListingId(value)
-            | Self::MissionId(value)
-            | Self::ModuleId(value)
-            | Self::RecipeId(value) => Some(value),
+            Self::Any(v) | Self::ItemId(v) | Self::SystemId(v) | Self::PoiId(v)
+            | Self::GoTarget(v) | Self::ShipId(v) | Self::ListingId(v) | Self::MissionId(v)
+            | Self::ModuleId(v) | Self::RecipeId(v) => Some(v),
         }
     }
 }
@@ -311,202 +276,81 @@ impl ResolvedAction {
 #[serde(tag = "type", content = "request", rename_all = "snake_case")]
 pub enum Action {
     Halt,
-    Wait {
-        ticks: u64,
-    },
-    DirectGo {
-        poi: String,
-        systems: Vec<String>,
-        reserve: u64,
-        round_trip: bool,
-        dock: bool,
-    },
-    MineAt {
-        poi: String,
-        resource: ItemId,
-    },
-    TransferAt {
-        poi: String,
-        transfer: TransferRequest,
-    },
-    Go {
-        destination: GoTarget,
-    },
+    Wait { ticks: u64 },
+    DirectGo { poi: String, systems: Vec<String>, reserve: u64, round_trip: bool, dock: bool },
+    MineAt { poi: String, resource: ItemId },
+    TransferAt { poi: String, transfer: TransferRequest },
+    Go { destination: GoTarget },
     Dock,
     Undock,
-    Mine {
-        resource: Option<ItemId>,
-    },
+    Mine { resource: Option<ItemId> },
     Transfer(TransferRequest),
     SetHome,
     Find(FindRequest),
     Survey,
     InteractPoi,
-    Attack {
-        target_id: String,
-    },
-    Scan {
-        target: Option<String>,
-    },
-    Cloak {
-        enabled: bool,
-    },
-    Hunt {
-        target: String,
-    },
-    PrepayTax {
-        quantity: u64,
-    },
-    AcceptMission {
-        mission_id: String,
-    },
-    AbandonMission {
-        mission_id: String,
-    },
-    DeclineMission {
-        template_id: String,
-    },
-    CompleteMission {
-        mission_id: String,
-    },
-    LoadPassenger {
-        destination: String,
-    },
-    UnloadPassenger {
-        name: String,
-        target: Option<String>,
-    },
+    Attack { target_id: String },
+    Scan { target: Option<String> },
+    Cloak { enabled: bool },
+    Hunt { target: String },
+    PrepayTax { quantity: u64 },
+    AcceptMission { mission_id: String },
+    AbandonMission { mission_id: String },
+    DeclineMission { template_id: String },
+    CompleteMission { mission_id: String },
+    LoadPassenger { destination: String },
+    UnloadPassenger { name: String, target: Option<String> },
     Buy(BuyRequest),
     Sell(SellRequest),
-    CancelBuy {
-        item: ItemId,
-    },
-    CancelSell {
-        item: ItemId,
-    },
-    FactionCreate {
-        name: String,
-        tag: String,
-    },
-    FactionInvite {
-        player: String,
-    },
-    FactionAcceptInvite {
-        faction: String,
-    },
-    FactionKick {
-        player: String,
-    },
-    FactionSetRole {
-        player: String,
-        role: String,
-    },
-    FoundStation {
-        name: String,
-        public_access: bool,
-    },
-    FacilityBuild {
-        facility_type: String,
-    },
-    FactionFacilityBuild {
-        facility_type: String,
-    },
+    CancelBuy { item: ItemId },
+    CancelSell { item: ItemId },
+    FactionCreate { name: String, tag: String },
+    FactionInvite { player: String },
+    FactionAcceptInvite { faction: String },
+    FactionKick { player: String },
+    FactionSetRole { player: String, role: String },
+    FoundStation { name: String, public_access: bool },
+    FacilityBuild { facility_type: String },
+    FactionFacilityBuild { facility_type: String },
     FacilityUpgrade(FacilityUpgradeRequest),
     FactionFacilityUpgrade(FacilityUpgradeRequest),
-    FacilityDismantle {
-        facility_id: String,
-    },
-    FactionFacilityDismantle {
-        facility_id: String,
-    },
-    FacilityRepair {
-        facility_id: String,
-    },
+    FacilityDismantle { facility_id: String },
+    FactionFacilityDismantle { facility_id: String },
+    FacilityRepair { facility_id: String },
     FacilitySetAccess(FacilityAccessRequest),
     FacilitySetOutputPrice(FacilityOutputPriceRequest),
     FacilitySetName(FacilityNameRequest),
-    UseItem {
-        item: ItemId,
-        quantity: u64,
-    },
+    UseItem { item: ItemId, quantity: u64 },
     Repair(ServiceTransferRequest),
     // Retain deserialization of old queues without advertising retired commands.
     #[schemars(skip)]
-    RepairModule {
-        module: String,
-    },
+    RepairModule { module: String },
     Recycle(RecycleRequest),
     Refuel(ServiceTransferRequest),
     SelfDestruct,
-    SwitchShip {
-        ship: String,
-    },
-    RenameShip {
-        name: String,
-    },
-    InstallMod {
-        module: String,
-    },
-    UninstallMod {
-        module: String,
-    },
-    BuyShip {
-        listing: String,
-    },
-    BuyListedShip {
-        listing: String,
-    },
+    SwitchShip { ship: String },
+    RenameShip { name: String },
+    InstallMod { module: String },
+    UninstallMod { module: String },
+    BuyShip { listing: String },
+    BuyListedShip { listing: String },
     CommissionShip(CommissionShipRequest),
-    SellShip {
-        ship: String,
-    },
-    ScrapShip {
-        ship: String,
-    },
-    ListShipForSale {
-        ship: String,
-        price: u64,
-    },
+    SellShip { ship: String },
+    ScrapShip { ship: String },
+    ListShipForSale { ship: String, price: u64 },
     RefitShip,
-    CancelCommission {
-        commission_id: String,
-    },
-    SupplyCommission {
-        commission_id: String,
-        item: ItemId,
-        quantity: u64,
-    },
-    CancelShipListing {
-        listing_id: String,
-    },
-    PlaceShipBuyOrder {
-        ship_class: String,
-        price: u64,
-    },
-    CancelShipBuyOrder {
-        order_id: String,
-    },
-    SellShipToOrder {
-        order_id: String,
-        ship_id: String,
-    },
-    CancelOrder {
-        order_id: String,
-    },
-    ModifyOrder {
-        order_id: String,
-        price_each: u64,
-    },
+    CancelCommission { commission_id: String },
+    SupplyCommission { commission_id: String, item: ItemId, quantity: u64 },
+    CancelShipListing { listing_id: String },
+    PlaceShipBuyOrder { ship_class: String, price: u64 },
+    CancelShipBuyOrder { order_id: String },
+    SellShipToOrder { order_id: String, ship_id: String },
+    CancelOrder { order_id: String },
+    ModifyOrder { order_id: String, price_each: u64 },
     Craft(CraftRequest),
-    CancelCraftJob {
-        job_id: String,
-    },
-    SalvageWreck {
-        wreck_id: String,
-    },
-    TowWreck {
-        wreck_id: String,
-    },
+    CancelCraftJob { job_id: String },
+    SalvageWreck { wreck_id: String },
+    TowWreck { wreck_id: String },
     ScrapWreck,
     SellWreck,
     ReleaseWreck,
@@ -514,90 +358,53 @@ pub enum Action {
         #[serde(skip_serializing_if = "Option::is_none")]
         ticks: Option<u64>,
     },
-    PayBounty {
-        empire_id: String,
-    },
-    CitizenshipApply {
-        empire_id: String,
-    },
-    CitizenshipWithdraw {
-        empire_id: String,
-    },
-    CitizenshipRenounce {
-        empire_id: String,
-    },
+    PayBounty { empire_id: String },
+    CitizenshipApply { empire_id: String },
+    CitizenshipWithdraw { empire_id: String },
+    CitizenshipRenounce { empire_id: String },
     TradeOffer(TradeOfferRequest),
-    TradeAccept {
-        trade_id: String,
-    },
+    TradeAccept { trade_id: String },
     FactionLeave,
-    FactionWithdrawInvite {
-        player: String,
-    },
+    FactionWithdrawInvite { player: String },
     // Retain deserialization of old queues without advertising retired commands.
     #[schemars(skip)]
-    FactionProposeAlly {
-        faction: String,
-    },
+    FactionProposeAlly { faction: String },
     #[schemars(skip)]
-    FactionAcceptAlly {
-        faction: String,
-    },
+    FactionAcceptAlly { faction: String },
     #[schemars(skip)]
-    FactionRemoveAlly {
-        faction: String,
-    },
+    FactionRemoveAlly { faction: String },
     #[schemars(skip)]
-    FactionDeclareWar {
-        faction: String,
-        reason: Option<String>,
-    },
+    FactionDeclareWar { faction: String, reason: Option<String> },
     #[schemars(skip)]
-    FactionProposePeace {
-        faction: String,
-        message: Option<String>,
-    },
+    FactionProposePeace { faction: String, message: Option<String> },
     #[schemars(skip)]
-    FactionAcceptPeace {
-        faction: String,
-    },
+    FactionAcceptPeace { faction: String },
     #[schemars(skip)]
-    FactionSetEnemy {
-        faction: String,
-    },
+    FactionSetEnemy { faction: String },
     #[schemars(skip)]
-    FactionRemoveEnemy {
-        faction: String,
-    },
-    FactionPrepayTax {
-        quantity: u64,
-    },
-    FactionCancelMission {
-        mission_id: String,
-    },
+    FactionRemoveEnemy { faction: String },
+    FactionPrepayTax { quantity: u64 },
+    FactionCancelMission { mission_id: String },
     Espionage,
-    ScanPoi {
-        poi_id: String,
-    },
-    DistressSignal {
-        distress_type: Option<String>,
-    },
+    ScanPoi { poi_id: String },
+    DistressSignal { distress_type: Option<String> },
     Say(SayRequest),
     AcceptShipment(ShipmentAcceptance),
     DeliverShipment(ShipmentDelivery),
     FacilityJobAdd(FacilityJobAddRequest),
 }
 
+impl Action {
+    pub fn is_shipment(&self) -> bool {
+        matches!(self, Self::AcceptShipment(_) | Self::DeliverShipment(_))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ActionOrigin {
-    Controller {
-        run_id: RunId,
-        controller: String,
-    },
-    Manual {
-        run_id: RunId,
-    },
+    Controller { run_id: RunId, controller: String },
+    Manual { run_id: RunId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -610,12 +417,7 @@ pub struct ActionEnvelope {
 
 impl ActionEnvelope {
     pub fn new(id: impl Into<ActionId>, action: Action, origin: ActionOrigin) -> Self {
-        Self {
-            schema_version: ACTION_SCHEMA_VERSION,
-            id: id.into(),
-            action,
-            origin,
-        }
+        Self { schema_version: ACTION_SCHEMA_VERSION, id: id.into(), action, origin }
     }
 }
 
@@ -632,14 +434,8 @@ pub struct ContinuationEnvelope {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ActionOutcome {
     Succeeded,
-    Failed {
-        class: FailureClass,
-        message: String,
-        retryable: bool,
-    },
-    Cancelled {
-        reason: String,
-    },
+    Failed { class: FailureClass, message: String, retryable: bool },
+    Cancelled { reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

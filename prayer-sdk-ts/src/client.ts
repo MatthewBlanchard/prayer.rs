@@ -12,11 +12,9 @@ export interface PrayerAdvanced { readonly api: PrayerApi }
 export interface RouteOptions { safe?: boolean }
 export type RouteRequest = RouteQuery;
 export type AuthoritativeRoute = CachedRouteSelection;
-
 export interface Readiness { ready: boolean; revision: { name: string; generation: number; owner: string; schema: number }; failed: boolean }
 
-// The caller captures one immutable request. Never wrap registration,
-// cancellation, or an upstream command in this recovery policy.
+// The caller captures one immutable request. Never wrap registration, cancellation, or an upstream command in this recovery policy.
 async function recover<T>(read: () => Promise<T>, options?: RequestOptions): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try { return await read(); }
@@ -47,9 +45,7 @@ export class Prayer {
     if (meta.apiVersion.split(".")[0] !== "1") throw new PrayerCompatibilityError(`Unsupported Prayer API ${meta.apiVersion}`);
     return prayer;
   }
-  async readiness(options?: RequestOptions): Promise<Readiness> {
-    return this.transport.request<Readiness>("ready", {}, options);
-  }
+  async readiness(options?: RequestOptions): Promise<Readiness> { return this.transport.request<Readiness>("ready", {}, options); }
   async waitForBot(id: string, options?: RequestOptions): Promise<Bot> {
     for (let attempt = 0; ; attempt++) {
       const summary = await recover(() => this.api.getBot(id, options), options);
@@ -64,9 +60,7 @@ export class Prayer {
   async routes(routes: readonly RouteRequest[], options: RouteOptions = {}, requestOptions?: RequestOptions): Promise<Array<AuthoritativeRoute | null>> {
     return (await this.api.selectRoutes({ routes: [...routes], safe: options.safe ?? true }, requestOptions)).routes;
   }
-  fleetFuel(options?: RequestOptions): Promise<FleetFuelReadings> {
-    return this.api.getFleetFuel(options);
-  }
+  fleetFuel(options?: RequestOptions): Promise<FleetFuelReadings> { return this.api.getFleetFuel(options); }
   quoteFuelRoutes(pilot: string, lanes: readonly RouteRequest[], options?: RequestOptions): Promise<FuelQuoteList> {
     return this.api.quoteFuelRoutes({ pilot, lanes: [...lanes] }, options);
   }
@@ -77,14 +71,11 @@ export class Prayer {
     return next;
   }
   private async loadState(options?: RequestOptions): Promise<StateSnapshot> {
-    const versions = this.stateCache?.versions;
-    const response = await this.api.getState(versions && {
-      fleetVersion: versions.fleet, worldVersion: versions.world, mapVersion: versions.map,
-      resourcesVersion: versions.resources,
-      wildlifeVersion: versions.wildlife, marketsVersion: versions.markets,
-      storageVersion: versions.storage, facilitiesVersion: versions.facilities,
-      observationsVersion: versions.observations, communicationsVersion: versions.communications,
-      factionsVersion: versions.factions, catalogVersion: versions.catalog,
+    const v = this.stateCache?.versions;
+    const response = await this.api.getState(v && {
+      fleetVersion: v.fleet, worldVersion: v.world, mapVersion: v.map, resourcesVersion: v.resources,
+      wildlifeVersion: v.wildlife, marketsVersion: v.markets, storageVersion: v.storage, facilitiesVersion: v.facilities,
+      observationsVersion: v.observations, communicationsVersion: v.communications, factionsVersion: v.factions, catalogVersion: v.catalog,
     }, options);
     const fleet = response.fleet ?? this.stateCache?.fleet;
     let world: WorldState | undefined;
@@ -92,41 +83,39 @@ export class Prayer {
       world = response.world ? applyWorldUpdate(this.stateCache?.world, this.stateCache?.versions.markets, response.world) : this.stateCache?.world;
     } catch (error) {
       if (!(error instanceof PrayerCompatibilityError) || !response.world?.stationMarketDelta) throw error;
-      const recovered = await this.api.getState({}, options);
-      if (!recovered.fleet || !recovered.world || !recovered.catalog) throw error;
-      const recoveredWorld = applyWorldUpdate(undefined, undefined, recovered.world);
-      this.stateCache = deepFreeze({ versions: recovered.versions, fleet: recovered.fleet, world: recoveredWorld, catalog: recovered.catalog });
-      return this.stateCache;
+      const r = await this.api.getState({}, options);
+      if (!r.fleet || !r.world || !r.catalog) throw error;
+      return this.stateCache = deepFreeze({ versions: r.versions, fleet: r.fleet, world: applyWorldUpdate(undefined, undefined, r.world), catalog: r.catalog });
     }
     const catalog = response.catalog ?? this.stateCache?.catalog;
     if (!fleet || !world || !catalog) throw new PrayerCompatibilityError("Prayer API returned an incomplete initial state snapshot");
-    this.stateCache = deepFreeze({ versions: response.versions, fleet, world, catalog });
-    return this.stateCache;
+    return this.stateCache = deepFreeze({ versions: response.versions, fleet, world, catalog });
   }
   async bot(selector: string, options?: RequestOptions): Promise<Bot> {
-    const summary = await recover(()=>this.api.getBot(selector, options), options); return new Bot(this.api, summary, (stateOptions) => this.state(stateOptions));
+    return new Bot(this.api, await recover(() => this.api.getBot(selector, options), options), (o) => this.state(o));
   }
 }
+
+const WORLD_REQUIRED = [
+  "map", "resources", "wildlife", "stationMarkets", "storageByPlayer", "factionStorageByFactionPoi",
+  "facilitiesByPoi", "ownedFacilitiesByPlayer", "ownedFacilitiesByFaction", "stationPassengers",
+  "salvageByPoi", "agentSightings", "chatMessagesBySession", "factionBySession", "updatedAtUtc",
+] as const;
 
 function applyWorldUpdate(previous: WorldState | undefined, previousMarketVersion: number | undefined, update: WorldStateUpdate): WorldState {
   let stationMarkets = update.stationMarkets ?? undefined;
   if (!stationMarkets) {
     if (update.stationMarketDelta) {
+      const { baseVersion, upsert, remove } = update.stationMarketDelta;
       if (!previous) throw new PrayerCompatibilityError("Prayer API returned a market delta without a cached base snapshot");
-      if (update.stationMarketDelta.baseVersion !== previousMarketVersion) {
-        throw new PrayerCompatibilityError(`Prayer API market delta base ${update.stationMarketDelta.baseVersion} does not match cached markets ${previousMarketVersion}`);
-      }
-      stationMarkets = { ...previous.stationMarkets, ...update.stationMarketDelta.upsert };
-      for (const stationId of update.stationMarketDelta.remove) delete stationMarkets[stationId];
-    } else {
-      stationMarkets = previous?.stationMarkets ?? undefined;
-    }
+      if (baseVersion !== previousMarketVersion) throw new PrayerCompatibilityError(`Prayer API market delta base ${baseVersion} does not match cached markets ${previousMarketVersion}`);
+      stationMarkets = { ...previous.stationMarkets, ...upsert };
+      for (const stationId of remove) delete stationMarkets[stationId];
+    } else stationMarkets = previous?.stationMarkets ?? undefined;
   }
   const { stationMarketDelta: _delta, ...world } = update;
   const merged = { ...previous, ...world, stationMarkets };
-  if (!merged.map || !merged.resources || !merged.wildlife || !merged.stationMarkets || !merged.storageByPlayer || !merged.factionStorageByFactionPoi || !merged.facilitiesByPoi || !merged.ownedFacilitiesByPlayer || !merged.ownedFacilitiesByFaction || !merged.stationPassengers || !merged.salvageByPoi || !merged.agentSightings || !merged.chatMessagesBySession || !merged.factionBySession || !merged.updatedAtUtc) {
-    throw new PrayerCompatibilityError("Prayer API returned an incomplete initial world snapshot");
-  }
+  if (WORLD_REQUIRED.some((key) => !merged[key])) throw new PrayerCompatibilityError("Prayer API returned an incomplete initial world snapshot");
   return merged as WorldState;
 }
 
@@ -140,8 +129,8 @@ export class Bot {
   constructor(private readonly api: PrayerApi, public readonly summary: BotSummary, private readonly readState: (options?: RequestOptions) => Promise<StateSnapshot>) {}
   get id(): string { return this.summary.botId; }
   async state(options?: RequestOptions): Promise<FleetEntry> {
-    const fleet = (await this.readState(options)).fleet;
-    const entry = fleet.bots[this.id] ?? Object.values(fleet.bots).find((candidate) => candidate.id === this.id);
+    const bots = (await this.readState(options)).fleet.bots;
+    const entry = bots[this.id] ?? Object.values(bots).find((candidate) => candidate.id === this.id);
     if (!entry) throw new PrayerCompatibilityError(`Bot ${this.id} is missing from the aggregate state snapshot`);
     return entry;
   }
@@ -150,13 +139,12 @@ export class Bot {
   async halt(reason?: string, options?: RequestOptions): Promise<void> { await this.api.haltBot(this.id, reason ? { reason } : undefined, options); }
   async startActions(actions: ActionInput, options: SubmitOptions = {}): Promise<ActionRun> {
     const body = structuredClone({ actions: Array.isArray(actions) ? [...actions] : [actions as Action] });
-    const response = await recover(() => this.api.startActionRun(this.id, body, options), options);
-    return new ActionRun(this.api, response);
+    return new ActionRun(this.api, await recover(() => this.api.startActionRun(this.id, body, options), options));
   }
   /** @deprecated Prefer the explicit `startActions` name. */
   async start(actions: ActionInput, options: SubmitOptions = {}): Promise<ActionRun> { return this.startActions(actions, options); }
   async actionRun(runId: string, options?: RequestOptions): Promise<ActionRun> {
-    return new ActionRun(this.api, await recover(()=>this.api.getActionRun(this.id, runId, options),options));
+    return new ActionRun(this.api, await recover(() => this.api.getActionRun(this.id, runId, options), options));
   }
   async execute(actions: ActionInput, options: ExecuteOptions = {}): Promise<ActionRunResponse> {
     return (await this.startActions(actions, options)).wait(options);
@@ -177,10 +165,9 @@ abstract class Run<T extends ActionRunResponse> {
   get progress() { return this.current.progress; }
   async wait(options: WaitOptions<T> = {}): Promise<T> {
     let previous: string | undefined;
-    let checks=0;
+    let checks = 0;
     while (this.current.status === "running" || (this.progress?.disposition === "reconcile" && (checks < 4 || (options.followRecovery && !!this.progress.transfer)))) {
-      const interval = this.progress?.disposition === "reconcile" ? Math.min(15_000, 250 * 2 ** checks++) : options.pollMs ?? 250;
-      await delay(interval, options.signal);
+      await delay(this.progress?.disposition === "reconcile" ? Math.min(15_000, 250 * 2 ** checks++) : options.pollMs ?? 250, options.signal);
       await recover(() => this.status(options), options);
       const revision = JSON.stringify([this.current.status, this.current.runVersion, this.progress]);
       if (revision !== previous) await options.onStatus?.(this.current);
@@ -190,6 +177,7 @@ abstract class Run<T extends ActionRunResponse> {
   }
   abstract cancel(reason?: string, options?: RequestOptions): Promise<T>;
 }
+
 export class ActionRun extends Run<ActionRunResponse> {
   constructor(api: PrayerApi, snapshot: ActionRunResponse) { super(api, snapshot); }
   get errorMessage(): string | undefined {
@@ -199,17 +187,12 @@ export class ActionRun extends Run<ActionRunResponse> {
   async status(options?: RequestOptions): Promise<ActionRunResponse> { return this.current = await this.api.getActionRun(this.current.botId, this.id, options); }
   async cancel(reason?: string, options?: RequestOptions): Promise<ActionRunResponse> { return this.current = await this.api.cancelActionRun(this.current.botId, this.id, reason ? { reason } : undefined, options); }
 }
+
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(signal?.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }

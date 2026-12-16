@@ -1,7 +1,7 @@
 //! Materialization between kernel actions and executor-ready typed actions.
 
 use prayer_actions::{
-    Action, ActionArg, BuyRequest, CraftRequest, GoTarget, ResolvedAction, SellRequest,
+    Action, ActionArg, BuyRequest, GoTarget, ResolvedAction, SellRequest,
     TransferEndpoint, TransferItem, TransferRequest, TransferSubject,
 };
 use thiserror::Error;
@@ -14,141 +14,65 @@ pub enum ActionBridgeError {
 
 pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeError> {
     let (name, args) = match action {
-        Action::Halt => ("halt".to_owned(), vec![]),
-        Action::Wait { ticks } => ("wait".to_owned(), vec![integer(ticks)?]),
-        Action::Go { destination } => (
-            "go".to_owned(),
-            vec![ActionArg::GoTarget(go_text(destination))],
-        ),
-        Action::DirectGo {
-            poi,
-            systems,
-            reserve,
-            round_trip,
-            dock,
-        } => {
-            if poi.trim().is_empty()
-                || systems.is_empty()
-                || systems.iter().any(|s| s.trim().is_empty())
-                || systems
-                    .iter()
-                    .collect::<std::collections::HashSet<_>>()
-                    .len()
-                    != systems.len()
+        Action::Halt => plain("halt"),
+        Action::Wait { ticks } => typed_one("wait", integer(ticks)?),
+        Action::Go { destination } => typed_one("go", ActionArg::GoTarget(match destination {
+            GoTarget::Identifier(v) | GoTarget::System(v) | GoTarget::Poi(v) => v,
+            GoTarget::Coordinate { x, y } => format!("{x},{y}"),
+        })),
+        Action::DirectGo { poi, systems, reserve, round_trip, dock } => {
+            if poi.trim().is_empty() || systems.is_empty() || systems.iter().any(|s| s.trim().is_empty())
+                || systems.iter().collect::<std::collections::HashSet<_>>().len() != systems.len()
             {
-                return Err(ActionBridgeError::Invalid(
-                    "expected a nonempty simple route".into(),
-                ));
+                return Err(ActionBridgeError::Invalid("expected a nonempty simple route".into()));
             }
-            let mut args = vec![
-                ActionArg::PoiId(poi),
-                integer(reserve)?,
-                ActionArg::Integer(i64::from(round_trip)),
-                ActionArg::Integer(i64::from(dock)),
-            ];
+            let mut args = vec![ActionArg::PoiId(poi), integer(reserve)?, ActionArg::Integer(i64::from(round_trip)), ActionArg::Integer(i64::from(dock))];
             args.extend(systems.into_iter().map(ActionArg::SystemId));
             ("direct_go".into(), args)
         }
-        Action::MineAt { poi, resource } => (
-            "mine_at".into(),
-            vec![ActionArg::ItemId(resource.0), ActionArg::PoiId(poi)],
-        ),
+        Action::MineAt { poi, resource } => ("mine_at".into(), vec![ActionArg::ItemId(resource.0), ActionArg::PoiId(poi)]),
         Action::TransferAt { poi, transfer } => {
             let mut args = transfer_args(transfer)?;
             args.push(ActionArg::PoiId(poi));
             ("transfer_at".into(), args)
         }
-        Action::Dock => ("dock".to_owned(), vec![]),
+        Action::Dock => plain("dock"),
         Action::Undock => plain("undock"),
-        Action::Mine { resource } => (
-            "mine".to_owned(),
-            resource
-                .map(|id| vec![ActionArg::ItemId(id.0)])
-                .unwrap_or_default(),
-        ),
-        Action::Transfer(request) => ("transfer".to_owned(), transfer_args(request)?),
+        Action::Mine { resource } => ("mine".into(), resource.map(|id| vec![ActionArg::ItemId(id.0)]).unwrap_or_default()),
+        Action::Transfer(r) => ("transfer".into(), transfer_args(r)?),
         Action::SetHome => plain("set_home"),
-        Action::Find(request) => ("find".into(), any_args(request.targets)),
+        Action::Find(r) => ("find".into(), any_args(r.targets)),
         Action::Survey => plain("survey"),
         Action::Attack { target_id } => one("attack", target_id),
-        Action::Scan { target } => (
-            "scan".into(),
-            target.map(|v| vec![ActionArg::Any(v)]).unwrap_or_default(),
-        ),
-        Action::Cloak { enabled } => (
-            "cloak".into(),
-            vec![ActionArg::Any(if enabled { "on" } else { "off" }.into())],
-        ),
+        Action::Scan { target } => ("scan".into(), target.map(|v| vec![ActionArg::Any(v)]).unwrap_or_default()),
+        Action::Cloak { enabled } => one("cloak", if enabled { "on" } else { "off" }.into()),
         Action::Hunt { target } => one("hunt", target),
-        Action::PrepayTax { quantity } => ("prepay_tax".into(), vec![integer(quantity)?]),
-        Action::AcceptMission { mission_id } => {
-            typed_one("accept_mission", ActionArg::MissionId(mission_id))
-        }
-        Action::AbandonMission { mission_id } => {
-            typed_one("abandon_mission", ActionArg::MissionId(mission_id))
-        }
-        Action::DeclineMission { template_id } => {
-            typed_one("decline_mission", ActionArg::MissionId(template_id))
-        }
-        Action::CompleteMission { mission_id } => {
-            typed_one("complete_mission", ActionArg::MissionId(mission_id))
-        }
-        Action::LoadPassenger { destination } => {
-            typed_one("load_passenger", ActionArg::PoiId(destination))
-        }
-        Action::UnloadPassenger { name, target } => (
-            "unload_passenger".into(),
-            std::iter::once(ActionArg::Any(name))
-                .chain(target.map(ActionArg::Any))
-                .collect(),
-        ),
-        Action::Buy(request) => ("buy".into(), buy_args(request)?),
-        Action::Sell(request) => ("sell".into(), sell_args(request)?),
+        Action::PrepayTax { quantity } => typed_one("prepay_tax", integer(quantity)?),
+        Action::AcceptMission { mission_id } => typed_one("accept_mission", ActionArg::MissionId(mission_id)),
+        Action::AbandonMission { mission_id } => typed_one("abandon_mission", ActionArg::MissionId(mission_id)),
+        Action::DeclineMission { template_id } => typed_one("decline_mission", ActionArg::MissionId(template_id)),
+        Action::CompleteMission { mission_id } => typed_one("complete_mission", ActionArg::MissionId(mission_id)),
+        Action::LoadPassenger { destination } => typed_one("load_passenger", ActionArg::PoiId(destination)),
+        Action::UnloadPassenger { name, target } => one_plus_opt("unload_passenger", name, target),
+        Action::Buy(r) => ("buy".into(), buy_args(r)?),
+        Action::Sell(r) => ("sell".into(), sell_args(r)?),
         Action::CancelBuy { item } => typed_one("cancel_buy", ActionArg::ItemId(item.0)),
         Action::CancelSell { item } => typed_one("cancel_sell", ActionArg::ItemId(item.0)),
         Action::FactionCreate { name, tag } => ("faction_create".into(), any_args(vec![name, tag])),
         Action::FactionInvite { player } => one("faction_invite", player),
         Action::FactionAcceptInvite { faction } => one("faction_accept_invite", faction),
         Action::FactionKick { player } => one("faction_kick", player),
-        Action::FactionSetRole { player, role } => {
-            ("faction_set_role".into(), any_args(vec![player, role]))
-        }
-        Action::FoundStation {
-            name,
-            public_access,
-        } => (
-            "found_station".into(),
-            any_args(vec![name, public_access.to_string()]),
-        ),
+        Action::FactionSetRole { player, role } => ("faction_set_role".into(), any_args(vec![player, role])),
+        Action::FoundStation { name, public_access } => ("found_station".into(), any_args(vec![name, public_access.to_string()])),
         Action::FacilityBuild { facility_type } => one("facility_build", facility_type),
-        Action::FactionFacilityBuild { facility_type } => {
-            one("faction_facility_build", facility_type)
-        }
-        Action::FacilityUpgrade(request) => (
-            "facility_upgrade".into(),
-            any_args(vec![request.facility_id, request.facility_type]),
-        ),
-        Action::FactionFacilityUpgrade(request) => (
-            "faction_facility_upgrade".into(),
-            any_args(vec![request.facility_id, request.facility_type]),
-        ),
+        Action::FactionFacilityBuild { facility_type } => one("faction_facility_build", facility_type),
+        Action::FacilityUpgrade(r) => ("facility_upgrade".into(), any_args(vec![r.facility_id, r.facility_type])),
+        Action::FactionFacilityUpgrade(r) => ("faction_facility_upgrade".into(), any_args(vec![r.facility_id, r.facility_type])),
         Action::FacilityDismantle { facility_id } => one("facility_dismantle", facility_id),
-        Action::FactionFacilityDismantle { facility_id } => {
-            one("faction_facility_dismantle", facility_id)
-        }
+        Action::FactionFacilityDismantle { facility_id } => one("faction_facility_dismantle", facility_id),
         Action::FacilityRepair { facility_id } => one("facility_repair", facility_id),
-        Action::FacilitySetAccess(request) => (
-            "facility_set_access".into(),
-            any_args(vec![request.facility_id, request.access]),
-        ),
-        Action::FacilitySetOutputPrice(request) => (
-            "facility_set_output_price".into(),
-            vec![
-                ActionArg::Any(request.facility_id),
-                ActionArg::ItemId(request.item.0),
-                integer(request.price)?,
-            ],
-        ),
+        Action::FacilitySetAccess(r) => ("facility_set_access".into(), any_args(vec![r.facility_id, r.access])),
+        Action::FacilitySetOutputPrice(r) => ("facility_set_output_price".into(), vec![ActionArg::Any(r.facility_id), ActionArg::ItemId(r.item.0), integer(r.price)?]),
         ref intent @ (Action::AcceptShipment(_) | Action::DeliverShipment(_)) => {
             let valid = |id: &str| !id.is_empty() && id.trim() == id;
             let name = match intent {
@@ -161,102 +85,42 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
             };
             one(name, serde_json::to_string(intent).map_err(|e| ActionBridgeError::Invalid(e.to_string()))?)
         }
-        Action::FacilityJobAdd(request) => {
-            if request.facility_id.trim().is_empty()
-                || request.recipe_id.trim().is_empty()
-                || matches!(request.recipe_id.trim(), "pack_package" | "unpack_package")
-                || [&request.source, &request.deliver_to]
-                    .into_iter()
-                    .flatten()
-                    .any(|s| s.trim().is_empty())
+        Action::FacilityJobAdd(r) => {
+            if r.facility_id.trim().is_empty() || r.recipe_id.trim().is_empty()
+                || matches!(r.recipe_id.trim(), "pack_package" | "unpack_package")
+                || [&r.source, &r.deliver_to].into_iter().flatten().any(|s| s.trim().is_empty())
             {
-                return Err(ActionBridgeError::Invalid(
-                    "facility_job_add requires a facility ID, ordinary recipe ID and nonblank routes".into(),
-                ));
+                return Err(ActionBridgeError::Invalid("facility_job_add requires a facility ID, ordinary recipe ID and nonblank routes".into()));
             }
-            one(
-                "facility_job_add",
-                serde_json::to_string(&request)
-                    .map_err(|e| ActionBridgeError::Invalid(e.to_string()))?,
-            )
+            one("facility_job_add", serde_json::to_string(&r).map_err(|e| ActionBridgeError::Invalid(e.to_string()))?)
         }
-        Action::FacilitySetName(request) => (
-            "facility_set_name".into(),
-            any_args(vec![request.facility_id, request.custom_name]),
-        ),
-        Action::UseItem { item, quantity } => (
-            "use_item".into(),
-            vec![ActionArg::ItemId(item.0), integer(quantity)?],
-        ),
-        Action::Repair(request) => ("repair".into(), service_args(request)?),
+        Action::FacilitySetName(r) => ("facility_set_name".into(), any_args(vec![r.facility_id, r.custom_name])),
+        Action::UseItem { item, quantity } => ("use_item".into(), vec![ActionArg::ItemId(item.0), integer(quantity)?]),
+        Action::Repair(r) => ("repair".into(), service_args(r)?),
         Action::RepairModule { module } => typed_one("repair_module", ActionArg::ModuleId(module)),
-        Action::Recycle(request) => (
-            "recycle".into(),
-            routed_job_args(
-                request.recipe_id,
-                request.quantity,
-                request.source,
-                request.destination,
-                request.facility_id,
-                None,
-            )?,
-        ),
-        Action::Refuel(request) => ("refuel".into(), service_args(request)?),
+        Action::Recycle(r) => ("recycle".into(), routed_job_args(r.recipe_id, r.quantity, r.source, r.destination, r.facility_id, None)?),
+        Action::Refuel(r) => ("refuel".into(), service_args(r)?),
         Action::SelfDestruct => plain("self_destruct"),
         Action::SwitchShip { ship } => typed_one("switch_ship", ActionArg::ShipId(ship)),
         Action::RenameShip { name } => one("rename_ship", name),
         Action::InstallMod { module } => typed_one("install_mod", ActionArg::ModuleId(module)),
         Action::UninstallMod { module } => typed_one("uninstall_mod", ActionArg::ModuleId(module)),
         Action::BuyShip { listing } => typed_one("buy_ship", ActionArg::ListingId(listing)),
-        Action::BuyListedShip { listing } => {
-            typed_one("buy_listed_ship", ActionArg::ListingId(listing))
-        }
-        Action::CommissionShip(request) => {
-            let mut args = vec![ActionArg::Any(request.ship_class)];
-            if request.provide_materials {
-                args.push(ActionArg::Any("materials".into()));
-            }
-            ("commission_ship".into(), args)
-        }
+        Action::BuyListedShip { listing } => typed_one("buy_listed_ship", ActionArg::ListingId(listing)),
+        Action::CommissionShip(r) => one_plus_opt("commission_ship", r.ship_class, r.provide_materials.then(|| "materials".into())),
         Action::SellShip { ship } => typed_one("sell_ship", ActionArg::ShipId(ship)),
         Action::ScrapShip { ship } => typed_one("scrap_ship", ActionArg::ShipId(ship)),
-        Action::ListShipForSale { ship, price } => (
-            "list_ship_for_sale".into(),
-            vec![ActionArg::ShipId(ship), integer(price)?],
-        ),
+        Action::ListShipForSale { ship, price } => ("list_ship_for_sale".into(), vec![ActionArg::ShipId(ship), integer(price)?]),
         Action::RefitShip => plain("refit_ship"),
         Action::CancelCommission { commission_id } => one("cancel_commission", commission_id),
-        Action::SupplyCommission {
-            commission_id,
-            item,
-            quantity,
-        } => (
-            "supply_commission".into(),
-            vec![
-                ActionArg::Any(commission_id),
-                ActionArg::ItemId(item.0),
-                integer(quantity)?,
-            ],
-        ),
+        Action::SupplyCommission { commission_id, item, quantity } => ("supply_commission".into(), vec![ActionArg::Any(commission_id), ActionArg::ItemId(item.0), integer(quantity)?]),
         Action::CancelShipListing { listing_id } => one("cancel_ship_listing", listing_id),
-        Action::PlaceShipBuyOrder { ship_class, price } => (
-            "place_ship_buy_order".into(),
-            vec![ActionArg::Any(ship_class), integer(price)?],
-        ),
+        Action::PlaceShipBuyOrder { ship_class, price } => ("place_ship_buy_order".into(), vec![ActionArg::Any(ship_class), integer(price)?]),
         Action::CancelShipBuyOrder { order_id } => one("cancel_ship_buy_order", order_id),
-        Action::SellShipToOrder { order_id, ship_id } => (
-            "sell_ship_to_order".into(),
-            vec![ActionArg::Any(order_id), ActionArg::ShipId(ship_id)],
-        ),
+        Action::SellShipToOrder { order_id, ship_id } => ("sell_ship_to_order".into(), vec![ActionArg::Any(order_id), ActionArg::ShipId(ship_id)]),
         Action::CancelOrder { order_id } => one("cancel_order", order_id),
-        Action::ModifyOrder {
-            order_id,
-            price_each,
-        } => (
-            "modify_order".into(),
-            vec![ActionArg::Any(order_id), integer(price_each)?],
-        ),
-        Action::Craft(request) => ("craft".to_owned(), craft_args(request)?),
+        Action::ModifyOrder { order_id, price_each } => ("modify_order".into(), vec![ActionArg::Any(order_id), integer(price_each)?]),
+        Action::Craft(r) => ("craft".into(), routed_job_args(r.recipe_id, r.quantity, r.source, r.destination, r.facility_id, r.preset)?),
         Action::CancelCraftJob { job_id } => one("cancel_craft_job", job_id),
         Action::SalvageWreck { wreck_id } => one("salvage_wreck", wreck_id),
         Action::TowWreck { wreck_id } => one("tow_wreck", wreck_id),
@@ -264,210 +128,109 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
         Action::SellWreck => plain("sell_wreck"),
         Action::ReleaseWreck => plain("release_wreck"),
         Action::InsureShip { ticks: None } => plain("insure_ship"),
-        Action::InsureShip { .. } => {
-            return Err(ActionBridgeError::Invalid(
-                "SpaceMolt sets the insurance term. Omit ticks to purchase insurance.".into(),
-            ))
-        }
+        Action::InsureShip { .. } => return Err(ActionBridgeError::Invalid("SpaceMolt sets the insurance term. Omit ticks to purchase insurance.".into())),
         Action::PayBounty { empire_id } => one("pay_bounty", empire_id),
         Action::InteractPoi => plain("interact_poi"),
         Action::CitizenshipApply { empire_id } => one("citizenship_apply", empire_id),
         Action::CitizenshipWithdraw { empire_id } => one("citizenship_withdraw", empire_id),
         Action::CitizenshipRenounce { empire_id } => one("citizenship_renounce", empire_id),
-        Action::TradeOffer(request) => {
-            let encoded = serde_json::to_string(&request)
-                .map_err(|e| ActionBridgeError::Invalid(e.to_string()))?;
-            ("trade_offer".into(), vec![ActionArg::Any(encoded)])
-        }
+        Action::TradeOffer(r) => one("trade_offer", serde_json::to_string(&r).map_err(|e| ActionBridgeError::Invalid(e.to_string()))?),
         Action::TradeAccept { trade_id } => one("trade_accept", trade_id),
         Action::FactionLeave => plain("faction_leave"),
         Action::FactionWithdrawInvite { player } => one("faction_withdraw_invite", player),
         Action::FactionProposeAlly { faction } => one("faction_propose_ally", faction),
         Action::FactionAcceptAlly { faction } => one("faction_accept_ally", faction),
         Action::FactionRemoveAlly { faction } => one("faction_remove_ally", faction),
-        Action::FactionDeclareWar { faction, reason } => (
-            "faction_declare_war".into(),
-            std::iter::once(ActionArg::Any(faction))
-                .chain(reason.map(ActionArg::Any))
-                .collect(),
-        ),
-        Action::FactionProposePeace { faction, message } => (
-            "faction_propose_peace".into(),
-            std::iter::once(ActionArg::Any(faction))
-                .chain(message.map(ActionArg::Any))
-                .collect(),
-        ),
+        Action::FactionDeclareWar { faction, reason } => one_plus_opt("faction_declare_war", faction, reason),
+        Action::FactionProposePeace { faction, message } => one_plus_opt("faction_propose_peace", faction, message),
         Action::FactionAcceptPeace { faction } => one("faction_accept_peace", faction),
         Action::FactionSetEnemy { faction } => one("faction_set_enemy", faction),
         Action::FactionRemoveEnemy { faction } => one("faction_remove_enemy", faction),
-        Action::FactionPrepayTax { quantity } => {
-            ("faction_prepay_tax".into(), vec![integer(quantity)?])
-        }
+        Action::FactionPrepayTax { quantity } => typed_one("faction_prepay_tax", integer(quantity)?),
         Action::FactionCancelMission { mission_id } => one("faction_cancel_mission", mission_id),
         Action::Espionage => plain("espionage"),
         Action::ScanPoi { poi_id } => one("scan_poi", poi_id),
-        Action::DistressSignal { distress_type } => (
-            "distress_signal".into(),
-            distress_type
-                .map(|v| vec![ActionArg::Any(v)])
-                .unwrap_or_default(),
-        ),
-        Action::Say(request) => {
-            let mut args = any_args(vec![request.content, request.channel]);
-            if let Some(target) = request.target {
-                args.push(ActionArg::Any(target));
-            }
+        Action::DistressSignal { distress_type } => ("distress_signal".into(), distress_type.map(|v| vec![ActionArg::Any(v)]).unwrap_or_default()),
+        Action::Say(r) => {
+            let mut args = any_args(vec![r.content, r.channel]);
+            if let Some(target) = r.target { args.push(ActionArg::Any(target)); }
             ("say".into(), args)
         }
     };
-    Ok(ResolvedAction {
-        action: name,
-        args,
-        source_line: None,
-    })
+    Ok(ResolvedAction { action: name, args, source_line: None })
 }
 
-fn plain(name: &str) -> (String, Vec<ActionArg>) {
-    (name.into(), vec![])
-}
-fn service_args(
-    request: prayer_actions::ServiceTransferRequest,
-) -> Result<Vec<ActionArg>, ActionBridgeError> {
-    let mut args = Vec::new();
-    if let Some(target) = request.target {
-        args.push(ActionArg::Any(target));
-    }
-    if let Some(item) = request.item {
-        args.push(ActionArg::ItemId(item.0));
-    }
-    if let Some(quantity) = request.quantity {
-        args.push(integer(quantity)?);
-    }
-    Ok(args)
-}
-fn one(name: &str, value: String) -> (String, Vec<ActionArg>) {
-    typed_one(name, ActionArg::Any(value))
-}
-fn typed_one(name: &str, value: ActionArg) -> (String, Vec<ActionArg>) {
-    (name.into(), vec![value])
-}
-fn any_args(values: Vec<String>) -> Vec<ActionArg> {
-    values.into_iter().map(ActionArg::Any).collect()
+fn plain(name: &str) -> (String, Vec<ActionArg>) { (name.into(), vec![]) }
+fn one(name: &str, value: String) -> (String, Vec<ActionArg>) { typed_one(name, ActionArg::Any(value)) }
+fn typed_one(name: &str, value: ActionArg) -> (String, Vec<ActionArg>) { (name.into(), vec![value]) }
+fn any_args(values: Vec<String>) -> Vec<ActionArg> { values.into_iter().map(ActionArg::Any).collect() }
+fn one_plus_opt(name: &str, first: String, second: Option<String>) -> (String, Vec<ActionArg>) {
+    (name.into(), std::iter::once(ActionArg::Any(first)).chain(second.map(ActionArg::Any)).collect())
 }
 
 fn integer(value: u64) -> Result<ActionArg, ActionBridgeError> {
-    i64::try_from(value)
-        .map(ActionArg::Integer)
+    i64::try_from(value).map(ActionArg::Integer)
         .map_err(|_| ActionBridgeError::Invalid(format!("integer {value} exceeds runtime range")))
 }
 
-fn go_text(target: GoTarget) -> String {
-    match target {
-        GoTarget::Identifier(value) | GoTarget::System(value) | GoTarget::Poi(value) => value,
-        GoTarget::Coordinate { x, y } => format!("{x},{y}"),
-    }
-}
-
-fn buy_args(request: BuyRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
-    let mut args = vec![
-        ActionArg::ItemId(request.item.0),
-        integer(request.quantity)?,
-    ];
-    if let Some(price) = request.max_price {
-        args.push(integer(price)?);
-    }
-    if request.place_order {
-        args.push(ActionArg::Any("order".into()));
-    }
-    if let Some(destination) = request.deliver_to {
-        args.push(ActionArg::Any(format!("deliver_to={destination}")));
-    }
-    Ok(args)
-}
-
-fn sell_args(request: SellRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
+fn service_args(r: prayer_actions::ServiceTransferRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
     let mut args = Vec::new();
-    if let Some(item) = request.item {
-        args.push(ActionArg::ItemId(item.0));
-    }
-    if let Some(quantity) = request.quantity {
-        args.push(integer(quantity)?);
-    }
-    if let Some(price) = request.min_price {
-        args.push(integer(price)?);
-    }
-    if request.place_order {
-        args.push(ActionArg::Any("order".into()));
-    }
+    if let Some(target) = r.target { args.push(ActionArg::Any(target)); }
+    if let Some(item) = r.item { args.push(ActionArg::ItemId(item.0)); }
+    if let Some(qty) = r.quantity { args.push(integer(qty)?); }
     Ok(args)
 }
 
-fn craft_args(request: CraftRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
-    routed_job_args(
-        request.recipe_id,
-        request.quantity,
-        request.source,
-        request.destination,
-        request.facility_id,
-        request.preset,
-    )
+fn buy_args(r: BuyRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
+    let mut args = vec![ActionArg::ItemId(r.item.0), integer(r.quantity)?];
+    if let Some(price) = r.max_price { args.push(integer(price)?); }
+    if r.place_order { args.push(ActionArg::Any("order".into())); }
+    if let Some(dest) = r.deliver_to { args.push(ActionArg::Any(format!("deliver_to={dest}"))); }
+    Ok(args)
+}
+
+fn sell_args(r: SellRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
+    let mut args = Vec::new();
+    if let Some(item) = r.item { args.push(ActionArg::ItemId(item.0)); }
+    if let Some(qty) = r.quantity { args.push(integer(qty)?); }
+    if let Some(price) = r.min_price { args.push(integer(price)?); }
+    if r.place_order { args.push(ActionArg::Any("order".into())); }
+    Ok(args)
 }
 
 fn routed_job_args(
-    recipe_id: String,
-    quantity: u64,
-    source: Option<String>,
-    destination: Option<String>,
-    facility_id: Option<String>,
-    preset: Option<String>,
+    recipe_id: String, quantity: u64, source: Option<String>,
+    destination: Option<String>, facility_id: Option<String>, preset: Option<String>,
 ) -> Result<Vec<ActionArg>, ActionBridgeError> {
     let mut args = vec![ActionArg::RecipeId(recipe_id), integer(quantity)?];
-    if let Some(value) = destination {
-        args.push(ActionArg::Any(format!("deliver_to={value}")));
-    }
-    if let Some(value) = source {
-        args.push(ActionArg::Any(format!("source={value}")));
-    }
-    if let Some(value) = facility_id {
-        args.push(ActionArg::Any(format!("facility_id={value}")));
-    }
-    if let Some(value) = preset {
-        args.push(ActionArg::Any(format!("preset={value}")));
+    for (k, v) in [("deliver_to", destination), ("source", source), ("facility_id", facility_id), ("preset", preset)] {
+        if let Some(val) = v { args.push(ActionArg::Any(format!("{k}={val}"))); }
     }
     Ok(args)
 }
 
-fn transfer_args(request: TransferRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
-    let mut args = match request.subject {
+fn transfer_args(r: TransferRequest) -> Result<Vec<ActionArg>, ActionBridgeError> {
+    let mut args = match r.subject {
         TransferSubject::AllCargo => vec![ActionArg::Any("all".into())],
-        TransferSubject::Credits { quantity } => {
-            vec![ActionArg::Any("credits".into()), integer(quantity)?]
-        }
+        TransferSubject::Credits { quantity } => vec![ActionArg::Any("credits".into()), integer(quantity)?],
         TransferSubject::Item { id, quantity } => vec![
             ActionArg::Any("item".into()),
             ActionArg::ItemId(id.0),
-            quantity
-                .map(integer)
-                .transpose()?
-                .unwrap_or_else(|| ActionArg::Any("all".into())),
+            quantity.map(integer).transpose()?.unwrap_or_else(|| ActionArg::Any("all".into())),
         ],
-        TransferSubject::Ship { id } => {
-            vec![ActionArg::Any("ship".into()), ActionArg::ShipId(id)]
-        }
-        TransferSubject::Module { id } => {
-            vec![ActionArg::Any("module".into()), ActionArg::ModuleId(id)]
-        }
+        TransferSubject::Ship { id } => vec![ActionArg::Any("ship".into()), ActionArg::ShipId(id)],
+        TransferSubject::Module { id } => vec![ActionArg::Any("module".into()), ActionArg::ModuleId(id)],
         TransferSubject::Items { items } => {
-            let mut values = vec![ActionArg::Any("items".into()), integer(items.len() as u64)?];
+            let mut vals = vec![ActionArg::Any("items".into()), integer(items.len() as u64)?];
             for TransferItem { id, quantity } in items {
-                values.push(ActionArg::ItemId(id.0));
-                values.push(integer(quantity)?);
+                vals.push(ActionArg::ItemId(id.0));
+                vals.push(integer(quantity)?);
             }
-            values
+            vals
         }
     };
-    args.push(ActionArg::Any(endpoint_text(request.from)));
-    args.push(ActionArg::Any(endpoint_text(request.to)));
+    args.push(ActionArg::Any(endpoint_text(r.from)));
+    args.push(ActionArg::Any(endpoint_text(r.to)));
     Ok(args)
 }
 

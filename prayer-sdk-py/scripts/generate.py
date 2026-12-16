@@ -100,9 +100,8 @@ def model_source(spec: dict[str, Any]) -> str:
         "        values = handler.generate_schema(args[1])",
         "        return core_schema.no_info_after_validator_function(cls, core_schema.dict_schema(core_schema.str_schema(), values))",
         "",
-        "class WireModel(BaseModel):",
-        "    model_config = ConfigDict(populate_by_name=True, frozen=True, extra='forbid')",
-        "",
+        "class WireModel(BaseModel): model_config = ConfigDict(populate_by_name=True, frozen=True, extra='forbid')",
+        "class FrozenRoot(RootModel[V], Generic[V]): model_config = ConfigDict(frozen=True)",
     ]
     schemas = spec["components"]["schemas"]
 
@@ -116,10 +115,8 @@ def model_source(spec: dict[str, Any]) -> str:
                 nested_name = class_name + "".join(part.title() for part in snake(wire).rstrip("_").split("_"))
                 emit_object(nested_name, prop)
                 nested[wire] = nested_name
-        lines.append(f"class {class_name}(WireModel):")
         required = set(schema.get("required", []))
-        if not properties:
-            lines.append("    pass")
+        fields = []
         for wire, prop in properties.items():
             attr = snake(wire)
             annotation = nested.get(wire, py_type(prop if isinstance(prop, dict) else None))
@@ -127,8 +124,8 @@ def model_source(spec: dict[str, Any]) -> str:
             if wire not in required and "None" not in annotation:
                 annotation += " | None"
             alias = f", alias={wire!r}" if attr != wire else ""
-            lines.append(f"    {attr}: {annotation} = Field({default}{alias})")
-        lines.append("")
+            fields.append(f"{attr}: {annotation} = Field({default}{alias})")
+        lines.append(f"class {class_name}(WireModel): {'; '.join(fields) or 'pass'}")
 
     for name, schema in schemas.items():
         properties = schema.get("properties")
@@ -143,13 +140,10 @@ def model_source(spec: dict[str, Any]) -> str:
                 variant_name = f"{name}Variant{index}"
                 emit_object(variant_name, variant)
                 variants.append(variant_name)
-            lines.extend([
-                f"class {name}(RootModel[{(' | '.join(variants))!r}]):",
-                "    model_config = ConfigDict(frozen=True)", "",
-            ])
+            lines.append(f"class {name}(FrozenRoot[{(' | '.join(variants))!r}]): pass")
         else:
-            lines.extend([f"class {name}(RootModel[{py_type(schema)!r}]):", "    model_config = ConfigDict(frozen=True)", "",])
-    lines.extend([f"{name}.model_rebuild()" for name in schemas])
+            lines.append(f"class {name}(FrozenRoot[{py_type(schema)!r}]): pass")
+    lines.append(f"for _m in ({', '.join(schemas)}): _m.model_rebuild()")
     return "\n".join(lines) + "\n"
 
 

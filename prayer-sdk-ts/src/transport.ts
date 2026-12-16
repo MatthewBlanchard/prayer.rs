@@ -6,27 +6,24 @@ export interface TransportOptions { startupTimeoutMs?: number; baseUrl: string; 
 
 export class Transport {
   private readonly fetcher: typeof globalThis.fetch;
-  constructor(private readonly options: TransportOptions) {
-    this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
-  }
+  constructor(private readonly options: TransportOptions) { this.fetcher = options.fetch ?? globalThis.fetch.bind(globalThis); }
   async request<T>(path: string, init: RequestInit = {}, options: RequestOptions = {}): Promise<T> {
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? this.options.timeoutMs ?? 30_000);
+    const timeoutMs = options.timeoutMs ?? this.options.timeoutMs ?? 30_000;
+    const timeout = AbortSignal.timeout(timeoutMs);
     const callerSignal = options.signal ?? this.options.signal;
     const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
     const headers = new Headers(this.options.headers);
     headers.set("accept", "application/json");
     if (init.body) headers.set("content-type", "application/json");
     if (this.options.token) headers.set("authorization", `Bearer ${this.options.token}`);
-    if (init.headers) new Headers(init.headers).forEach((value, key) => {
-      headers.set(key, value);
-    });
+    if (init.headers) new Headers(init.headers).forEach((v, k) => headers.set(k, v));
+    const base = this.options.baseUrl.endsWith("/") ? this.options.baseUrl : `${this.options.baseUrl}/`;
     let response: Response;
-    try { response = await this.fetcher(new URL(path, normalizedBase(this.options.baseUrl)), { ...init, headers, signal }); }
+    try { response = await this.fetcher(new URL(path, base), { ...init, headers, signal }); }
     catch (error) {
       if (callerSignal?.aborted) throw new PrayerAbortError(callerSignal.reason ?? error);
-      if (timeout.aborted) throw new PrayerTimeoutError(options.timeoutMs ?? this.options.timeoutMs ?? 30_000, error);
-      const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
-      throw new PrayerConnectionError(`Prayer API ${init.method ?? "GET"} ${path} failed${detail}`, error);
+      if (timeout.aborted) throw new PrayerTimeoutError(timeoutMs, error);
+      throw new PrayerConnectionError(`Prayer API ${init.method ?? "GET"} ${path} failed${error instanceof Error && error.message ? `: ${error.message}` : ""}`, error);
     }
     if (response.status === 204) return undefined as T;
     const body = await response.json().catch(() => undefined) as T | ErrorEnvelope | undefined;
@@ -39,4 +36,3 @@ export class Transport {
     return body as T;
   }
 }
-function normalizedBase(value: string): string { return value.endsWith("/") ? value : `${value}/`; }

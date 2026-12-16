@@ -4,7 +4,6 @@
 
 include!(concat!(env!("OUT_DIR"), "/types.gen.rs"));
 
-/// Hazard reported by a faction POI reading.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct IntelHazard {
     #[serde(rename = "type")]
@@ -22,76 +21,34 @@ fn hazard_severity<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u8, D::Err
 }
 
 impl CatalogDumpItemsItem {
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Item(item) => &item.id,
-            Self::Module(module) => &module.id,
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Item(item) => &item.name,
-            Self::Module(module) => &module.name,
-        }
-    }
-
-    pub fn cargo_size(&self) -> Option<i64> {
-        match self {
-            Self::Item(item) => Some(item.size),
-            Self::Module(module) => Some(module.size),
-        }
-    }
-
-    pub fn module_type(&self) -> Option<&str> {
-        match self {
-            Self::Item(_) => None,
-            Self::Module(module) => Some(&module.type_),
-        }
-    }
+    pub fn id(&self) -> &str { match self { Self::Item(v) => &v.id, Self::Module(v) => &v.id } }
+    pub fn name(&self) -> &str { match self { Self::Item(v) => &v.name, Self::Module(v) => &v.name } }
+    pub fn cargo_size(&self) -> Option<i64> { match self { Self::Item(v) => Some(v.size), Self::Module(v) => Some(v.size) } }
+    pub fn module_type(&self) -> Option<&str> { match self { Self::Item(_) => None, Self::Module(v) => Some(&v.type_) } }
 }
 
 impl CatalogResponseItemsItem {
-    /// Stable catalog identifier shared by every generated catalog variant.
     pub fn id(&self) -> &str {
         match self {
-            Self::Item(value) => &value.id,
-            Self::Module(value) => &value.id,
-            Self::ShipClass(value) => &value.id,
-            Self::MobileBaseShipClass(value) => &value.id,
-            Self::Skill(value) => &value.id,
-            Self::CatalogRecipe(value) => &value.id,
-            Self::FacilityDefinition(value) => &value.id,
+            Self::Item(v) => &v.id, Self::Module(v) => &v.id, Self::ShipClass(v) => &v.id,
+            Self::MobileBaseShipClass(v) => &v.id, Self::Skill(v) => &v.id,
+            Self::CatalogRecipe(v) => &v.id, Self::FacilityDefinition(v) => &v.id,
         }
     }
 
-    /// Display name shared by every generated catalog variant.
     pub fn name(&self) -> &str {
         match self {
-            Self::Item(value) => &value.name,
-            Self::Module(value) => &value.name,
-            Self::ShipClass(value) => &value.name,
-            Self::MobileBaseShipClass(value) => &value.name,
-            Self::Skill(value) => &value.name,
-            Self::CatalogRecipe(value) => &value.name,
-            Self::FacilityDefinition(value) => &value.name,
+            Self::Item(v) => &v.name, Self::Module(v) => &v.name, Self::ShipClass(v) => &v.name,
+            Self::MobileBaseShipClass(v) => &v.name, Self::Skill(v) => &v.name,
+            Self::CatalogRecipe(v) => &v.name, Self::FacilityDefinition(v) => &v.name,
         }
     }
 
-    /// Cargo size for item/module variants that occupy cargo space.
     pub fn cargo_size(&self) -> Option<i64> {
-        match self {
-            Self::Item(value) => Some(value.size),
-            Self::Module(value) => Some(value.size),
-            _ => None,
-        }
+        match self { Self::Item(v) => Some(v.size), Self::Module(v) => Some(v.size), _ => None }
     }
 
-    /// Module slot family for module catalog variants.
     pub fn module_type(&self) -> Option<&str> {
-        match self {
-            Self::Module(value) => Some(&value.type_),
-            _ => None,
-        }
+        match self { Self::Module(v) => Some(&v.type_), _ => None }
     }
 }

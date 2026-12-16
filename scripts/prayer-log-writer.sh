@@ -6,50 +6,25 @@ if [[ $# -ne 3 ]]; then
   exit 2
 fi
 
-RUN_LOG_DIR="$1"
-SERVICE_NAME="$2"
-LATEST_LOG_DIR="$3"
-MAX_FILE_MB="${PRAYER_LOG_MAX_FILE_MB:-25}"
-MAX_FILE_BYTES=$((MAX_FILE_MB * 1024 * 1024))
-
-mkdir -p "$RUN_LOG_DIR" "$LATEST_LOG_DIR"
-
+RUN_LOG_DIR="$1" SERVICE_NAME="$2" LATEST_LOG_DIR="$3"
+MAX_FILE_BYTES=$(( ${PRAYER_LOG_MAX_FILE_MB:-25} * 1024 * 1024 ))
 ACTIVE_LOG="$RUN_LOG_DIR/${SERVICE_NAME}.log"
 LATEST_LINK="$LATEST_LOG_DIR/${SERVICE_NAME}.log"
 ROTATE_INDEX=0
 
+mkdir -p "$RUN_LOG_DIR" "$LATEST_LOG_DIR"
 : >"$ACTIVE_LOG"
 ln -sfn "$ACTIVE_LOG" "$LATEST_LINK"
 
-log_size() {
-  if [[ -f "$ACTIVE_LOG" ]]; then
-    wc -c <"$ACTIVE_LOG"
-  else
-    echo 0
-  fi
-}
-
-rotate_if_needed() {
-  local size
-  size="$(log_size)"
-  if (( size < MAX_FILE_BYTES )); then
-    return 0
-  fi
-
-  local stamp rotated
-  stamp="$(date +%Y-%m-%d_%H-%M-%S)"
-  ROTATE_INDEX=$((ROTATE_INDEX + 1))
-  rotated="$RUN_LOG_DIR/${SERVICE_NAME}.${stamp}.${ROTATE_INDEX}.log"
-  mv "$ACTIVE_LOG" "$rotated"
-  : >"$ACTIVE_LOG"
-  ln -sfn "$ACTIVE_LOG" "$LATEST_LINK"
-
-  if command -v gzip >/dev/null 2>&1; then
-    gzip -f "$rotated" &
-  fi
-}
-
 while IFS= read -r line || [[ -n "$line" ]]; do
   printf '%s\n' "$line" >>"$ACTIVE_LOG"
-  rotate_if_needed
+  size=$([[ -f "$ACTIVE_LOG" ]] && wc -c <"$ACTIVE_LOG" || echo 0)
+  if (( size >= MAX_FILE_BYTES )); then
+    ROTATE_INDEX=$((ROTATE_INDEX + 1))
+    rotated="$RUN_LOG_DIR/${SERVICE_NAME}.$(date +%Y-%m-%d_%H-%M-%S).${ROTATE_INDEX}.log"
+    mv "$ACTIVE_LOG" "$rotated"
+    : >"$ACTIVE_LOG"
+    ln -sfn "$ACTIVE_LOG" "$LATEST_LINK"
+    command -v gzip >/dev/null 2>&1 && gzip -f "$rotated" &
+  fi
 done

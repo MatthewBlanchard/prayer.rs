@@ -1,48 +1,31 @@
 import type { Action } from "./generated/types.js";
 import type { GoTarget } from "./conveniences.js";
+
 export const undock = (): Action => ({ type: "undock" });
 export const dock = (): Action => ({ type: "dock" });
 export const wait = (ticks: number): Action => ({ type: "wait", request: { ticks } });
-export const go = (target: { poi: string } | { system: string } | GoTarget): Action => {
-  const destination: GoTarget = "poi" in target
-    ? { kind: "poi", value: target.poi }
-    : "system" in target
-      ? { kind: "system", value: target.system }
-      : target;
-  return { type: "go", request: { destination } };
-};
+export const go = (target: { poi: string } | { system: string } | GoTarget): Action => ({
+  type: "go",
+  request: { destination: "poi" in target ? { kind: "poi", value: target.poi } : "system" in target ? { kind: "system", value: target.system } : target },
+});
 
 type ActionType = Action["type"];
-type RequestFor<T extends ActionType> = Action extends infer A
-  ? A extends { type: infer K; request: infer R }
-    ? T extends K ? R : never
-    : never
-  : never;
+type RequestFor<T extends ActionType> = Action extends infer A ? A extends { type: infer K; request: infer R } ? T extends K ? R : never : never : never;
 type RequestActionType = { [T in ActionType]: [RequestFor<T>] extends [never] ? never : T }[ActionType];
 type UnitActionType = Exclude<ActionType, RequestActionType>;
 type FullyNullableRequestActionType = "mine" | "scan" | "repair" | "refuel" | "distress_signal";
 
-/**
- * Canonical empty requests for commands whose payload fields are all nullable.
- * The mapped type makes this registry exhaustive: adding or changing one of
- * these requests in the generated Action union fails compilation here.
- */
 const nullableRequestDefaults = {
-  mine: { resource: null },
-  scan: { target: null },
-  repair: { target: null, quantity: null, item: null },
-  refuel: { target: null, quantity: null, item: null },
+  mine: { resource: null }, scan: { target: null },
+  repair: { target: null, quantity: null, item: null }, refuel: { target: null, quantity: null, item: null },
   distress_signal: { distress_type: null },
 } satisfies Record<FullyNullableRequestActionType, Record<string, unknown>>;
 
 const nullableRequested = <T extends FullyNullableRequestActionType>(type: T) =>
-  (request: Partial<RequestFor<T>> = {}): Action => {
-    const normalized: Record<string, unknown> = { ...nullableRequestDefaults[type] };
-    for (const [field, value] of Object.entries(request)) {
-      if (value !== undefined) normalized[field] = value;
-    }
-    return action(type, normalized as RequestFor<T>);
-  };
+  (request: Partial<RequestFor<T>> = {}): Action => action(type, {
+    ...nullableRequestDefaults[type],
+    ...Object.fromEntries(Object.entries(request).filter(([, v]) => v !== undefined)),
+  } as unknown as RequestFor<T>);
 
 export const mine = (resource?: string): Action => action("mine", { resource: resource ?? null });
 
@@ -60,20 +43,17 @@ const unit = <T extends UnitActionType>(type: T) => (): Action => action(type);
 export const actions = {
   undock, dock, wait, mine, go,
   directGo: requested("direct_go"), mineAt: requested("mine_at"), transferAt: requested("transfer_at"),
-  interactPoi: unit("interact_poi"), payBounty: requested("pay_bounty"),
-  halt: unit("halt"),
+  interactPoi: unit("interact_poi"), payBounty: requested("pay_bounty"), halt: unit("halt"),
   transfer: requested("transfer"), setHome: unit("set_home"), find: requested("find"), survey: unit("survey"),
   attack: requested("attack"), scan: nullableRequested("scan"), cloak: requested("cloak"), hunt: requested("hunt"), prepayTax: requested("prepay_tax"),
   acceptMission: requested("accept_mission"), abandonMission: requested("abandon_mission"), declineMission: requested("decline_mission"), completeMission: requested("complete_mission"),
   loadPassenger: requested("load_passenger"), unloadPassenger: requested("unload_passenger"), buy: requested("buy"), sell: requested("sell"),
   cancelBuy: requested("cancel_buy"), cancelSell: requested("cancel_sell"), factionCreate: requested("faction_create"), factionInvite: requested("faction_invite"),
   factionAcceptInvite: requested("faction_accept_invite"), factionKick: requested("faction_kick"), factionSetRole: requested("faction_set_role"),
-  foundStation: requested("found_station"),
-  facilityBuild: requested("facility_build"), factionFacilityBuild: requested("faction_facility_build"), facilityUpgrade: requested("facility_upgrade"),
-  factionFacilityUpgrade: requested("faction_facility_upgrade"), facilityDismantle: requested("facility_dismantle"), factionFacilityDismantle: requested("faction_facility_dismantle"), facilityRepair: requested("facility_repair"),
-  acceptShipment: requested("accept_shipment"),
-  deliverShipment: requested("deliver_shipment"),
-  facilityJobAdd: requested("facility_job_add"),
+  foundStation: requested("found_station"), facilityBuild: requested("facility_build"), factionFacilityBuild: requested("faction_facility_build"),
+  facilityUpgrade: requested("facility_upgrade"), factionFacilityUpgrade: requested("faction_facility_upgrade"), facilityDismantle: requested("facility_dismantle"),
+  factionFacilityDismantle: requested("faction_facility_dismantle"), facilityRepair: requested("facility_repair"),
+  acceptShipment: requested("accept_shipment"), deliverShipment: requested("deliver_shipment"), facilityJobAdd: requested("facility_job_add"),
   facilitySetAccess: requested("facility_set_access"), facilitySetOutputPrice: requested("facility_set_output_price"), facilitySetName: requested("facility_set_name"),
   useItem: requested("use_item"), repair: nullableRequested("repair"), recycle: requested("recycle"), refuel: nullableRequested("refuel"),
   selfDestruct: unit("self_destruct"), switchShip: requested("switch_ship"), renameShip: requested("rename_ship"), installMod: requested("install_mod"), uninstallMod: requested("uninstall_mod"),
@@ -81,9 +61,10 @@ export const actions = {
   listShipForSale: requested("list_ship_for_sale"), refitShip: unit("refit_ship"), cancelCommission: requested("cancel_commission"), supplyCommission: requested("supply_commission"),
   cancelShipListing: requested("cancel_ship_listing"), placeShipBuyOrder: requested("place_ship_buy_order"), cancelShipBuyOrder: requested("cancel_ship_buy_order"),
   sellShipToOrder: requested("sell_ship_to_order"), cancelOrder: requested("cancel_order"), modifyOrder: requested("modify_order"), craft: requested("craft"), cancelCraftJob: requested("cancel_craft_job"),
-  salvageWreck: requested("salvage_wreck"), towWreck: requested("tow_wreck"), scrapWreck: unit("scrap_wreck"), sellWreck: unit("sell_wreck"), releaseWreck: unit("release_wreck"), insureShip: (request: RequestFor<"insure_ship"> = {}): Action => action("insure_ship", request),
+  salvageWreck: requested("salvage_wreck"), towWreck: requested("tow_wreck"), scrapWreck: unit("scrap_wreck"), sellWreck: unit("sell_wreck"), releaseWreck: unit("release_wreck"),
+  insureShip: (request: RequestFor<"insure_ship"> = {}): Action => action("insure_ship", request),
   citizenshipApply: requested("citizenship_apply"), citizenshipWithdraw: requested("citizenship_withdraw"), citizenshipRenounce: requested("citizenship_renounce"),
   tradeOffer: requested("trade_offer"), tradeAccept: requested("trade_accept"), factionLeave: unit("faction_leave"), factionWithdrawInvite: requested("faction_withdraw_invite"),
-  factionPrepayTax: requested("faction_prepay_tax"),
-  factionCancelMission: requested("faction_cancel_mission"), espionage: unit("espionage"), scanPoi: requested("scan_poi"), distressSignal: nullableRequested("distress_signal"), say: requested("say"),
+  factionPrepayTax: requested("faction_prepay_tax"), factionCancelMission: requested("faction_cancel_mission"),
+  espionage: unit("espionage"), scanPoi: requested("scan_poi"), distressSignal: nullableRequested("distress_signal"), say: requested("say"),
 } as const;

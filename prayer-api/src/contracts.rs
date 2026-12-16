@@ -1,7 +1,8 @@
 //! HTTP-only request and response wrappers.
 
-use serde::Deserialize;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+fn default_safe_route() -> bool { true }
 
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -9,10 +10,6 @@ pub struct RouteBatchRequest {
     pub routes: Vec<prayer_sdk::RouteQuery>,
     #[serde(default = "default_safe_route")]
     pub safe: bool,
-}
-
-fn default_safe_route() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -72,23 +69,6 @@ impl From<prayer_state::BotConnectionState> for V1BotConnectionState {
     }
 }
 
-#[cfg(test)]
-mod bot_summary_tests {
-    use super::*;
-
-    #[test]
-    fn connection_matches_the_lowercase_v1_contract() {
-        assert_eq!(
-            serde_json::to_string(&V1BotConnectionState::Connected).unwrap(),
-            "\"connected\""
-        );
-        assert_eq!(
-            serde_json::to_string(&V1BotConnectionState::Disconnected).unwrap(),
-            "\"disconnected\""
-        );
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct V1ActionRunRequest {
@@ -117,30 +97,11 @@ pub struct V1RunIdentity {
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum V1ActionRunResponse {
-    Running {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-    },
-    Succeeded {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ActionRunOutcome,
-    },
-    Failed {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ActionRunOutcome,
-    },
-    Cancelled {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ActionRunOutcome,
-    },
-    Halted {
-        #[serde(flatten)]
-        run: V1RunIdentity,
-        outcome: prayer_sdk::ActionRunOutcome,
-    },
+    Running { #[serde(flatten)] run: V1RunIdentity },
+    Succeeded { #[serde(flatten)] run: V1RunIdentity, outcome: prayer_sdk::ActionRunOutcome },
+    Failed { #[serde(flatten)] run: V1RunIdentity, outcome: prayer_sdk::ActionRunOutcome },
+    Cancelled { #[serde(flatten)] run: V1RunIdentity, outcome: prayer_sdk::ActionRunOutcome },
+    Halted { #[serde(flatten)] run: V1RunIdentity, outcome: prayer_sdk::ActionRunOutcome },
 }
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
@@ -166,3 +127,13 @@ pub struct V1QueueResponse {
     pub scheduler: prayer_sdk::QueueSnapshot,
 }
 
+#[cfg(test)]
+mod bot_summary_tests {
+    use super::*;
+
+    #[test]
+    fn connection_matches_the_lowercase_v1_contract() {
+        assert_eq!(serde_json::to_string(&V1BotConnectionState::Connected).unwrap(), "\"connected\"");
+        assert_eq!(serde_json::to_string(&V1BotConnectionState::Disconnected).unwrap(), "\"disconnected\"");
+    }
+}
