@@ -172,13 +172,13 @@ impl RuntimeService {
         Ok(Self::fleet_entry(&session, bot_id, galaxy))
     }
 
-    pub async fn fleet_fuel(&self) -> Vec<prayer_api_contracts::FleetFuelReading> {
+    pub async fn fleet_fuel(&self) -> Vec<prayer_state::FleetFuelReading> {
         let sessions: Vec<_> = self.sessions.read().values().cloned().collect();
         let mut readings = Vec::with_capacity(sessions.len());
         for handle in sessions {
             let s = handle.lock().await;
             if let Some(id) = s.bot_id.as_ref().filter(|_| s.has_state) {
-                readings.push(prayer_api_contracts::FleetFuelReading {
+                readings.push(prayer_state::FleetFuelReading {
                     bot_id: id.to_string(),
                     connected: s.spacemolt_account.as_ref().is_some_and(Account::ready),
                     fuel_pct: s.actor.observed.fuel_pct,
@@ -459,7 +459,7 @@ impl RuntimeService {
         Ok(self.get_session(id).await?.lock().await.engine.snapshot())
     }
 
-    pub async fn scheduler_snapshot(&self, id: Uuid) -> Result<prayer_scheduler::SchedulerSnapshot, SdkError> {
+    pub async fn scheduler_snapshot(&self, id: Uuid) -> Result<prayer_runtime::scheduler::SchedulerSnapshot, SdkError> {
         Ok(self.get_session(id).await?.lock().await.engine.scheduler_snapshot())
     }
 
@@ -468,7 +468,7 @@ impl RuntimeService {
         Ok(self.get_session(id).await?.lock().await.admission.clone().lock_owned().await)
     }
 
-    pub async fn try_acquire_action_lane(&self, id: Uuid, run_id: prayer_actions::RunId) -> Result<prayer_scheduler::QueueClaim, SdkError> {
+    pub async fn try_acquire_action_lane(&self, id: Uuid, run_id: prayer_actions::RunId) -> Result<prayer_runtime::scheduler::QueueClaim, SdkError> {
         let handle = self.get_session(id).await?;
         let mut s = handle.lock().await;
         if let Some(claim) = s.engine.normal_lane_claim() {
@@ -486,7 +486,7 @@ impl RuntimeService {
         Ok(claim)
     }
 
-    pub async fn submit_action_batch(&self, id: Uuid, claim: &prayer_scheduler::QueueClaim, actions: Vec<prayer_actions::ActionEnvelope>) -> Result<(), SdkError> {
+    pub async fn submit_action_batch(&self, id: Uuid, claim: &prayer_runtime::scheduler::QueueClaim, actions: Vec<prayer_actions::ActionEnvelope>) -> Result<(), SdkError> {
         self.get_session(id).await?.lock().await.engine.submit_action_batch(claim, actions)?;
         self.persist_required(id).await
     }

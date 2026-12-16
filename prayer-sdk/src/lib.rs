@@ -21,7 +21,7 @@ pub use prayer_actions::{
 use prayer_actions::{ActionEnvelope, ActionOrigin};
 use prayer_runtime::execution::ActionBatchOutcome;
 use prayer_runtime::operation_failure::OperationFailure;
-use prayer_scheduler::{QueueClaim, QueueOwner};
+use prayer_runtime::scheduler::{QueueClaim, QueueOwner};
 use prayer_state::BotId;
 use serde::{Deserialize, Serialize};
 use spacemolt_lib_rs::auth::MemoryCredentialStore;
@@ -40,7 +40,7 @@ pub mod intel;
 #[doc(hidden)] pub mod state_mapping;
 
 pub use administration::PrayerAdministration;
-use prayer_api_contracts::*;
+pub use prayer_state::contracts::*;
 use service::RuntimeService;
 pub use service::RuntimeServiceOptions;
 
@@ -592,7 +592,7 @@ impl PrayerSdk {
     }
 
     /// Return fuel percentages for cached pilots without refreshing the fleet.
-    pub async fn fleet_fuel(&self) -> Vec<prayer_api_contracts::FleetFuelReading> { self.service.fleet_fuel().await }
+    pub async fn fleet_fuel(&self) -> Vec<prayer_state::FleetFuelReading> { self.service.fleet_fuel().await }
 
     #[doc(hidden)]
     pub async fn host_bot_snapshots(&self) -> Vec<prayer_state::FleetEntry> {

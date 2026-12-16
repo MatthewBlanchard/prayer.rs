@@ -19,7 +19,7 @@ use prayer_runtime::navigation::nearest_station_poi;
 use prayer_runtime::operation_failure::OperationFailure;
 use prayer_runtime::orchestration::{ApiOutcome, CommandPlanner, RuntimeOperation};
 use prayer_runtime::snapshot::StateObservation;
-use prayer_scheduler::QueueOwner;
+use prayer_runtime::scheduler::QueueOwner;
 use prayer_state::{BotId, BotState};
 use serde_json::Value;
 use spacemolt_lib_rs::commands::{SpacemoltFactionInfoParams, SpacemoltSocialGetChatHistoryParams};

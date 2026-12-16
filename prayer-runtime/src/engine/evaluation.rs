@@ -302,7 +302,7 @@ impl RuntimeEngine {
     }
 
     pub fn clear(&mut self, reason: &str) { self.halt(reason); }
-    pub fn scheduler_snapshot(&self) -> prayer_scheduler::SchedulerSnapshot { self.scheduler.snapshot() }
+    pub fn scheduler_snapshot(&self) -> crate::scheduler::SchedulerSnapshot { self.scheduler.snapshot() }
     pub fn normal_lane_claim(&self) -> Option<QueueClaim> { self.scheduler.snapshot().claim }
 
 

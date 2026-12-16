@@ -297,7 +297,6 @@ Network-dependent SpaceMolt smoke tests remain separate from deterministic check
 | --------------------- | -------------------------------------------------------- |
 | `prayer-sdk`          | Bot connection, selection, state, actions, and lifecycle |
 | `prayer-actions`      | Shared typed action contracts                            |
-| `prayer-scheduler`    | Durable queues, run ownership, and checkpoints           |
 | `prayer-runtime`      | Execution planning and game mechanics                    |
 | `spacemolt-lib-rs`    | Typed SpaceMolt transport and authentication             |
 | `prayer-api`          | HTTP service over the SDK                                |

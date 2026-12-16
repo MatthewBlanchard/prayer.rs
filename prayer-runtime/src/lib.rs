@@ -8,6 +8,7 @@ pub mod navigation;
 pub mod operation_failure;
 pub mod orchestration;
 pub mod read_context;
+pub mod scheduler;
 pub mod snapshot;
 mod state;
 

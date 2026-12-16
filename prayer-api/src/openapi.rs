@@ -118,7 +118,7 @@ fn schemas() -> Value {
         prayer_sdk::WatchedMarketBook => "WatchedMarketBook",
         prayer_sdk::fuel_routes::FuelQuoteRequest => "FuelQuoteRequest",
         Vec<Option<prayer_sdk::fuel_routes::FuelQuote>> => "FuelQuoteList",
-        Vec<prayer_api_contracts::FleetFuelReading> => "FleetFuelReadings",
+        Vec<prayer_state::FleetFuelReading> => "FleetFuelReadings",
         RouteBatchRequest => "RouteBatchRequest",
         RouteBatchResponse => "RouteBatchResponse",
         prayer_sdk::FreshState => "FreshState",

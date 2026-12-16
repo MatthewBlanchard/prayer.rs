@@ -89,11 +89,11 @@ pub(crate) struct V1StateVersions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
-    map: Option<prayer_api_contracts::RuntimeGalaxyMapSnapshotDto>,
+    map: Option<prayer_state::RuntimeGalaxyMapSnapshotDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    resources: Option<prayer_api_contracts::RuntimeGalaxyResourcesDto>,
+    resources: Option<prayer_state::RuntimeGalaxyResourcesDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    wildlife: Option<prayer_api_contracts::RuntimeGalaxyWildlifeDto>,
+    wildlife: Option<prayer_state::RuntimeGalaxyWildlifeDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     station_markets: Option<HashMap<String, prayer_state::StationMarketData>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,9 +105,9 @@ pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
     facilities_by_poi: Option<HashMap<String, prayer_state::PoiFacilitiesSnapshot>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    owned_facilities_by_player: Option<HashMap<String, prayer_api_contracts::CanonicalFacilityResponse>>,
+    owned_facilities_by_player: Option<HashMap<String, prayer_state::CanonicalFacilityResponse>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    owned_facilities_by_faction: Option<HashMap<String, prayer_api_contracts::CanonicalFacilityResponse>>,
+    owned_facilities_by_faction: Option<HashMap<String, prayer_state::CanonicalFacilityResponse>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     station_passengers: Option<HashMap<String, prayer_state::PassengerState>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,7 +135,7 @@ pub(crate) struct V1StateResponse {
     versions: V1StateVersions,
     fleet: Option<prayer_state::FleetSnapshot>,
     world: Option<V1WorldState>,
-    catalog: Option<prayer_api_contracts::RuntimeGalaxyCatalogDto>,
+    catalog: Option<prayer_state::RuntimeGalaxyCatalogDto>,
 }
 
 fn station_market_delta(
@@ -509,7 +509,7 @@ async fn fuel_quotes(
     Ok(Json(quotes))
 }
 
-async fn fleet_fuel(State(state): State<V1State>) -> Json<Vec<prayer_api_contracts::FleetFuelReading>> {
+async fn fleet_fuel(State(state): State<V1State>) -> Json<Vec<prayer_state::FleetFuelReading>> {
     Json(state.sdk.fleet_fuel().await)
 }
 

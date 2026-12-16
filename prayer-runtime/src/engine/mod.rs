@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use crate::execution::{ActionBatchOutcome, FacilityDispatch, PersistedActionRun};
 use crate::read_context::{ExecutionReadContext, ExecutionRuntimeState};
 use prayer_actions::{ActionEnvelope, ResolvedAction, RunId};
-use prayer_scheduler::{QueueClaim, QueueOwner, Scheduler};
+use crate::scheduler::{QueueClaim, QueueOwner, Scheduler};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

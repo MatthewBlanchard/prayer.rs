@@ -119,7 +119,7 @@ pub struct PersistedRuntimeSessionsV1 {
 pub struct Dispatch {
     pub request_id: Uuid,
     pub index: Option<usize>,
-    pub claim: Option<prayer_scheduler::QueueClaim>,
+    pub claim: Option<prayer_runtime::scheduler::QueueClaim>,
     pub action: prayer_actions::ActionEnvelope,
     #[serde(default)] pub base_id: Option<String>,
     #[serde(default)] pub player_id: Option<String>,
@@ -661,7 +661,7 @@ impl SessionStore {
     }
 
     pub(super) async fn fence(
-        &self, id: Uuid, claim: &Option<prayer_scheduler::QueueClaim>,
+        &self, id: Uuid, claim: &Option<prayer_runtime::scheduler::QueueClaim>,
         operation: &str, arguments: Option<serde_json::Value>, facility: bool,
     ) -> Result<Option<Uuid>, SdkError> {
         let handle = self.sessions.read().get(&id).cloned().ok_or(SdkError::SessionNotFound)?;
