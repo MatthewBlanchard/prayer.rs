@@ -932,15 +932,15 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
     effect.ship_id = Some("ship".into());
     let sender = crate::BotId::from("test");
     let verify = |dispatch: &super::super::persistence::Dispatch, body: &Value| {
-        service.session_store.native_storage_receipt(
-            dispatch,
-            Some(&sender),
-            &RawFrame {
-                kind: "action_result".into(),
-                request_id: Some(effect.request_id.to_string()),
-                payload: Some(body.clone()),
-            },
-        )
+        let store = service.session_store.clone();
+        let dispatch = dispatch.clone();
+        let sender = sender.clone();
+        let frame = RawFrame {
+            kind: "action_result".into(),
+            request_id: Some(effect.request_id.to_string()),
+            payload: Some(body.clone()),
+        };
+        async move { store.native_storage_receipt(&dispatch, Some(&sender), &frame).await }
     };
     let item = TransferSubject::Item {
         id: "ore".into(),
@@ -965,7 +965,7 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
             "details":{"action":format!("{prefix}withdraw_items"),"item_id":"ore","quantity":2,
                 "storage_remaining":0,"cargo_total":2,"cargo_space":12}
         }});
-        assert_eq!(verify(&dispatch, &frame), Some(true));
+        assert_eq!(verify(&dispatch, &frame).await, Some(true));
         for (path, value) in [
             ("/tick", json!(-1)),
             ("/command", json!("other")),
@@ -984,7 +984,7 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
         ] {
             let mut bad = frame.clone();
             *bad.pointer_mut(path).unwrap() = value;
-            assert_eq!(verify(&dispatch, &bad), None, "{path}");
+            assert_eq!(verify(&dispatch, &bad).await, None, "{path}");
         }
         for stack in [
             json!({"item_id":"ore","quantity":2}),
@@ -994,13 +994,13 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
         ] {
             let mut bad = frame.clone();
             bad["result"]["cargo"].as_array_mut().unwrap().push(stack);
-            assert_eq!(verify(&dispatch, &bad), None);
+            assert_eq!(verify(&dispatch, &bad).await, None);
         }
         frame["result"]["cargo"][0]
             .as_object_mut()
             .unwrap()
             .remove("size");
-        assert_eq!(verify(&dispatch, &frame), Some(true));
+        assert_eq!(verify(&dispatch, &frame).await, Some(true));
         dispatch.operation = "spacemolt_storage/deposit".into();
         dispatch.action.action = Action::Transfer(TransferRequest {
             from: E::Cargo,
@@ -1010,11 +1010,11 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
         dispatch.arguments.as_mut().unwrap()["source"] = json!("cargo");
         frame["result"]["details"] = json!({"action":format!("{prefix}deposit_items"),
             "item_id":"ore","quantity":2,"cargo_remaining":0,"storage_total":2,"cargo_space":12});
-        assert_eq!(verify(&dispatch, &frame), None);
+        assert_eq!(verify(&dispatch, &frame).await, None);
         frame["result"]["cargo"] = json!([]);
-        assert_eq!(verify(&dispatch, &frame), Some(true));
+        assert_eq!(verify(&dispatch, &frame).await, Some(true));
         frame["result"]["cargo"] = json!([{"item_id":"ice","quantity":2,"size":5}]);
-        assert_eq!(verify(&dispatch, &frame), None);
+        assert_eq!(verify(&dispatch, &frame).await, None);
     }
 
     let mut gift_dispatch = effect.clone();
@@ -1030,9 +1030,9 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
         "ship":{"id":"ship","cargo_capacity":20,"cargo_used":0},
         "details":{"action":"send_gift","base_id":"base","item_id":"ore","quantity":2,"recipient":"Guest"}
     }});
-    assert_eq!(verify(&gift_dispatch, &gift_frame), Some(true));
+    assert_eq!(verify(&gift_dispatch, &gift_frame).await, Some(true));
     gift_frame["result"]["details"]["recipient"] = json!("Other");
-    assert_eq!(verify(&gift_dispatch, &gift_frame), None);
+    assert_eq!(verify(&gift_dispatch, &gift_frame).await, None);
 
     let target = "0123456789abcdef0123456789abcdef";
     let mut dispatch = effect.clone();
@@ -1048,7 +1048,7 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
         "details":{"action":"send_gift","base_id":"base","source":"storage",
                    "item_id":"ore","quantity":2,"recipient":"Guest"}
     }});
-    assert_eq!(verify(&dispatch, &body), None);
+    assert_eq!(verify(&dispatch, &body).await, None);
     let recipient = service.create_session();
     let lane = service.get_session(recipient).await.unwrap();
     {
@@ -1057,12 +1057,12 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
         session.label = "Guest".into();
     }
     service.persist_required(recipient).await.unwrap();
-    assert_eq!(verify(&dispatch, &body), None);
+    assert_eq!(verify(&dispatch, &body).await, None);
     lane.lock().await.spacemolt_account_selector = Some("Guest".into());
     service.persist_required(recipient).await.unwrap();
-    assert_eq!(verify(&dispatch, &body), Some(true));
+    assert_eq!(verify(&dispatch, &body).await, Some(true));
     body["result"]["details"]["storage_remaining"] = json!(12);
-    assert_eq!(verify(&dispatch, &body), Some(true));
+    assert_eq!(verify(&dispatch, &body).await, Some(true));
     for (path, value) in [
         ("/result/details/storage_remaining", json!(-1)),
         ("/result/details/recipient", json!("Other")),
@@ -1073,20 +1073,20 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
     ] {
         let mut wrong = body.clone();
         *wrong.pointer_mut(path).unwrap() = value;
-        assert_eq!(verify(&dispatch, &wrong), None);
+        assert_eq!(verify(&dispatch, &wrong).await, None);
     }
     let mut pending = body.clone();
     pending["pending"] = json!(true);
-    assert_eq!(verify(&dispatch, &pending), None);
+    assert_eq!(verify(&dispatch, &pending).await, None);
     let mut wrong = dispatch.clone();
     wrong.player_id = Some("other".into());
-    assert_eq!(verify(&wrong, &body), None);
+    assert_eq!(verify(&wrong, &body).await, None);
     wrong = dispatch.clone();
     wrong.arguments.as_mut().unwrap()["target"] = json!("Guest");
-    assert_eq!(verify(&wrong, &body), None);
+    assert_eq!(verify(&wrong, &body).await, None);
     wrong = dispatch.clone();
     wrong.request_id = Uuid::new_v4();
-    assert_eq!(verify(&wrong, &body), None);
+    assert_eq!(verify(&wrong, &body).await, None);
     let other = service.create_session();
     service
         .get_session(other)
@@ -1096,7 +1096,7 @@ async fn storage_inventory_receipt_requires_exact_identity_and_balances() {
         .await
         .spacemolt_account_selector = Some("guest".into());
     service.persist_required(other).await.unwrap();
-    assert_eq!(verify(&dispatch, &body), None);
+    assert_eq!(verify(&dispatch, &body).await, None);
     run.cancel("done").await.unwrap();
 }
 
@@ -1222,12 +1222,14 @@ async fn native_credit_receipts_match_the_exact_transfer_and_balance() {
                 "location":{"docked_at":"base"},"cargo":[]}})),
         };
         let inspect = |frame: &RawFrame| {
-            service
-                .session_store
-                .native_storage_receipt(&effect, Some(&actor), frame)
+            let store = service.session_store.clone();
+            let effect = effect.clone();
+            let actor = actor.clone();
+            let frame = frame.clone();
+            async move { store.native_storage_receipt(&effect, Some(&actor), &frame).await }
         };
         if details["action"] == "send_gift" {
-            assert_eq!(inspect(&frame), None);
+            assert_eq!(inspect(&frame).await, None);
             let peer = service.create_session();
             {
                 let lane = service.get_session(peer).await.unwrap();
@@ -1237,7 +1239,7 @@ async fn native_credit_receipts_match_the_exact_transfer_and_balance() {
             }
             service.persist_required(peer).await.unwrap();
         }
-        assert_eq!(inspect(&frame), Some(true));
+        assert_eq!(inspect(&frame).await, Some(true));
         for (key, value) in [
             ("amount", json!(99)),
             ("credits_sent", json!(8)),
@@ -1248,11 +1250,11 @@ async fn native_credit_receipts_match_the_exact_transfer_and_balance() {
         ] {
             let mut wrong = frame.clone();
             wrong.payload.as_mut().unwrap()["result"]["details"][key] = value;
-            assert_eq!(inspect(&wrong), None, "{key}");
+            assert_eq!(inspect(&wrong).await, None, "{key}");
         }
         let mut wrong = frame.clone();
         wrong.payload.as_mut().unwrap()["result"]["player"]["credits"] = json!(8);
-        assert_eq!(inspect(&wrong), None);
+        assert_eq!(inspect(&wrong).await, None);
         socket.server_send(frame);
         let outcome = tokio::time::timeout(Duration::from_secs(4), run.wait())
             .await
@@ -1269,6 +1271,77 @@ async fn native_credit_receipts_match_the_exact_transfer_and_balance() {
             request.request_id.unwrap()
         );
     }
+}
+
+
+#[tokio::test]
+async fn gift_receipt_waits_for_busy_recipient_session_lock() {
+    use prayer_actions::{TransferEndpoint as E, TransferRequest, TransferSubject};
+    use serde_json::json;
+
+    let target = "0123456789abcdef0123456789abcdef";
+    let (sdk, bot, _id, socket) =
+        seeded_job_bot("hold", Value::Null, storage_test_state()).await;
+    let service = sdk.service();
+    let peer = service.create_session();
+    let peer_lane = service.get_session(peer).await.unwrap();
+    {
+        let mut s = peer_lane.lock().await;
+        s.bot_id = Some(crate::BotId::from(target));
+        s.spacemolt_account_selector = Some("Guest".into());
+    }
+    service.persist_required(peer).await.unwrap();
+
+    let run = bot
+        .start_actions([Action::Transfer(TransferRequest {
+            from: E::Cargo,
+            to: E::Player(target.into()),
+            subject: TransferSubject::Credits { quantity: 7 },
+        })])
+        .await
+        .unwrap();
+    let request = socket.wait_for_action("deposit").await;
+
+    // Hold the recipient's session lock while the gift action_result arrives,
+    // simulating concurrent recipient activity (e.g. state refresh or tick).
+    let peer_guard = peer_lane.clone().lock_owned().await;
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(peer_guard);
+    });
+
+    socket.server_send(RawFrame {
+        kind: "action_result".into(),
+        request_id: request.request_id.clone(),
+        payload: Some(json!({
+            "command": "storage",
+            "tick": 9,
+            "result": {
+                "details": {
+                    "action": "send_gift",
+                    "base_id": "base",
+                    "recipient": "Guest",
+                    "credits_sent": 7,
+                    "wallet_remaining": 13
+                },
+                "player": {"id": "test", "faction_id": "group", "credits": 13},
+                "location": {"docked_at": "base"},
+                "cargo": []
+            }
+        })),
+    });
+
+    let outcome = tokio::time::timeout(Duration::from_secs(4), run.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    release.await.unwrap();
+    assert!(
+        matches!(outcome, ActionRunOutcome::Succeeded),
+        "expected Succeeded while recipient lock was transiently busy, got {outcome:?}"
+    );
+    let progress = run.progress(&RunStatus::Terminal(outcome)).await.unwrap();
+    assert_eq!(progress.native_success, Some(true));
 }
 
 fn storage_test_state() -> Value {

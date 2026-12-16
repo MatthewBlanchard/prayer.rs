@@ -520,25 +520,36 @@ impl RuntimeService {
                                 "spacemolt_storage/deposit" | "spacemolt_storage/withdraw"
                                     | "spacemolt_shipping/accept" | "spacemolt_shipping/deliver"
                             ) {
-                            let handle = self.get_session(id).await?;
-                            let session = handle.lock().await;
-                            session.dispatch.as_ref().is_none_or(|effect| {
-                                self.session_store
-                                    .proof(id, effect)
-                                    .and_then(|frame| {
-                                        if effect.action.action.is_shipment() {
-                                            return effect.shipment_proof(session.bot_id.as_ref(), &frame);
+                            let (effect, actor) = {
+                                let handle = self.get_session(id).await?;
+                                let session = handle.lock().await;
+                                (session.dispatch.clone(), session.bot_id.clone())
+                            };
+                            match effect {
+                                None => true,
+                                Some(effect) => {
+                                    let outcome = match self.session_store.proof(id, &effect) {
+                                        None => None,
+                                        Some(frame) if effect.action.action.is_shipment() => {
+                                            effect.shipment_proof(actor.as_ref(), &frame)
                                         }
-                                        effect.synchronous_storage_proof(&frame).or_else(|| {
-                                            self.session_store.native_storage_receipt(
-                                                effect,
-                                                session.bot_id.as_ref(),
-                                                &frame,
-                                            )
-                                        })
-                                    })
-                                    != Some(api_result.is_ok())
-                            })
+                                        Some(frame) => match effect.synchronous_storage_proof(&frame)
+                                        {
+                                            Some(ok) => Some(ok),
+                                            None => {
+                                                self.session_store
+                                                    .native_storage_receipt(
+                                                        &effect,
+                                                        actor.as_ref(),
+                                                        &frame,
+                                                    )
+                                                    .await
+                                            }
+                                        },
+                                    };
+                                    outcome != Some(api_result.is_ok())
+                                }
+                            }
                         } else {
                             false
                         };
