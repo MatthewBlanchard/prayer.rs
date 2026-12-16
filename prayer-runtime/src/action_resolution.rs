@@ -136,6 +136,7 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
         Action::FactionFacilityDismantle { facility_id } => {
             one("faction_facility_dismantle", facility_id)
         }
+        Action::FacilityRepair { facility_id } => one("facility_repair", facility_id),
         Action::FacilitySetAccess(request) => (
             "facility_set_access".into(),
             any_args(vec![request.facility_id, request.access]),

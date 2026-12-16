@@ -179,6 +179,9 @@ export declare const actions: {
     readonly factionFacilityDismantle: (request: {
         facility_id: string;
     }) => Action;
+    readonly facilityRepair: (request: {
+        facility_id: string;
+    }) => Action;
     readonly acceptShipment: (request: import("./generated/types.js").ShipmentAcceptance) => Action;
     readonly deliverShipment: (request: import("./generated/types.js").ShipmentDelivery) => Action;
     readonly facilityJobAdd: (request: import("./generated/types.js").FacilityJobAddRequest) => Action;
@@ -728,6 +731,11 @@ export type Action = {
         "facility_id": string;
     };
     "type": "faction_facility_dismantle";
+} | {
+    "request": {
+        "facility_id": string;
+    };
+    "type": "facility_repair";
 } | {
     "request": FacilityAccessRequest;
     "type": "facility_set_access";

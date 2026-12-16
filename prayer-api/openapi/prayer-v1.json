@@ -1004,6 +1004,32 @@
           {
             "properties": {
               "request": {
+                "properties": {
+                  "facility_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "facility_id"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "facility_repair"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
                 "$ref": "#/components/schemas/FacilityAccessRequest"
               },
               "type": {

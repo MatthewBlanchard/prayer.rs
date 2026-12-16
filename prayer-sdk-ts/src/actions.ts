@@ -70,7 +70,7 @@ export const actions = {
   factionAcceptInvite: requested("faction_accept_invite"), factionKick: requested("faction_kick"), factionSetRole: requested("faction_set_role"),
   foundStation: requested("found_station"),
   facilityBuild: requested("facility_build"), factionFacilityBuild: requested("faction_facility_build"), facilityUpgrade: requested("facility_upgrade"),
-  factionFacilityUpgrade: requested("faction_facility_upgrade"), facilityDismantle: requested("facility_dismantle"), factionFacilityDismantle: requested("faction_facility_dismantle"),
+  factionFacilityUpgrade: requested("faction_facility_upgrade"), facilityDismantle: requested("facility_dismantle"), factionFacilityDismantle: requested("faction_facility_dismantle"), facilityRepair: requested("facility_repair"),
   acceptShipment: requested("accept_shipment"),
   deliverShipment: requested("deliver_shipment"),
   facilityJobAdd: requested("facility_job_add"),

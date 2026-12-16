@@ -121,6 +121,7 @@ fn docking_requirement(key: &str) -> DockingRequirement {
         | "spacemolt_facility/faction_upgrade"
         | "spacemolt_facility/dismantle"
         | "spacemolt_facility/faction_dismantle"
+        | "spacemolt_facility/repair"
         | "spacemolt_facility/set_access"
         | "spacemolt_facility/set_output_price"
         | "spacemolt_facility/set_name"
@@ -242,7 +243,7 @@ fn command_arg_names(command_name: &str) -> Option<&'static [&'static str]> {
         "found_station" => &["name", "public_access"],
         "facility_build" | "faction_facility_build" => &["facility_type"],
         "facility_upgrade" | "faction_facility_upgrade" => &["facility_id", "facility_type"],
-        "facility_dismantle" | "faction_facility_dismantle" => &["facility_id"],
+        "facility_dismantle" | "faction_facility_dismantle" | "facility_repair" => &["facility_id"],
         "facility_set_access" => &["facility_id", "access"],
         "facility_set_output_price" => &["facility_id", "item_id", "price"],
         "facility_set_name" => &["facility_id", "custom_name"],
@@ -359,6 +360,7 @@ mod coverage_tests {
             "hunt",
             "prepay_tax",
             "repair",
+            "facility_repair",
             "refuel",
             "cancel_craft_job",
             "refit_ship",

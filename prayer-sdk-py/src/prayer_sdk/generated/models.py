@@ -281,311 +281,318 @@ class ActionVariant41(WireModel):
     request: ActionVariant41Request = Field(...)
     type: Literal['faction_facility_dismantle'] = Field(...)
 
+class ActionVariant42Request(WireModel):
+    facility_id: str = Field(...)
+
 class ActionVariant42(WireModel):
+    request: ActionVariant42Request = Field(...)
+    type: Literal['facility_repair'] = Field(...)
+
+class ActionVariant43(WireModel):
     request: FacilityAccessRequest = Field(...)
     type: Literal['facility_set_access'] = Field(...)
 
-class ActionVariant43(WireModel):
+class ActionVariant44(WireModel):
     request: FacilityOutputPriceRequest = Field(...)
     type: Literal['facility_set_output_price'] = Field(...)
 
-class ActionVariant44(WireModel):
+class ActionVariant45(WireModel):
     request: FacilityNameRequest = Field(...)
     type: Literal['facility_set_name'] = Field(...)
 
-class ActionVariant45Request(WireModel):
+class ActionVariant46Request(WireModel):
     item: str = Field(...)
     quantity: int = Field(...)
 
-class ActionVariant45(WireModel):
-    request: ActionVariant45Request = Field(...)
+class ActionVariant46(WireModel):
+    request: ActionVariant46Request = Field(...)
     type: Literal['use_item'] = Field(...)
 
-class ActionVariant46(WireModel):
+class ActionVariant47(WireModel):
     request: ServiceTransferRequest = Field(...)
     type: Literal['repair'] = Field(...)
 
-class ActionVariant47(WireModel):
+class ActionVariant48(WireModel):
     request: RecycleRequest = Field(...)
     type: Literal['recycle'] = Field(...)
 
-class ActionVariant48(WireModel):
+class ActionVariant49(WireModel):
     request: ServiceTransferRequest = Field(...)
     type: Literal['refuel'] = Field(...)
 
-class ActionVariant49(WireModel):
+class ActionVariant50(WireModel):
     type: Literal['self_destruct'] = Field(...)
 
-class ActionVariant50Request(WireModel):
-    ship: str = Field(...)
-
-class ActionVariant50(WireModel):
-    request: ActionVariant50Request = Field(...)
-    type: Literal['switch_ship'] = Field(...)
-
 class ActionVariant51Request(WireModel):
-    name: str = Field(...)
+    ship: str = Field(...)
 
 class ActionVariant51(WireModel):
     request: ActionVariant51Request = Field(...)
-    type: Literal['rename_ship'] = Field(...)
+    type: Literal['switch_ship'] = Field(...)
 
 class ActionVariant52Request(WireModel):
-    module: str = Field(...)
+    name: str = Field(...)
 
 class ActionVariant52(WireModel):
     request: ActionVariant52Request = Field(...)
-    type: Literal['install_mod'] = Field(...)
+    type: Literal['rename_ship'] = Field(...)
 
 class ActionVariant53Request(WireModel):
     module: str = Field(...)
 
 class ActionVariant53(WireModel):
     request: ActionVariant53Request = Field(...)
-    type: Literal['uninstall_mod'] = Field(...)
+    type: Literal['install_mod'] = Field(...)
 
 class ActionVariant54Request(WireModel):
-    listing: str = Field(...)
+    module: str = Field(...)
 
 class ActionVariant54(WireModel):
     request: ActionVariant54Request = Field(...)
-    type: Literal['buy_ship'] = Field(...)
+    type: Literal['uninstall_mod'] = Field(...)
 
 class ActionVariant55Request(WireModel):
     listing: str = Field(...)
 
 class ActionVariant55(WireModel):
     request: ActionVariant55Request = Field(...)
-    type: Literal['buy_listed_ship'] = Field(...)
+    type: Literal['buy_ship'] = Field(...)
+
+class ActionVariant56Request(WireModel):
+    listing: str = Field(...)
 
 class ActionVariant56(WireModel):
-    request: CommissionShipRequest = Field(...)
-    type: Literal['commission_ship'] = Field(...)
-
-class ActionVariant57Request(WireModel):
-    ship: str = Field(...)
+    request: ActionVariant56Request = Field(...)
+    type: Literal['buy_listed_ship'] = Field(...)
 
 class ActionVariant57(WireModel):
-    request: ActionVariant57Request = Field(...)
-    type: Literal['sell_ship'] = Field(...)
+    request: CommissionShipRequest = Field(...)
+    type: Literal['commission_ship'] = Field(...)
 
 class ActionVariant58Request(WireModel):
     ship: str = Field(...)
 
 class ActionVariant58(WireModel):
     request: ActionVariant58Request = Field(...)
-    type: Literal['scrap_ship'] = Field(...)
+    type: Literal['sell_ship'] = Field(...)
 
 class ActionVariant59Request(WireModel):
-    price: int = Field(...)
     ship: str = Field(...)
 
 class ActionVariant59(WireModel):
     request: ActionVariant59Request = Field(...)
-    type: Literal['list_ship_for_sale'] = Field(...)
+    type: Literal['scrap_ship'] = Field(...)
+
+class ActionVariant60Request(WireModel):
+    price: int = Field(...)
+    ship: str = Field(...)
 
 class ActionVariant60(WireModel):
-    type: Literal['refit_ship'] = Field(...)
-
-class ActionVariant61Request(WireModel):
-    commission_id: str = Field(...)
+    request: ActionVariant60Request = Field(...)
+    type: Literal['list_ship_for_sale'] = Field(...)
 
 class ActionVariant61(WireModel):
-    request: ActionVariant61Request = Field(...)
-    type: Literal['cancel_commission'] = Field(...)
+    type: Literal['refit_ship'] = Field(...)
 
 class ActionVariant62Request(WireModel):
+    commission_id: str = Field(...)
+
+class ActionVariant62(WireModel):
+    request: ActionVariant62Request = Field(...)
+    type: Literal['cancel_commission'] = Field(...)
+
+class ActionVariant63Request(WireModel):
     commission_id: str = Field(...)
     item: str = Field(...)
     quantity: int = Field(...)
 
-class ActionVariant62(WireModel):
-    request: ActionVariant62Request = Field(...)
-    type: Literal['supply_commission'] = Field(...)
-
-class ActionVariant63Request(WireModel):
-    listing_id: str = Field(...)
-
 class ActionVariant63(WireModel):
     request: ActionVariant63Request = Field(...)
-    type: Literal['cancel_ship_listing'] = Field(...)
+    type: Literal['supply_commission'] = Field(...)
 
 class ActionVariant64Request(WireModel):
-    price: int = Field(...)
-    ship_class: str = Field(...)
+    listing_id: str = Field(...)
 
 class ActionVariant64(WireModel):
     request: ActionVariant64Request = Field(...)
-    type: Literal['place_ship_buy_order'] = Field(...)
+    type: Literal['cancel_ship_listing'] = Field(...)
 
 class ActionVariant65Request(WireModel):
-    order_id: str = Field(...)
+    price: int = Field(...)
+    ship_class: str = Field(...)
 
 class ActionVariant65(WireModel):
     request: ActionVariant65Request = Field(...)
-    type: Literal['cancel_ship_buy_order'] = Field(...)
+    type: Literal['place_ship_buy_order'] = Field(...)
 
 class ActionVariant66Request(WireModel):
     order_id: str = Field(...)
-    ship_id: str = Field(...)
 
 class ActionVariant66(WireModel):
     request: ActionVariant66Request = Field(...)
-    type: Literal['sell_ship_to_order'] = Field(...)
+    type: Literal['cancel_ship_buy_order'] = Field(...)
 
 class ActionVariant67Request(WireModel):
     order_id: str = Field(...)
+    ship_id: str = Field(...)
 
 class ActionVariant67(WireModel):
     request: ActionVariant67Request = Field(...)
-    type: Literal['cancel_order'] = Field(...)
+    type: Literal['sell_ship_to_order'] = Field(...)
 
 class ActionVariant68Request(WireModel):
     order_id: str = Field(...)
-    price_each: int = Field(...)
 
 class ActionVariant68(WireModel):
     request: ActionVariant68Request = Field(...)
-    type: Literal['modify_order'] = Field(...)
+    type: Literal['cancel_order'] = Field(...)
+
+class ActionVariant69Request(WireModel):
+    order_id: str = Field(...)
+    price_each: int = Field(...)
 
 class ActionVariant69(WireModel):
+    request: ActionVariant69Request = Field(...)
+    type: Literal['modify_order'] = Field(...)
+
+class ActionVariant70(WireModel):
     request: CraftRequest = Field(...)
     type: Literal['craft'] = Field(...)
 
-class ActionVariant70Request(WireModel):
-    job_id: str = Field(...)
-
-class ActionVariant70(WireModel):
-    request: ActionVariant70Request = Field(...)
-    type: Literal['cancel_craft_job'] = Field(...)
-
 class ActionVariant71Request(WireModel):
-    wreck_id: str = Field(...)
+    job_id: str = Field(...)
 
 class ActionVariant71(WireModel):
     request: ActionVariant71Request = Field(...)
-    type: Literal['salvage_wreck'] = Field(...)
+    type: Literal['cancel_craft_job'] = Field(...)
 
 class ActionVariant72Request(WireModel):
     wreck_id: str = Field(...)
 
 class ActionVariant72(WireModel):
     request: ActionVariant72Request = Field(...)
-    type: Literal['tow_wreck'] = Field(...)
+    type: Literal['salvage_wreck'] = Field(...)
+
+class ActionVariant73Request(WireModel):
+    wreck_id: str = Field(...)
 
 class ActionVariant73(WireModel):
-    type: Literal['scrap_wreck'] = Field(...)
+    request: ActionVariant73Request = Field(...)
+    type: Literal['tow_wreck'] = Field(...)
 
 class ActionVariant74(WireModel):
-    type: Literal['sell_wreck'] = Field(...)
+    type: Literal['scrap_wreck'] = Field(...)
 
 class ActionVariant75(WireModel):
-    type: Literal['release_wreck'] = Field(...)
-
-class ActionVariant76Request(WireModel):
-    ticks: int | None = Field(None)
+    type: Literal['sell_wreck'] = Field(...)
 
 class ActionVariant76(WireModel):
-    request: ActionVariant76Request = Field(...)
-    type: Literal['insure_ship'] = Field(...)
+    type: Literal['release_wreck'] = Field(...)
 
 class ActionVariant77Request(WireModel):
-    empire_id: str = Field(...)
+    ticks: int | None = Field(None)
 
 class ActionVariant77(WireModel):
     request: ActionVariant77Request = Field(...)
-    type: Literal['pay_bounty'] = Field(...)
+    type: Literal['insure_ship'] = Field(...)
 
 class ActionVariant78Request(WireModel):
     empire_id: str = Field(...)
 
 class ActionVariant78(WireModel):
     request: ActionVariant78Request = Field(...)
-    type: Literal['citizenship_apply'] = Field(...)
+    type: Literal['pay_bounty'] = Field(...)
 
 class ActionVariant79Request(WireModel):
     empire_id: str = Field(...)
 
 class ActionVariant79(WireModel):
     request: ActionVariant79Request = Field(...)
-    type: Literal['citizenship_withdraw'] = Field(...)
+    type: Literal['citizenship_apply'] = Field(...)
 
 class ActionVariant80Request(WireModel):
     empire_id: str = Field(...)
 
 class ActionVariant80(WireModel):
     request: ActionVariant80Request = Field(...)
-    type: Literal['citizenship_renounce'] = Field(...)
+    type: Literal['citizenship_withdraw'] = Field(...)
+
+class ActionVariant81Request(WireModel):
+    empire_id: str = Field(...)
 
 class ActionVariant81(WireModel):
+    request: ActionVariant81Request = Field(...)
+    type: Literal['citizenship_renounce'] = Field(...)
+
+class ActionVariant82(WireModel):
     request: TradeOfferRequest = Field(...)
     type: Literal['trade_offer'] = Field(...)
 
-class ActionVariant82Request(WireModel):
+class ActionVariant83Request(WireModel):
     trade_id: str = Field(...)
 
-class ActionVariant82(WireModel):
-    request: ActionVariant82Request = Field(...)
+class ActionVariant83(WireModel):
+    request: ActionVariant83Request = Field(...)
     type: Literal['trade_accept'] = Field(...)
 
-class ActionVariant83(WireModel):
+class ActionVariant84(WireModel):
     type: Literal['faction_leave'] = Field(...)
 
-class ActionVariant84Request(WireModel):
-    player: str = Field(...)
-
-class ActionVariant84(WireModel):
-    request: ActionVariant84Request = Field(...)
-    type: Literal['faction_withdraw_invite'] = Field(...)
-
 class ActionVariant85Request(WireModel):
-    quantity: int = Field(...)
+    player: str = Field(...)
 
 class ActionVariant85(WireModel):
     request: ActionVariant85Request = Field(...)
-    type: Literal['faction_prepay_tax'] = Field(...)
+    type: Literal['faction_withdraw_invite'] = Field(...)
 
 class ActionVariant86Request(WireModel):
-    mission_id: str = Field(...)
+    quantity: int = Field(...)
 
 class ActionVariant86(WireModel):
     request: ActionVariant86Request = Field(...)
-    type: Literal['faction_cancel_mission'] = Field(...)
+    type: Literal['faction_prepay_tax'] = Field(...)
+
+class ActionVariant87Request(WireModel):
+    mission_id: str = Field(...)
 
 class ActionVariant87(WireModel):
-    type: Literal['espionage'] = Field(...)
-
-class ActionVariant88Request(WireModel):
-    poi_id: str = Field(...)
+    request: ActionVariant87Request = Field(...)
+    type: Literal['faction_cancel_mission'] = Field(...)
 
 class ActionVariant88(WireModel):
-    request: ActionVariant88Request = Field(...)
-    type: Literal['scan_poi'] = Field(...)
+    type: Literal['espionage'] = Field(...)
 
 class ActionVariant89Request(WireModel):
-    distress_type: str | None = Field(None)
+    poi_id: str = Field(...)
 
 class ActionVariant89(WireModel):
     request: ActionVariant89Request = Field(...)
-    type: Literal['distress_signal'] = Field(...)
+    type: Literal['scan_poi'] = Field(...)
+
+class ActionVariant90Request(WireModel):
+    distress_type: str | None = Field(None)
 
 class ActionVariant90(WireModel):
+    request: ActionVariant90Request = Field(...)
+    type: Literal['distress_signal'] = Field(...)
+
+class ActionVariant91(WireModel):
     request: SayRequest = Field(...)
     type: Literal['say'] = Field(...)
 
-class ActionVariant91(WireModel):
+class ActionVariant92(WireModel):
     request: ShipmentAcceptance = Field(...)
     type: Literal['accept_shipment'] = Field(...)
 
-class ActionVariant92(WireModel):
+class ActionVariant93(WireModel):
     request: ShipmentDelivery = Field(...)
     type: Literal['deliver_shipment'] = Field(...)
 
-class ActionVariant93(WireModel):
+class ActionVariant94(WireModel):
     request: FacilityJobAddRequest = Field(...)
     type: Literal['facility_job_add'] = Field(...)
 
-class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91 | ActionVariant92 | ActionVariant93']):
+class Action(RootModel['ActionVariant1 | ActionVariant2 | ActionVariant3 | ActionVariant4 | ActionVariant5 | ActionVariant6 | ActionVariant7 | ActionVariant8 | ActionVariant9 | ActionVariant10 | ActionVariant11 | ActionVariant12 | ActionVariant13 | ActionVariant14 | ActionVariant15 | ActionVariant16 | ActionVariant17 | ActionVariant18 | ActionVariant19 | ActionVariant20 | ActionVariant21 | ActionVariant22 | ActionVariant23 | ActionVariant24 | ActionVariant25 | ActionVariant26 | ActionVariant27 | ActionVariant28 | ActionVariant29 | ActionVariant30 | ActionVariant31 | ActionVariant32 | ActionVariant33 | ActionVariant34 | ActionVariant35 | ActionVariant36 | ActionVariant37 | ActionVariant38 | ActionVariant39 | ActionVariant40 | ActionVariant41 | ActionVariant42 | ActionVariant43 | ActionVariant44 | ActionVariant45 | ActionVariant46 | ActionVariant47 | ActionVariant48 | ActionVariant49 | ActionVariant50 | ActionVariant51 | ActionVariant52 | ActionVariant53 | ActionVariant54 | ActionVariant55 | ActionVariant56 | ActionVariant57 | ActionVariant58 | ActionVariant59 | ActionVariant60 | ActionVariant61 | ActionVariant62 | ActionVariant63 | ActionVariant64 | ActionVariant65 | ActionVariant66 | ActionVariant67 | ActionVariant68 | ActionVariant69 | ActionVariant70 | ActionVariant71 | ActionVariant72 | ActionVariant73 | ActionVariant74 | ActionVariant75 | ActionVariant76 | ActionVariant77 | ActionVariant78 | ActionVariant79 | ActionVariant80 | ActionVariant81 | ActionVariant82 | ActionVariant83 | ActionVariant84 | ActionVariant85 | ActionVariant86 | ActionVariant87 | ActionVariant88 | ActionVariant89 | ActionVariant90 | ActionVariant91 | ActionVariant92 | ActionVariant93 | ActionVariant94']):
     model_config = ConfigDict(frozen=True)
 
 class ActionRunOutcomeVariant1(WireModel):

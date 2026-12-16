@@ -419,6 +419,9 @@ pub enum Action {
     FactionFacilityDismantle {
         facility_id: String,
     },
+    FacilityRepair {
+        facility_id: String,
+    },
     FacilitySetAccess(FacilityAccessRequest),
     FacilitySetOutputPrice(FacilityOutputPriceRequest),
     FacilitySetName(FacilityNameRequest),
