@@ -3158,6 +3158,7 @@ fn dock_required_passthrough_commands_dock_before_dispatch() {
         "modify_order",
         "facility_dismantle",
         "faction_facility_dismantle",
+        "facility_repair",
         "facility_set_access",
         "facility_set_output_price",
         "facility_set_name",
