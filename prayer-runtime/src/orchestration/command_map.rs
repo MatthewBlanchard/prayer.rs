@@ -124,7 +124,7 @@ fn command_payload_fields(command_name: &str) -> Option<&'static [&'static str]>
         | "espionage" | "survey" | "dock" | "undock" | "set_home" | "self_destruct"
         | "scrap_wreck" | "sell_wreck" => &[],
         "cloak" => &["mode"],
-        "hunt" | "scan" | "find" | "citizenship_apply" | "citizenship_withdraw" | "citizenship_renounce" => &["target"],
+        "hunt" | "scan" | "citizenship_apply" | "citizenship_withdraw" | "citizenship_renounce" => &["target"],
         "prepay_tax" => &["quantity"],
         "faction_prepay_tax" => &["amount"],
         "cancel_craft_job" => &["job_id"],
@@ -139,7 +139,7 @@ fn command_payload_fields(command_name: &str) -> Option<&'static [&'static str]>
         "supply_commission" => &["id", "item_id", "quantity"],
         "mine" => &["resource"],
         "attack" => &["target_id"],
-        "go" | "load_passenger" => &["destination"],
+        "load_passenger" => &["destination"],
         "accept_mission" | "abandon_mission" | "complete_mission" => &["mission_id"],
         "decline_mission" => &["template_id"],
         "repair" => &["target", "item_id", "quantity"],

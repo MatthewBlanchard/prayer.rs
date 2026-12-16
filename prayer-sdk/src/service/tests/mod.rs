@@ -1542,11 +1542,11 @@ async fn state_snapshot_serializes_shared_facility_catalog() {
 }
 
 async fn submit_go_action(service: &RuntimeService, id: Uuid, target: &str) {
-    let run = prayer_actions::RunId(format!("test-go-{target}-{}", Uuid::new_v4()));
+    let run = prayer_actions::RunId(format!("test-travel-{target}-{}", Uuid::new_v4()));
     let claim = service.try_acquire_action_lane(id, run.clone()).await.expect("acquire action lane");
-    service.submit_action_batch(id, &claim, crate::action_envelopes(&run, vec![prayer_actions::Action::Go {
-        destination: prayer_actions::GoTarget::Identifier(target.into()),
-    }])).await.expect("submit go action");
+    service.submit_action_batch(id, &claim, crate::action_envelopes(&run, vec![prayer_actions::Action::Travel {
+        poi: target.into(),
+    }])).await.expect("submit travel action");
 }
 
 #[tokio::test]

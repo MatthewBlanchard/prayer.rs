@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LaneBusyError, Prayer, PrayerCompatibilityError, PrayerConnectionError, PrayerAbortError, PrayerTimeoutError, action, actions, dock, go, mine, undock, wait } from "../dist/src/index.js";
+import { LaneBusyError, Prayer, PrayerCompatibilityError, PrayerConnectionError, PrayerAbortError, PrayerTimeoutError, action, actions, dock, jump, jumpWormhole, mine, travel, undock, wait } from "../dist/src/index.js";
 
 const META = { apiVersion: "1.0", serverVersion: "test", actionSchemaVersion: 5, capabilities: [] };
 const BOT = { botId: "bot", name: "miner", connection: "connected", stateVersion: 1, observedAt: null };
@@ -16,9 +16,9 @@ const connectBot = async (handler) => (await connect((url, init) => url.endsWith
 
 test("connect negotiates v1 and constructors emit exact wire actions", async () => {
   await connect(() => response({}));
-  assert.deepEqual([undock(), go({ poi: "sol" }), dock()], [{ type: "undock" }, { type: "go", request: { destination: { kind: "poi", value: "sol" } } }, { type: "dock" }]);
-  assert.deepEqual(go({ system: "alpha" }), { type: "go", request: { destination: { kind: "system", value: "alpha" } } });
-  assert.deepEqual(go({ kind: "coordinate", x: 3, y: -2 }), { type: "go", request: { destination: { kind: "coordinate", x: 3, y: -2 } } });
+  assert.deepEqual([undock(), travel("sol"), dock()], [{ type: "undock" }, { type: "travel", request: { poi: "sol" } }, { type: "dock" }]);
+  assert.deepEqual(jump("alpha"), { type: "jump", request: { system: "alpha" } });
+  assert.deepEqual(jumpWormhole("wh_1"), { type: "jump_wormhole", request: { poi: "wh_1" } });
   const job = { facility_id: "f", recipe_id: "r", deliver_to: "faction" };
   assert.deepEqual(actions.facilityJobAdd(job), { type: "facility_job_add", request: job });
   assert.deepEqual(actions.interactPoi(), { type: "interact_poi" });
@@ -101,7 +101,7 @@ test("consumer mutation cannot corrupt the internal state cache", async () => {
 
 test("complete action helper catalog emits canonical wire actions", () => {
   const expected = [
-    "undock", "dock", "wait", "mine", "go", "directGo", "mineAt", "transferAt", "interactPoi", "payBounty", "halt", "transfer", "setHome", "find", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
+    "undock", "dock", "wait", "mine", "travel", "jump", "jumpWormhole", "interactPoi", "payBounty", "halt", "transfer", "setHome", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
     "acceptMission", "abandonMission", "declineMission", "completeMission", "loadPassenger", "unloadPassenger", "buy", "sell", "cancelBuy", "cancelSell",
     "factionCreate", "factionInvite", "factionAcceptInvite", "factionKick", "factionSetRole", "foundStation", "facilityBuild", "factionFacilityBuild", "facilityUpgrade",
     "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "facilityRepair", "acceptShipment", "deliverShipment", "facilityJobAdd", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",

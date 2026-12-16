@@ -153,9 +153,9 @@ impl RuntimeReadContext {
 pub fn capabilities_for_action(action: &str) -> Vec<RuntimeCapability> {
     use RuntimeCapability::*;
     match action.trim().to_ascii_lowercase().as_str() {
-        "direct_go" | "go" | "find" | "refuel" | "dock" | "set_home" => vec![Actor, Navigation],
+        "travel" | "jump" | "jump_wormhole" | "refuel" | "dock" | "set_home" => vec![Actor, Navigation],
         "buy" | "sell" | "cancel_buy" | "cancel_sell" => vec![Actor, Inventory, Market],
-        "transfer_at" | "mine_at" | "transfer" | "mine" => vec![Actor, Navigation, Inventory],
+        "transfer" | "mine" => vec![Actor, Navigation, Inventory],
         "say" => vec![Actor, Nearby],
         "craft" | "commission_ship" => vec![Actor, Inventory, Facility],
         _ => vec![Actor],
@@ -169,6 +169,6 @@ mod tests {
     #[test]
     fn commands_declare_focused_capabilities() {
         assert_eq!(capabilities_for_action("buy"), vec![RuntimeCapability::Actor, RuntimeCapability::Inventory, RuntimeCapability::Market]);
-        assert_eq!(capabilities_for_action("go"), vec![RuntimeCapability::Actor, RuntimeCapability::Navigation]);
+        assert_eq!(capabilities_for_action("travel"), vec![RuntimeCapability::Actor, RuntimeCapability::Navigation]);
     }
 }

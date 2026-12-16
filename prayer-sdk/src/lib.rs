@@ -14,7 +14,7 @@ use std::time::Duration;
 pub use prayer_actions::{
     Action, BuyRequest, CommissionShipRequest, CraftRequest, FacilityAccessRequest,
     FacilityJobAddRequest, FacilityNameRequest, FacilityOutputPriceRequest, FacilityUpgradeRequest,
-    FindRequest, GoTarget, ItemId, RecycleRequest, RunId, SayRequest, SellRequest,
+    ItemId, RecycleRequest, RunId, SayRequest, SellRequest,
     ServiceTransferRequest, ShipmentAcceptance, ShipmentDelivery, TradeItem, TradeOfferRequest,
     TransferEndpoint, TransferItem, TransferRequest, TransferSubject,
 };
@@ -163,7 +163,7 @@ impl From<ActionBatchOutcome> for ActionRunOutcome {
 pub mod prelude {
     pub use crate::{
         Action, ActionRunHandle, ActionRunOutcome, BotHandle, BotSelector, BotState, BotStateEntry,
-        Catalog, Galaxy, GoTarget, LaneOwner, PrayerSdk, PrayerSdkOptions, PrayerState,
+        Catalog, Galaxy, LaneOwner, PrayerSdk, PrayerSdkOptions, PrayerState,
         QueueSnapshot, RunId, RunStatus, SdkClientError, SdkError, SdkExecutionError,
         StartupAccountStatus, StartupReport, StationMarket, WaitOptions,
     };

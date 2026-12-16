@@ -743,7 +743,7 @@ impl RuntimeService {
         progress.action_index = effect.index;
         progress.operation = Some(effect.operation.clone());
         progress.request_id = Some(effect.request_id);
-        if let prayer_actions::Action::Transfer(intent) | prayer_actions::Action::TransferAt { transfer: intent, .. } = &effect.action.action {
+        if let prayer_actions::Action::Transfer(intent) = &effect.action.action {
             progress.transfer = Some(intent.clone());
         }
         if let Some(frame) = self.session_store.proof(id, &effect) {

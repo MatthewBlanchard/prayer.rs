@@ -1,7 +1,7 @@
 //! Materialization between kernel actions and executor-ready typed actions.
 
 use prayer_actions::{
-    Action, ActionArg, BuyRequest, GoTarget, ResolvedAction, SellRequest,
+    Action, ActionArg, BuyRequest, ResolvedAction, SellRequest,
     TransferEndpoint, TransferItem, TransferRequest, TransferSubject,
 };
 use thiserror::Error;
@@ -16,32 +16,14 @@ pub fn resolve_action(action: Action) -> Result<ResolvedAction, ActionBridgeErro
     let (name, args) = match action {
         Action::Halt => plain("halt"),
         Action::Wait { ticks } => typed_one("wait", integer(ticks)?),
-        Action::Go { destination } => typed_one("go", ActionArg::GoTarget(match destination {
-            GoTarget::Identifier(v) | GoTarget::System(v) | GoTarget::Poi(v) => v,
-            GoTarget::Coordinate { x, y } => format!("{x},{y}"),
-        })),
-        Action::DirectGo { poi, systems, reserve, round_trip, dock } => {
-            if poi.trim().is_empty() || systems.is_empty() || systems.iter().any(|s| s.trim().is_empty())
-                || systems.iter().collect::<std::collections::HashSet<_>>().len() != systems.len()
-            {
-                return Err(ActionBridgeError::Invalid("expected a nonempty simple route".into()));
-            }
-            let mut args = vec![ActionArg::PoiId(poi), integer(reserve)?, ActionArg::Integer(i64::from(round_trip)), ActionArg::Integer(i64::from(dock))];
-            args.extend(systems.into_iter().map(ActionArg::SystemId));
-            ("direct_go".into(), args)
-        }
-        Action::MineAt { poi, resource } => ("mine_at".into(), vec![ActionArg::ItemId(resource.0), ActionArg::PoiId(poi)]),
-        Action::TransferAt { poi, transfer } => {
-            let mut args = transfer_args(transfer)?;
-            args.push(ActionArg::PoiId(poi));
-            ("transfer_at".into(), args)
-        }
+        Action::Travel { poi } => typed_one("travel", ActionArg::PoiId(poi)),
+        Action::Jump { system } => typed_one("jump", ActionArg::SystemId(system)),
+        Action::JumpWormhole { poi } => typed_one("jump_wormhole", ActionArg::PoiId(poi)),
         Action::Dock => plain("dock"),
         Action::Undock => plain("undock"),
         Action::Mine { resource } => ("mine".into(), resource.map(|id| vec![ActionArg::ItemId(id.0)]).unwrap_or_default()),
         Action::Transfer(r) => ("transfer".into(), transfer_args(r)?),
         Action::SetHome => plain("set_home"),
-        Action::Find(r) => ("find".into(), any_args(r.targets)),
         Action::Survey => plain("survey"),
         Action::Attack { target_id } => one("attack", target_id),
         Action::Scan { target } => ("scan".into(), target.map(|v| vec![ActionArg::Any(v)]).unwrap_or_default()),
@@ -251,7 +233,9 @@ fn endpoint_text(endpoint: TransferEndpoint) -> String {
 #[test]
 fn typed_navigation_and_service_actions_roundtrip() {
     for value in [
-        serde_json::json!({"type":"direct_go","request":{"poi":"home","systems":["east"],"reserve":5,"round_trip":true,"dock":true}}),
+        serde_json::json!({"type":"travel","request":{"poi":"home"}}),
+        serde_json::json!({"type":"jump","request":{"system":"east"}}),
+        serde_json::json!({"type":"jump_wormhole","request":{"poi":"wh_1"}}),
         serde_json::json!({"type":"interact_poi"}),
         serde_json::json!({"type":"pay_bounty","request":{"empire_id":"example"}}),
         serde_json::json!({"type":"insure_ship","request":{}}),

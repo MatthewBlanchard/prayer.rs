@@ -33,8 +33,8 @@ let sdk = PrayerSdk::connect(
 let bot = sdk.bot("my-miner").await?;
 let run = bot.start_actions([
     Action::Undock,
-    Action::Go {
-        destination: GoTarget::Poi("sol_central".into()),
+    Action::Travel {
+        poi: "sol_central".into(),
     },
     Action::Dock,
 ]).await?;

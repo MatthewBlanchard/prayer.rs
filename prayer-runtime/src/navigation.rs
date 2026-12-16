@@ -5,7 +5,6 @@ pub mod fuel;
 use crate::engine::ActiveCommandState;
 use crate::read_context::{ExecutionReadContext, PlanningState};
 use crate::state::GalaxyData;
-use prayer_actions::ActionArg;
 
 pub trait NavigationState {
     fn system(&self) -> Option<&str>;
@@ -50,30 +49,24 @@ pub fn active_command_navigation_target(
     state: &impl NavigationState, active_command: &ActiveCommandState,
 ) -> Option<NavigationTarget> {
     match active_command {
-        ActiveCommandState::Go(go) => resolve_go_target(state, &go.target).ok(),
         ActiveCommandState::Mine(mine) => {
             let poi = nearest_mining_poi(state, mine.resource.as_deref(), |_| true)?;
             poi_navigation_target(state, &poi.clone(), poi)
         }
-        ActiveCommandState::Refuel(refuel) => {
-            let (system, poi) = refuel.target_system.clone().zip(refuel.target_poi.clone())
-                .or_else(|| nearest_refuel_station(state))?;
-            Some(NavigationTarget { label: poi.clone(), system, poi: Some(poi) })
-        }
-        ActiveCommandState::Find(_) => nearest_find_navigation_target(state),
         ActiveCommandState::Wait(_) => None,
     }
 }
 
-pub fn resolve_go_target(state: &impl NavigationState, target: &str) -> Result<NavigationTarget, String> {
-    if state.galaxy().system_records.contains_key(target) {
-        return Ok(NavigationTarget { label: target.into(), system: target.into(), poi: None });
+pub fn resolve_navigation_target(state: &impl NavigationState, target: &str) -> Option<NavigationTarget> {
+    let galaxy = state.galaxy();
+    if galaxy.system_records.contains_key(target) {
+        return Some(NavigationTarget { label: target.into(), system: target.into(), poi: None });
     }
-    let poi_id = resolve_poi_id(state, target).ok_or_else(|| format!("Unknown destination: '{target}'."))?;
-    let system = state.galaxy().poi_records.get(poi_id.as_str()).map(|p| p.system_id.clone())
-        .or_else(|| state.system().map(str::to_string))
-        .unwrap_or_else(|| target.into());
-    Ok(NavigationTarget { label: target.into(), system, poi: Some(poi_id) })
+    let poi = galaxy.poi_records.get(target).or_else(|| {
+        galaxy.poi_records.values().find(|p| p.info.base_id.as_deref() == Some(target))
+    })?;
+    let system = if poi.system_id.is_empty() { state.system()?.to_string() } else { poi.system_id.clone() };
+    Some(NavigationTarget { label: target.into(), system, poi: Some(poi.id.clone()) })
 }
 
 pub fn nearest_station_poi(state: &impl NavigationState) -> Option<String> {
@@ -122,48 +115,6 @@ pub fn nearest_refuel_station(state: &impl NavigationState) -> Option<(String, S
         .map(|(_, sys, poi)| (sys, poi))
 }
 
-pub fn nearest_find_navigation_target(state: &impl NavigationState) -> Option<NavigationTarget> {
-    let current_system = state.system()?;
-    if let Some(poi) = nearest_unvisited_poi_in_system(state, current_system) {
-        return poi_navigation_target(state, &poi.clone(), poi);
-    }
-    ordered_find_target_systems(state, current_system).into_iter()
-        .find(|s| s == current_system || state.galaxy().next_hop_toward(current_system, s).is_some())
-        .map(|system| NavigationTarget { label: system.clone(), system, poi: None })
-}
-
-pub fn ordered_find_target_systems(state: &impl NavigationState, current_system: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if nearest_unvisited_poi_in_system(state, current_system).is_some() {
-        out.push(current_system.into());
-    }
-    let galaxy = state.galaxy();
-    let mut candidates: Vec<String> = galaxy.system_records.keys().cloned().collect();
-    candidates.sort();
-    candidates.sort_by_key(|s| galaxy.hop_distance(current_system, s).unwrap_or(usize::MAX / 2));
-    for sys in candidates {
-        if sys != current_system && (nearest_unvisited_poi_in_system(state, &sys).is_some()
-            || !galaxy.system_records.get(&sys).is_some_and(|s| s.first_entered_unix.is_some()))
-        {
-            out.push(sys);
-        }
-    }
-    out
-}
-
-pub fn nearest_unvisited_poi_in_system(state: &impl NavigationState, system_id: &str) -> Option<String> {
-    state.galaxy().poi_records.values()
-        .filter(|p| p.system_id == system_id && p.first_visited_unix.is_none())
-        .map(|p| p.id.clone())
-        .min()
-}
-
-fn resolve_poi_id(state: &impl NavigationState, value: &str) -> Option<String> {
-    let pois = &state.galaxy().poi_records;
-    if pois.contains_key(value) { return Some(value.into()); }
-    pois.values().find(|p| p.info.base_id.as_deref() == Some(value)).map(|p| p.id.clone())
-}
-
 fn poi_navigation_target(state: &impl NavigationState, label: &str, poi_id: String) -> Option<NavigationTarget> {
     let system = state.galaxy().poi_records.get(&poi_id).map(|p| p.system_id.clone())
         .or_else(|| state.system().map(str::to_string))?;
@@ -193,10 +144,6 @@ fn is_pirate_label(value: &str) -> bool {
     value.trim().to_ascii_lowercase()
         .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
         .any(|part| matches!(part, "pirate" | "pirates"))
-}
-
-pub fn active_command_first_arg(args: &[ActionArg]) -> Option<String> {
-    args.first().map(ActionArg::as_text)
 }
 
 #[cfg(test)]
@@ -240,13 +187,6 @@ mod tests {
             id: id.into(), system_id: system_id.into(),
             info: crate::state::PoiInfoData { poi_type: "station".into(), ..Default::default() }, ..Default::default()
         })
-    }
-
-    #[test]
-    fn resolve_go_target_errors_when_target_unknown() {
-        let state = NavFixture::default();
-        let err = resolve_go_target(&state.context(), "missing_target").expect_err("expected error");
-        assert!(err.contains("Unknown destination"));
     }
 
     #[test]

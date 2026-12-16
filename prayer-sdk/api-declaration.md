@@ -22,7 +22,7 @@ private.
   `LaneOwner`, `QueueSnapshot`.
 - Errors: `SdkError`, `SdkClientError`, `SdkExecutionError`,
   `SdkErrorDetails`.
-- Typed actions: the root re-exports `Action`, `RunId`, `GoTarget`, `ItemId`,
+- Typed actions: the root re-exports `Action`, `RunId`, `ItemId`,
   all supported request records, and the transfer/trade value types from
   `prayer-actions`.
 

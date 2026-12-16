@@ -50,25 +50,6 @@ pub struct FacilityJobAddRequest {
     pub deliver_to: Option<String>,
 }
 
-/// A source location retained for diagnostics and active-line projection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SourceRef {
-    pub source_name: Option<String>,
-    pub start: usize,
-    pub end: usize,
-    pub line: Option<u32>,
-}
-
-/// A materialized navigation destination.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum GoTarget {
-    Identifier(String),
-    System(String),
-    Poi(String),
-    Coordinate { x: i64, y: i64 },
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TransferRequest {
     pub subject: TransferSubject,
@@ -158,11 +139,6 @@ pub struct SellRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct FindRequest {
-    pub targets: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SayRequest {
     pub content: String,
     pub channel: String,
@@ -227,7 +203,6 @@ pub enum ActionArg {
     ItemId(String),
     SystemId(String),
     PoiId(String),
-    GoTarget(String),
     ShipId(String),
     ListingId(String),
     MissionId(String),
@@ -247,7 +222,7 @@ impl ActionArg {
         match self {
             Self::Integer(_) => None,
             Self::Any(v) | Self::ItemId(v) | Self::SystemId(v) | Self::PoiId(v)
-            | Self::GoTarget(v) | Self::ShipId(v) | Self::ListingId(v) | Self::MissionId(v)
+            | Self::ShipId(v) | Self::ListingId(v) | Self::MissionId(v)
             | Self::ModuleId(v) | Self::RecipeId(v) => Some(v),
         }
     }
@@ -277,16 +252,14 @@ impl ResolvedAction {
 pub enum Action {
     Halt,
     Wait { ticks: u64 },
-    DirectGo { poi: String, systems: Vec<String>, reserve: u64, round_trip: bool, dock: bool },
-    MineAt { poi: String, resource: ItemId },
-    TransferAt { poi: String, transfer: TransferRequest },
-    Go { destination: GoTarget },
+    Travel { poi: String },
+    Jump { system: String },
+    JumpWormhole { poi: String },
     Dock,
     Undock,
     Mine { resource: Option<ItemId> },
     Transfer(TransferRequest),
     SetHome,
-    Find(FindRequest),
     Survey,
     InteractPoi,
     Attack { target_id: String },
@@ -418,14 +391,6 @@ impl ActionEnvelope {
     pub fn new(id: impl Into<ActionId>, action: Action, origin: ActionOrigin) -> Self {
         Self { schema_version: ACTION_SCHEMA_VERSION, id: id.into(), action, origin }
     }
-}
-
-/// Serializable executor state attached to a single running action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContinuationEnvelope {
-    pub schema_version: u32,
-    pub executor: String,
-    pub state: serde_json::Value,
 }
 
 /// Stable completion classification; detailed messages remain executor-owned.

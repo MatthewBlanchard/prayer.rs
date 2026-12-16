@@ -56,8 +56,8 @@ be explicit and compiler-checked.
 let outcome = bot
     .execute_actions([
         Action::Undock,
-        Action::Go {
-            destination: GoTarget::Poi("sol_central".into()),
+        Action::Travel {
+            poi: "sol_central".into(),
         },
         Action::Dock,
     ])
@@ -73,8 +73,8 @@ handle:
 let run = bot
     .start_actions([
         Action::Undock,
-        Action::Go {
-            destination: GoTarget::Poi("sol_central".into()),
+        Action::Travel {
+            poi: "sol_central".into(),
         },
     ])
     .await?;

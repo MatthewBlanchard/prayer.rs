@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+use crate::EngineExecutionResult;
 use crate::engine::{GalaxyData, MarketData, MarketOrder, SalvageData, SpaceLootInfo};
 use crate::state::{PoiInfoData, PoiKnowledge, PoiResourceData, SystemKnowledge};
 use prayer_actions::{Action, ActionArg, BuyRequest, CraftRequest, FacilityAccessRequest, FacilityNameRequest, FacilityOutputPriceRequest, FacilityUpgradeRequest, ItemId};
@@ -12,7 +13,6 @@ use spacemolt_lib_rs::{data::WreckCargoItem, schema::ExchangeOrder, ClientError,
 fn a(s: &str) -> ActionArg { ActionArg::Any(s.into()) }
 fn it(s: &str) -> ActionArg { ActionArg::ItemId(s.into()) }
 fn n(v: i64) -> ActionArg { ActionArg::Integer(v) }
-fn gt(s: &str) -> ActionArg { ActionArg::GoTarget(s.into()) }
 fn sh(s: &str) -> ActionArg { ActionArg::ShipId(s.into()) }
 
 fn command(action: &str, args: Vec<ActionArg>) -> ResolvedAction {
@@ -23,9 +23,6 @@ fn planner(action: &str, args: Vec<ActionArg>) -> CommandPlanner {
 }
 fn from_act(action: Action) -> CommandPlanner {
     CommandPlanner::from_action(action, None, HashSet::new()).expect("typed planner")
-}
-fn from_json(v: Value) -> CommandPlanner {
-    from_act(serde_json::from_value(v).expect("valid action json"))
 }
 fn ok(v: Value) -> Option<ApiOutcome> { Some(ApiOutcome::Success(v)) }
 fn ok_msg(m: &str) -> Option<ApiOutcome> { ok(json!({"result": {"message": m}})) }
@@ -329,23 +326,24 @@ fn attack_uses_v2_target_id_payload_key() {
 }
 
 #[test]
-fn dock_without_candidates_completes_with_notice() {
-    let s = PlanningState { system: Some("sol".into()), ..Default::default() };
-    let r = step_done(&mut planner("dock", vec![]), &s, None);
-    assert_eq!(r.result_message.as_deref(), Some("No dockable base available in the current system."));
+fn dock_fails_fast_when_current_poi_unknown_or_undockable() {
+    let unknown = PlanningState { system: Some("sol".into()), ..Default::default() };
+    assert!(planner("dock", vec![]).next(&unknown, None).is_err());
+    let mut non_dockable = nav_state();
+    non_dockable.current_poi = Some("poi_mine".into());
+    assert!(planner("dock", vec![]).next(&non_dockable, None).is_err());
 }
 
 #[test]
-fn dock_when_undocked_at_target_issues_dock_then_incomplete() {
+fn dock_when_undocked_at_dockable_poi_issues_dock_and_completes() {
     let mut s = docked_state("sol", "station_1");
     s.docked = false;
     let mut p = planner("dock", vec![]);
     let (action, payload) = expect_api_call(p.next(&s, None).expect("plan"));
     assert_eq!(action, "spacemolt/dock");
     assert!(payload.is_none());
-    let r = step_done(&mut p, &s, ok(json!({})));
-    assert!(!r.completed);
-    assert_eq!(r.result_message.as_deref(), Some("Docking at station_1..."));
+    let r = step_done(&mut p, &s, ok_msg("Docked."));
+    assert!(r.completed);
 }
 
 #[test]
@@ -454,65 +452,61 @@ fn unknown_command_errors_like_transport() {
 
 #[test]
 fn every_high_level_command_plans_a_first_operation() {
-    for action in ["wait", "mine", "go", "find", "refuel", "dock", "set_home", "transfer", "buy", "sell", "cancel_buy", "cancel_sell", "halt"] {
+    for action in ["wait", "mine", "travel", "jump", "jump_wormhole", "refuel", "dock", "set_home", "transfer", "buy", "sell", "cancel_buy", "cancel_sell", "halt"] {
         let _ = planner(action, vec![a("x")]).next(&PlanningState::default(), None);
     }
 }
 
 #[test]
-fn go_when_already_at_target_completes() {
-    let r = step_done(&mut planner("go", vec![gt("poi_home")]), &nav_state(), None);
+fn travel_when_already_at_target_completes() {
+    let r = step_done(&mut planner("travel", vec![ActionArg::PoiId("poi_home".into())]), &nav_state(), None);
     assert!(r.completed);
     assert_eq!(r.result_message.as_deref(), Some("Already at poi_home."));
 }
 
 #[test]
-fn go_travels_within_system_and_records_continuation() {
+fn travel_within_system_issues_spacemolt_travel_without_continuation() {
     let s = nav_state();
-    let mut p = planner("go", vec![gt("poi_mine")]);
+    let mut p = planner("travel", vec![ActionArg::PoiId("poi_mine".into())]);
     let (action, payload) = step_api(&mut p, &s, None);
     assert_eq!(action, "spacemolt/travel");
     assert_eq!(payload["id"], "poi_mine");
     let r = step_done(&mut p, &s, ok(json!({})));
     assert!(!r.completed);
     assert_eq!(r.result_message.as_deref(), Some("Traveling to poi_mine..."));
-    let Some(ActiveCommandState::Go(go)) = p.continuation() else { unreachable!("go continuation expected") };
-    assert_eq!((go.resolved_system.as_deref(), go.resolved_poi.as_deref(), go.did_move), (Some("sol"), Some("poi_mine"), true));
+    assert!(p.continuation().is_none());
 }
 
 #[test]
-fn go_jumps_along_next_hop_toward_remote_system() {
-    let (action, payload) = step_api(&mut planner("go", vec![gt("beta")]), &nav_state(), None);
-    assert_eq!(action, "spacemolt/jump");
-    assert_eq!(payload["id"], "alpha");
-}
-
-#[test]
-fn go_starts_fresh_when_continuation_target_changes() {
-    let cont = Some(ActiveCommandState::Go(GoState { target: "beta".into(), resolved_system: Some("beta".into()), did_move: true, ..Default::default() }));
-    let mut p = CommandPlanner::new(command("go", vec![gt("poi_mine")]), cont, HashSet::new());
-    let (action, payload) = step_api(&mut p, &nav_state(), None);
-    assert_eq!(action, "spacemolt/travel");
-    assert_eq!(payload["id"], "poi_mine");
-    let Some(ActiveCommandState::Go(go)) = p.continuation() else { unreachable!("go continuation expected") };
-    assert_eq!((go.target.as_str(), go.resolved_system.as_deref(), go.resolved_poi.as_deref()), ("poi_mine", Some("sol"), Some("poi_mine")));
-}
-
-#[test]
-fn go_undocks_first_when_docked() {
+fn travel_fails_fast_when_docked_or_cross_system() {
     let mut s = nav_state();
     s.docked = true;
-    let mut p = planner("go", vec![gt("poi_mine")]);
-    assert_eq!(expect_api_call(p.next(&s, None).expect("plan")).0, "spacemolt/undock");
-    let r = step_done(&mut p, &s, ok(json!({})));
-    assert!(!r.completed);
-    assert_eq!(r.result_message.as_deref(), Some("Undocking..."));
+    assert!(planner("travel", vec![ActionArg::PoiId("poi_mine".into())]).next(&s, None).is_err());
+    s.docked = false;
+    assert!(planner("travel", vec![ActionArg::PoiId("poi_far".into())]).next(&s, None).is_err());
+}
+
+#[test]
+fn jump_adjacent_system_succeeds_and_non_adjacent_or_docked_or_low_fuel_fails_fast() {
+    let mut s = nav_state();
+    (s.tank_capacity, s.tank, s.jump_burn) = (20, 10, Some(3));
+    let mut p = planner("jump", vec![ActionArg::SystemId("alpha".into())]);
+    let (action, payload) = step_api(&mut p, &s, None);
+    assert_eq!((action.as_str(), &payload["id"]), ("spacemolt/jump", &json!("alpha")));
+    assert!(p.continuation().is_none());
+    assert!(step_done(&mut planner("jump", vec![ActionArg::SystemId("sol".into())]), &s, None).completed);
+    assert!(planner("jump", vec![ActionArg::SystemId("beta".into())]).next(&s, None).is_err());
+    s.docked = true;
+    assert!(planner("jump", vec![ActionArg::SystemId("alpha".into())]).next(&s, None).is_err());
+    s.docked = false;
+    s.tank = 2;
+    assert!(planner("jump", vec![ActionArg::SystemId("alpha".into())]).next(&s, None).is_err());
 }
 
 #[test]
 fn transit_network_failure_confirms_against_fresh_state() {
     let s = nav_state();
-    let mut p = planner("go", vec![gt("poi_mine")]);
+    let mut p = planner("travel", vec![ActionArg::PoiId("poi_mine".into())]);
     let _ = expect_api_call(p.next(&s, None).expect("plan"));
     let op = p.next(&s, Some(ApiOutcome::Failure(OperationFailure::Client(ClientError::Timeout("timeout".into()))))).expect("plan");
     assert!(matches!(op, RuntimeOperation::RefreshState));
@@ -527,7 +521,7 @@ fn transit_network_failure_confirms_against_fresh_state() {
 #[test]
 fn transit_network_failure_without_transit_surfaces_original_error() {
     let s = nav_state();
-    let mut p = planner("go", vec![gt("poi_mine")]);
+    let mut p = planner("travel", vec![ActionArg::PoiId("poi_mine".into())]);
     let _ = expect_api_call(p.next(&s, None).expect("plan"));
     let op = p.next(&s, Some(ApiOutcome::Failure(OperationFailure::Client(ClientError::Timeout("timeout".into()))))).expect("plan");
     assert!(matches!(op, RuntimeOperation::RefreshState));
@@ -535,53 +529,19 @@ fn transit_network_failure_without_transit_surfaces_original_error() {
 }
 
 #[test]
-fn refuel_completes_when_fuel_full() {
-    let mut s = nav_state();
+fn refuel_fails_fast_when_undocked_and_succeeds_when_docked() {
+    let mut s = docked_state("sol", "station_1");
+    s.docked = false;
+    assert!(planner("refuel", vec![]).next(&s, None).is_err());
+    s.docked = true;
     s.fuel_pct = 100;
     assert_eq!(step_done(&mut planner("refuel", vec![]), &s, None).result_message.as_deref(), Some("Fuel already full."));
-}
-
-#[test]
-fn refuel_uses_cargo_without_known_station() {
-    let s = nav_state();
+    s.fuel_pct = 50;
     let mut p = planner("refuel", vec![]);
     let (action, payload) = step_api(&mut p, &s, None);
-    assert_eq!(action, "spacemolt/refuel");
-    assert_eq!(payload, json!({}));
-    let r = step_done(&mut p, &s, ok_msg("Used cargo fuel cells."));
+    assert_eq!((action.as_str(), payload), ("spacemolt/refuel", json!({})));
+    let r = step_done(&mut p, &s, ok_msg("Refueled."));
     assert!(r.completed && !r.halt_script);
-    assert_eq!(r.result_message.as_deref(), Some("Used cargo fuel cells."));
-}
-
-#[test]
-fn refuel_keeps_its_original_station_when_nearest_station_changes() {
-    let galaxy = Arc::new(GalaxyData {
-        system_records: HashMap::from([sys("alpha", &["beta"], Some("solarian")), sys("beta", &["alpha", "gamma"], Some("solarian")), sys("gamma", &["beta"], Some("solarian"))]),
-        poi_records: HashMap::from([poi_rec("alpha_station", "alpha", "station", Some("alpha_station")), poi_rec("gamma_station", "gamma", "station", Some("gamma_station"))]),
-        ..Default::default()
-    });
-    let initial = PlanningState { system: Some("alpha".into()), current_poi: Some("alpha_field".into()), galaxy: Arc::clone(&galaxy), ..Default::default() };
-    let mut first = planner("refuel", vec![]);
-    let _ = first.next(&initial, None).expect("select initial station");
-    let cont = first.continuation();
-    let Some(ActiveCommandState::Refuel(sel)) = cont.as_ref() else { panic!("refuel continuation expected") };
-    assert_eq!(sel.target_poi.as_deref(), Some("alpha_station"));
-
-    let moved = PlanningState { system: Some("gamma".into()), current_poi: Some("gamma_field".into()), galaxy, ..Default::default() };
-    let mut resumed = CommandPlanner::new(command("refuel", vec![]), cont, HashSet::new());
-    let _ = resumed.next(&moved, None).expect("resume refuel");
-    let Some(ActiveCommandState::Refuel(sel)) = resumed.continuation() else { panic!("refuel continuation expected") };
-    assert_eq!((sel.target_system.as_deref(), sel.target_poi.as_deref()), (Some("alpha"), Some("alpha_station")));
-}
-
-#[test]
-fn find_with_unknown_target_halts_with_suggestion() {
-    let mut s = nav_state();
-    add_item(&mut s, "iron_ore", 1);
-    let r = step_done(&mut planner("find", vec![a("iron_or")]), &s, None);
-    assert!(r.halt_script);
-    let msg = r.result_message.expect("message");
-    assert!(msg.contains("Unknown target `iron_or`") && msg.contains("Did you mean `iron_ore`?"));
 }
 
 #[test]
@@ -1271,95 +1231,6 @@ fn sell_targets_with_arg_use_single_stack_quantity() {
 }
 
 #[test]
-fn bound_no_fuel_stop_or_diversion() {
-    let mut s = nav_state();
-    (s.tank_capacity, s.jump_burn, s.tank) = (30, Some(3), 8);
-    let route = || from_json(json!({"type":"direct_go","request":{"poi":"poi_far","systems":["sol","alpha","beta"],"reserve":2,"round_trip":false,"dock":true}}));
-    assert!(route().next(&s, None).is_err());
-    s.tank = 11;
-    let (action, payload) = step_api(&mut route(), &s, None);
-    assert_eq!((action.as_str(), &payload["id"]), ("spacemolt/jump", &json!("alpha")));
-    (s.system, s.tank) = (Some("alpha".into()), 7);
-    assert!(route().next(&s, None).is_err());
-    s.tank = 15;
-    Arc::make_mut(&mut s.galaxy).system_records.get_mut("alpha").unwrap().connections.clear();
-    assert!(route().next(&s, None).is_err());
-}
-
-#[test]
-fn bound_mine_only_at_pinned_resource() {
-    let mut s = mining_state();
-    let mine = || from_json(json!({"type":"mine_at","request":{"resource":"iron","poi":"poi_mine"}}));
-    assert!(mine().next(&s, None).is_err());
-    s.current_poi = Some("poi_mine".into());
-    assert_eq!(expect_api_call(mine().next(&s, None).unwrap()).0, "spacemolt/mine");
-    let g = Arc::make_mut(&mut s.galaxy);
-    let res = std::mem::take(&mut g.poi_records.get_mut("poi_mine").unwrap().resources);
-    g.poi_records.get_mut("poi_home").unwrap().resources = res;
-    assert!(mine().next(&s, None).is_err());
-}
-
-#[test]
-fn bound_transfer_cannot_reposition() {
-    let mut s = station_market_state();
-    set_cargo(&mut s, &[("iron", 5)]);
-    let deposit = || from_json(json!({"type":"transfer_at","request":{"poi":"poi_home","transfer":{"from":{"kind":"cargo"},"to":{"kind":"faction"},"subject":{"kind":"item","id":"iron","quantity":3}}}}));
-    assert_eq!(expect_api_call(deposit().next(&s, None).unwrap()).0, "spacemolt_storage/deposit");
-    s.current_poi = Some("poi_mine".into());
-    assert!(deposit().next(&s, None).is_err());
-}
-
-#[test]
-fn bound_reserves_return_and_docks_only_at_destination() {
-    let mut s = nav_state();
-    (s.tank_capacity, s.jump_burn) = (20, Some(2));
-    let direct = |round_trip| from_act(Action::DirectGo { poi: "poi_mine".into(), systems: vec!["sol".into()], reserve: 3, round_trip, dock: !round_trip });
-    s.tank = 6;
-    assert!(direct(true).next(&s, None).is_err());
-    s.tank = 7;
-    let (action, payload) = step_api(&mut direct(true), &s, None);
-    assert_eq!((action.as_str(), &payload["id"]), ("spacemolt/travel", &json!("poi_mine")));
-    s.current_poi = Some("poi_mine".into());
-    assert_eq!(expect_api_call(direct(false).next(&s, None).unwrap()).0, "spacemolt/dock");
-}
-
-#[test]
-fn rescue_is_one_direct_funded_leg_only() {
-    let mut s = nav_state();
-    (s.tank_capacity, s.tank, s.jump_burn) = (95, 23, Some(1));
-    let go = |id: &str| planner("go", vec![gt(id)]);
-    let hop = "rescue:sol:alpha";
-    for bad in ["explore:alpha", "rescue:sol:beta", "rescue:beta:alpha", "rescue:sol:poi_mine"] {
-        assert!(go(bad).next(&s, None).is_err());
-    }
-    s.docked = true;
-    assert_eq!(expect_api_call(go(hop).next(&s, None).unwrap()).0, "spacemolt/undock");
-    s.docked = false;
-    let (action, payload) = step_api(&mut go(hop), &s, None);
-    assert_eq!((action.as_str(), &payload["id"]), ("spacemolt/jump", &json!("alpha")));
-    s.system = Some("alpha".into());
-    assert!(step_done(&mut go(hop), &s, None).completed);
-    s.system = Some("sol".into());
-    Arc::make_mut(&mut s.galaxy).poi_records.get_mut("poi_mine").unwrap().info.poi_type = "wormhole_entrance".into();
-    assert_eq!(expect_api_call(go("rescue:sol:poi_mine").next(&s, None).unwrap()).0, "spacemolt/travel");
-    s.tank = 4;
-    assert!(go(hop).next(&s, None).is_err());
-    s.tank = 5;
-    assert!(go(hop).next(&s, None).is_ok());
-}
-
-#[test]
-fn isolated_exploration_can_scout_with_fuel_in_reserve() {
-    let mut s = nav_state();
-    (s.tank_capacity, s.tank, s.jump_burn) = (100, 90, Some(2));
-    let go = |id: &str| planner("go", vec![gt(id)]);
-    assert_eq!(expect_api_call(go("explore:poi_mine").next(&s, None).unwrap()).0, "spacemolt/travel");
-    assert_eq!(expect_api_call(go("explore:alpha").next(&s, None).unwrap()).0, "spacemolt/jump");
-    s.tank = 26;
-    assert!(go("explore:alpha").next(&s, None).is_err());
-}
-
-#[test]
 fn account_services_use_only_the_generated_arguments() {
     let s = docked_state("sol", "home");
     for (action, key, params) in [
@@ -1376,7 +1247,7 @@ fn account_services_use_only_the_generated_arguments() {
 #[test]
 fn crossing_is_bound_to_the_current_entrance() {
     let mut s = nav_state();
-    let cross = |s: &PlanningState| planner("go", vec![gt("wormhole:poi_home")]).next(s, None);
+    let cross = |s: &PlanningState| planner("jump_wormhole", vec![ActionArg::PoiId("poi_home".into())]).next(s, None);
     assert!(cross(&s).is_err());
     Arc::make_mut(&mut s.galaxy).poi_records.get_mut("poi_home").unwrap().info.poi_type = "wormhole_entrance".into();
     let (action, body) = expect_api_call(cross(&s).unwrap());

@@ -1,242 +1,143 @@
-//! Navigation, refueling, and discovery command planning.
+//! Single-step navigation and docked refueling command planning.
 
 use super::*;
 
 impl CommandPlanner {
-    pub(super) fn direct_go(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
-        let invalid = || OperationFailure::InvalidIntent("unapproved route or insufficient onboard fuel".into());
-        let [ActionArg::PoiId(poi), ActionArg::Integer(reserve), ActionArg::Integer(round_trip), ActionArg::Integer(dock), path @ ..] =
-            self.command.args.as_slice()
-        else { return Err(invalid()); };
-        let route = path.iter().map(ActionArg::as_str).collect::<Option<Vec<_>>>().ok_or_else(invalid)?;
-        let current = state.system.as_deref().ok_or_else(invalid)?;
-        let i = route.iter().position(|s| *s == current).ok_or_else(invalid)?;
-        let dest = state.galaxy.poi_records.get(poi).ok_or_else(invalid)?;
-        let linked = |a: &str, b: &str| state.galaxy.system_records.get(a).is_some_and(|s| s.connections.iter().any(|c| c == b));
-        if route.last().copied() != Some(dest.system_id.as_str())
-            || route.windows(2).any(|p| !linked(p[0], p[1]) || (*round_trip == 1 && !linked(p[1], p[0])))
-        {
-            return Err(invalid());
+    /// Single-step in-system POI transit only. Fails fast if docked or if the
+    /// target POI is known to belong to another system.
+    pub(super) fn start_travel(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
+        let poi = required_text_arg(&self.command, 0, "travel")?.trim().to_string();
+        if poi.is_empty() {
+            return Err(OperationFailure::InvalidIntent("Travel requires a non-empty POI id.".into()));
         }
-        let arrived = state.current_poi.as_ref() == Some(poi) && current == dest.system_id;
-        let legs = (if arrived { 0 } else { route.len() - i }) + if *round_trip == 1 { route.len() } else { 0 };
-        let burn = state.jump_burn.filter(|n| *n > 0).ok_or_else(invalid)?;
-        let required = burn.checked_mul(legs as i64).and_then(|n| n.checked_add(*reserve)).ok_or_else(invalid)?;
-        if state.tank < required || state.tank > state.tank_capacity { return Err(invalid()); }
-        if arrived && (*dock == 0 || state.docked) {
-            return Ok(complete(completed_with_message("Approved destination reached.")));
+        if state.docked {
+            return Err(OperationFailure::InvalidIntent("Cannot travel while docked; undock first.".into()));
         }
-        if arrived || state.docked {
-            self.phase = Phase::AwaitPositioning { message: "Positioning at approved POI".into() };
-            return Ok(RuntimeOperation::SpaceMoltAction {
-                action: if arrived { "spacemolt/dock" } else { "spacemolt/undock" }.into(),
-                payload: None,
+        let current_poi_matches = state.current_poi.as_deref() == Some(poi.as_str())
+            || state.current_poi.as_deref()
+                .and_then(|cur| state.galaxy.poi_records.get(cur))
+                .is_some_and(|record| record.info.base_id.as_deref() == Some(poi.as_str()));
+        if current_poi_matches {
+            return Ok(complete(completed_with_message(format!("Already at {poi}."))));
+        }
+        if let Some(current_system) = state.system.as_deref() {
+            let known_record = state.galaxy.poi_records.get(poi.as_str()).or_else(|| {
+                state.galaxy.poi_records.values().find(|r| r.info.base_id.as_deref() == Some(poi.as_str()))
             });
+            if let Some(record) = known_record {
+                if !record.system_id.is_empty() && record.system_id != current_system {
+                    return Err(OperationFailure::InvalidIntent(format!(
+                        "Cannot travel to '{poi}': POI is in system '{}', not current system '{current_system}'.",
+                        record.system_id
+                    )));
+                }
+            }
         }
-        if let Some(next) = route.get(i + 1).map(|s| s.to_string()) {
-            return Ok(self.transit_call("jump", &next, format!("Jumping to {next}")));
-        }
-        let id = poi.clone();
-        Ok(self.transit_call("travel", &id, format!("Traveling to {id}")))
+        Ok(self.transit_call("travel", &poi, format!("Traveling to {poi}...")))
     }
 
-    pub(super) fn start_go(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
-        let target_token = required_text_arg(&self.command, 0, "go")?.to_string();
-        if let Some(id) = target_token.strip_prefix("wormhole:") {
-            let local = !id.trim().is_empty()
-                && state.current_poi.as_deref() == Some(id)
-                && state.galaxy.poi_records.get(id).is_some_and(|p| {
-                    p.info.poi_type == "wormhole_entrance" && !p.system_id.is_empty()
-                        && state.system.as_deref() == Some(p.system_id.as_str())
-                });
-            if !local || state.in_transit || state.docked {
-                return Err(OperationFailure::InvalidIntent("Crossing requires an undocked ship at the specified entrance".into()));
-            }
-            return Ok(self.final_call(
-                "spacemolt/jump",
-                Some(serde_json::json!(spacemolt_lib_rs::commands::SpacemoltJumpParams { id: id.into() })),
-            ));
+    /// Single adjacent gate hop only. Fails fast if docked, not adjacent, or
+    /// lacking fuel for the jump. No silent rerouting or mid-route refueling.
+    pub(super) fn start_jump(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
+        let system = required_text_arg(&self.command, 0, "jump")?.trim().to_string();
+        if system.is_empty() {
+            return Err(OperationFailure::InvalidIntent("Jump requires a non-empty system id.".into()));
         }
-        if let Some(step) = target_token.strip_prefix("rescue:") {
-            let (origin, dest) = step.split_once(':')
-                .ok_or_else(|| OperationFailure::InvalidIntent("Expected rescue:origin:destination".into()))?;
-            let target = resolve_go_target(state, dest).map_err(OperationFailure::InvalidIntent)?;
-            let (here, local) = (state.system.as_deref(), target.poi.as_deref());
-            if here == Some(target.system.as_str()) && (local.is_none() || local == state.current_poi.as_deref()) {
-                return Ok(complete(completed_with_message("Rescue leg complete.")));
-            }
-            let direct = match local {
-                None => state.galaxy.system_records.get(origin).is_some_and(|s| s.connections.iter().any(|id| id == dest)),
-                Some(id) => state.galaxy.poi_records.get(id).is_some_and(|p| p.system_id == origin && p.info.poi_type == "wormhole_entrance"),
-            };
-            let funded = state.jump_burn.is_some_and(|b| b > 0 && state.tank / b >= 5 && state.tank <= state.tank_capacity);
-            if here != Some(origin) || !direct || !funded || state.in_transit {
-                return Err(OperationFailure::InvalidIntent("Rescue needs a direct lane or local entrance and four burns in reserve".into()));
-            }
-            return self.step_toward_target(state, dest, &target.system, local);
+        if state.system.as_deref() == Some(system.as_str()) {
+            return Ok(complete(completed_with_message(format!("Already in {system}."))));
         }
-
-        let exploration = target_token.strip_prefix("explore:");
-        let target = resolve_go_target(state, exploration.unwrap_or(&target_token)).map_err(OperationFailure::InvalidIntent)?;
-        let mut go = match self.continuation.take() {
-            Some(ActiveCommandState::Go(g)) if g.target == target_token => g,
-            other => { self.continuation = other; GoState { target: target_token.clone(), ..GoState::default() } }
+        if state.docked {
+            return Err(OperationFailure::InvalidIntent("Cannot jump while docked; undock first.".into()));
+        }
+        let Some(current) = state.system.as_deref() else {
+            return Err(OperationFailure::InvalidIntent("Cannot jump: current system is unknown.".into()));
         };
-        go.resolved_system = Some(target.system.clone());
-        go.resolved_poi = target.poi.clone();
-
-        let arrived = target.poi.as_deref().map_or(
-            state.system.as_deref() == Some(target.system.as_str()),
-            |poi_id| state.current_poi.as_deref() == Some(poi_id),
-        );
-        if arrived {
-            self.continuation = Some(ActiveCommandState::Go(go));
-            return Ok(complete(completed_with_message(format!("Already at {}.", target.label))));
+        let adjacent = state.galaxy.system_records.get(current)
+            .is_some_and(|record| record.connections.iter().any(|c| c == &system));
+        if !adjacent {
+            return Err(OperationFailure::InvalidIntent(format!("Cannot jump to '{system}': not adjacent to '{current}'.")));
         }
-        if exploration.is_some() {
-            let enough = state.system.as_deref().zip(state.jump_burn).is_some_and(|(here, burn)| {
-                crate::navigation::fuel::FuelNetwork::new(state, burn, state.tank_capacity)
-                    .exploration_funded(here, state.current_poi.as_deref(), state.tank, &target.system, target.poi.as_deref())
-            });
-            if !enough {
-                return Err(OperationFailure::InvalidIntent("Exploration needs fuel for the outbound leg and a safe return".into()));
+        if let Some(burn) = state.jump_burn.filter(|b| *b > 0) {
+            if state.tank < burn {
+                return Err(OperationFailure::InvalidIntent(format!(
+                    "Insufficient fuel to jump to '{system}': have {}, need at least {burn}.",
+                    state.tank
+                )));
             }
+        } else if state.tank_capacity > 0 && state.tank <= 0 {
+            return Err(OperationFailure::InvalidIntent(format!("Insufficient fuel to jump to '{system}': tank is empty.")));
         }
-        go.did_move = true;
-        self.continuation = Some(ActiveCommandState::Go(go));
-        self.step_toward_target(state, &target.label, &target.system, target.poi.as_deref())
+        Ok(self.transit_call("jump", &system, format!("Jumping to {system}...")))
     }
 
+    /// Single wormhole crossing from an explicit local wormhole entrance POI.
+    pub(super) fn start_jump_wormhole(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
+        let id = required_text_arg(&self.command, 0, "jump_wormhole")?.trim().to_string();
+        let local = !id.is_empty()
+            && state.current_poi.as_deref() == Some(id.as_str())
+            && state.galaxy.poi_records.get(id.as_str()).is_some_and(|poi| {
+                poi.info.poi_type == "wormhole_entrance"
+                    && !poi.system_id.is_empty()
+                    && state.system.as_deref() == Some(poi.system_id.as_str())
+            });
+        if !local || state.in_transit || state.docked {
+            return Err(OperationFailure::InvalidIntent("Crossing requires an undocked ship at the specified entrance".into()));
+        }
+        self.phase = Phase::AwaitFinalCall;
+        Ok(RuntimeOperation::SpaceMoltAction {
+            action: "spacemolt/jump".into(),
+            payload: Some(serde_json::json!(spacemolt_lib_rs::commands::SpacemoltJumpParams { id })),
+        })
+    }
+
+    /// Refuel at the current dock only. Fails fast if undocked.
     pub(super) fn start_refuel(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
+        if !state.docked {
+            return Err(OperationFailure::InvalidIntent("Cannot refuel while undocked; dock at a station first.".into()));
+        }
         if state.fuel_pct >= 100 {
             return Ok(complete(completed_with_message("Fuel already full.")));
         }
-        let mut refuel = match self.continuation.take() {
-            Some(ActiveCommandState::Refuel(r)) => r,
-            other => { self.continuation = other; RefuelState::default() }
-        };
-        let target = refuel.target_system.clone().zip(refuel.target_poi.clone())
-            .or_else(|| nearest_refuel_station(state));
-        let Some((target_system, target_poi)) = target else {
-            return Ok(self.final_call("spacemolt/refuel", Some(serde_json::json!({}))));
-        };
-        refuel.target_system.get_or_insert_with(|| target_system.clone());
-        refuel.target_poi.get_or_insert_with(|| target_poi.clone());
-        self.continuation = Some(ActiveCommandState::Refuel(refuel));
-
-        if state.system.as_deref() != Some(target_system.as_str()) || state.current_poi.as_deref() != Some(target_poi.as_str()) {
-            return self.step_toward_target(state, &target_poi, &target_system, Some(&target_poi));
-        }
-        if !state.docked {
-            self.phase = Phase::AwaitPositioning { message: format!("Docking at `{target_poi}` to refuel...") };
-            return Ok(RuntimeOperation::SpaceMoltAction { action: "spacemolt/dock".into(), payload: None });
-        }
-        Ok(self.final_call("spacemolt/refuel", Some(serde_json::json!({}))))
+        self.phase = Phase::AwaitFinalCall;
+        Ok(RuntimeOperation::SpaceMoltAction { action: "spacemolt/refuel".into(), payload: Some(serde_json::json!({})) })
     }
 
-    pub(super) fn start_find(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
-        let targets: Vec<String> = self.command.args.iter().map(ActionArg::as_text)
-            .filter(|t| !t.trim().is_empty()).collect();
-        if let Some(found) = known_find_target(state, &targets) {
-            return Ok(complete(completed_with_message(found)));
-        }
-        if let Some(msg) = unknown_find_target_message(state, &targets) {
-            return Ok(complete(halted_with_message(msg)));
-        }
-        self.find_anywhere(state, targets)
-    }
-
-    pub(super) fn find_anywhere(&mut self, state: &PlanningState, targets: Vec<String>) -> Result<RuntimeOperation, OperationFailure> {
-        debug!(current_poi = state.current_poi.as_deref().unwrap_or("(none)"), docked = state.docked, system = state.system.as_deref().unwrap_or("(unknown)"), "find_anywhere: entry");
-        if state.docked {
-            self.phase = Phase::AwaitPositioning { message: "Undocking to find...".into() };
-            return Ok(RuntimeOperation::SpaceMoltAction { action: "spacemolt/undock".into(), payload: None });
-        }
-        let current_system = state.system.as_deref()
-            .ok_or_else(|| OperationFailure::InvalidIntent("Can't find: current system is unknown.".into()))?;
-        if let Some(target) = nearest_find_navigation_target(state).filter(|t| t.system == current_system && t.poi.is_some()) {
-            let target_poi = target.poi.as_deref().unwrap_or_default();
-            if state.current_poi.as_deref() != Some(target_poi) {
-                debug!(target_poi, "find_anywhere: traveling to unvisited poi");
-                self.record_find_target(&target.system);
-                return self.step_toward_target(state, &target.label, &target.system, target.poi.as_deref());
-            }
-        }
-        if !state.galaxy.system_records.get(current_system).is_some_and(|s| s.last_surveyed_unix.is_some()) {
-            debug!(current_system, "find_anywhere: calling survey_system");
-            self.phase = Phase::AwaitSurveyThenExplore { targets };
-            return Ok(RuntimeOperation::SpaceMoltAction { action: "spacemolt/survey_system".into(), payload: None });
-        }
-        self.find_explore(state, targets)
-    }
-
-    pub(super) fn find_explore(&mut self, state: &PlanningState, targets: Vec<String>) -> Result<RuntimeOperation, OperationFailure> {
-        let current_system = state.system.as_deref()
-            .ok_or_else(|| OperationFailure::InvalidIntent("Can't find: current system is unknown.".into()))?;
-        let candidate_systems = ordered_find_target_systems(state, current_system);
-        debug!(?candidate_systems, "find_explore: candidate systems for exploration");
-        if candidate_systems.is_empty() {
-            return Ok(complete(find_exhausted_result(&targets)));
-        }
-        if let Some(target) = nearest_find_navigation_target(state)
-            .filter(|t| t.system != current_system && candidate_systems.contains(&t.system))
-        {
-            debug!(target_system = target.system, "find_explore: jumping toward target system");
-            self.record_find_target(&target.system);
-            return self.step_toward_target(state, &target.label, &target.system, target.poi.as_deref());
-        }
-        if candidate_systems.iter().all(|s| s == current_system) {
-            return Ok(complete(incomplete_with_message(format!("Finding in `{current_system}`..."))));
-        }
-        Ok(complete(find_exhausted_result(&targets)))
-    }
-
-    pub(super) fn record_find_target(&mut self, target_system: &str) {
-        if let Some(ActiveCommandState::Find(find)) = self.continuation.as_mut() {
-            find.target_system = Some(target_system.to_string());
-        }
-    }
-
+    /// Plan one movement toward a mining target: undock, in-system travel, or next hop.
     pub(super) fn step_toward_target(
-        &mut self,
-        state: &PlanningState,
-        target_label: &str,
-        target_system: &str,
-        target_poi: Option<&str>,
+        &mut self, state: &PlanningState, target_label: &str, target_system: &str, target_poi: Option<&str>,
     ) -> Result<RuntimeOperation, OperationFailure> {
         if state.docked {
             self.phase = Phase::AwaitPositioning { message: "Undocking...".into() };
             return Ok(RuntimeOperation::SpaceMoltAction { action: "spacemolt/undock".into(), payload: None });
         }
         if state.system.as_deref() == Some(target_system) {
-            return Ok(match target_poi {
-                Some(poi_id) => self.transit_call("travel", poi_id, format!("Traveling to {target_label}...")),
-                None => complete(completed_with_message(format!("Arrived at {target_label}."))),
-            });
+            if let Some(poi_id) = target_poi {
+                return Ok(self.transit_call("travel", poi_id, format!("Traveling to {target_label}...")));
+            }
+            return Ok(complete(completed_with_message(format!("Arrived at {target_label}."))));
         }
-        let next_hop = state.system.as_deref()
-            .and_then(|s| state.galaxy.next_hop_toward(s, target_system))
-            .ok_or_else(|| OperationFailure::InvalidIntent(format!(
+        let Some(next_hop) = state.system.as_deref().and_then(|s| state.galaxy.next_hop_toward(s, target_system)) else {
+            return Err(OperationFailure::InvalidIntent(format!(
                 "Can't reach {target_label} — no known route from current system."
-            )))?;
+            )));
+        };
         Ok(self.transit_call("jump", &next_hop, format!("Jumping toward {target_label}...")))
     }
 
     pub(super) fn transit_call(&mut self, api_action: &str, destination: &str, message: String) -> RuntimeOperation {
-        self.phase = Phase::AwaitTransitCall { destination: destination.to_string(), message };
-        let payload = match api_action {
-            "jump" => serde_json::json!(spacemolt_lib_rs::commands::SpacemoltJumpParams { id: destination.into() }),
-            "travel" => serde_json::json!(spacemolt_lib_rs::commands::SpacemoltTravelParams { id: destination.into() }),
-            _ => unreachable!("only jump and travel are transit actions"),
-        };
-        RuntimeOperation::SpaceMoltAction { action: format!("spacemolt/{api_action}"), payload: Some(payload) }
+        self.phase = Phase::AwaitTransitCall { destination: destination.into(), message };
+        RuntimeOperation::SpaceMoltAction {
+            action: format!("spacemolt/{api_action}"),
+            payload: Some(match api_action {
+                "jump" => serde_json::json!(spacemolt_lib_rs::commands::SpacemoltJumpParams { id: destination.into() }),
+                "travel" => serde_json::json!(spacemolt_lib_rs::commands::SpacemoltTravelParams { id: destination.into() }),
+                _ => unreachable!("only jump and travel are transit actions"),
+            }),
+        }
     }
 
     pub(super) fn continue_transit_call(
-        &mut self,
-        destination: String,
-        message: String,
-        last: Option<ApiOutcome>,
+        &mut self, destination: String, message: String, last: Option<ApiOutcome>,
     ) -> Result<RuntimeOperation, OperationFailure> {
         match last {
             Some(ApiOutcome::Success(_)) => Ok(complete(incomplete_with_message(message))),

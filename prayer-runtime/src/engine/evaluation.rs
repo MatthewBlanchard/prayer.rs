@@ -20,9 +20,6 @@ pub enum EngineError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActiveCommandState {
     Mine(MineState),
-    Go(GoState),
-    Refuel(RefuelState),
-    Find(FindState),
     Wait(WaitState),
 }
 
@@ -47,34 +44,6 @@ pub struct CommandOrigin {
 pub struct MineState {
     pub resource: Option<String>,
     pub target_poi: Option<String>,
-    #[serde(default)]
-    pub origin: Option<CommandOrigin>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct GoState {
-    pub target: String,
-    pub resolved_system: Option<String>,
-    pub resolved_poi: Option<String>,
-    pub did_move: bool,
-    #[serde(default)]
-    pub origin: Option<CommandOrigin>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct RefuelState {
-    pub target_system: Option<String>,
-    pub target_poi: Option<String>,
-    pub completed: bool,
-    #[serde(default)]
-    pub origin: Option<CommandOrigin>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct FindState {
-    pub target_system: Option<String>,
-    pub unreachable_systems: Vec<String>,
-    pub completed: bool,
     #[serde(default)]
     pub origin: Option<CommandOrigin>,
 }
@@ -252,7 +221,7 @@ impl RuntimeEngine {
     }
 
     pub fn reconcile_final_transfer(&mut self, id: &RunId, action: &prayer_actions::ActionEnvelope) -> Result<bool, EngineError> {
-        if !matches!(action.action, prayer_actions::Action::Transfer(_) | prayer_actions::Action::TransferAt { .. }) {
+        if !matches!(action.action, prayer_actions::Action::Transfer(_)) {
             return Ok(false);
         }
         self.reconcile_final_receipt(id, action)
@@ -262,7 +231,7 @@ impl RuntimeEngine {
         let Some(run) = self.action_run.as_mut().filter(|r| &r.run_id == id && r.actions.last() == Some(action)) else {
             return Ok(false);
         };
-        if !matches!(action.action, prayer_actions::Action::Transfer(_) | prayer_actions::Action::TransferAt { .. })
+        if !matches!(action.action, prayer_actions::Action::Transfer(_))
             && !(action.action.is_shipment() && run.actions.len() == 1)
         {
             return Ok(false);

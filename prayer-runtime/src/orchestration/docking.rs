@@ -16,12 +16,23 @@ impl CommandPlanner {
         }
     }
 
-    pub(super) fn start_dock(&mut self, state: &PlanningState) -> RuntimeOperation {
-        match plan_ensure_docked(state, false) {
-            DockPlan::Ready => complete(completed_with_message("Docked.")),
-            DockPlan::NoTarget => complete(completed_with_message("No dockable base available in the current system.")),
-            DockPlan::Issue { action, payload, message } => self.issue_dock_plan(action, payload, message),
+    pub(super) fn start_dock(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
+        if state.docked {
+            return Ok(complete(completed_with_message("Docked.")));
         }
+        let Some(current_poi) = state.current_poi.as_deref() else {
+            return Err(OperationFailure::InvalidIntent("Cannot dock: current POI is unknown.".into()));
+        };
+        if let Some(poi) = state.galaxy.poi_records.get(current_poi) {
+            let dockable = poi.info.has_base || poi.info.base_id.is_some() || poi.info.poi_type.eq_ignore_ascii_case("station");
+            if !dockable {
+                return Err(OperationFailure::InvalidIntent(format!(
+                    "Cannot dock at '{current_poi}': POI has no dockable base; travel to a station first."
+                )));
+            }
+        }
+        self.phase = Phase::AwaitFinalCall;
+        Ok(RuntimeOperation::SpaceMoltAction { action: "spacemolt/dock".into(), payload: None })
     }
 
     pub(super) fn start_set_home(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
