@@ -1613,9 +1613,19 @@ impl RuntimeService {
             .or(refused.as_ref())
             .or(session.dispatch.as_ref().filter(matches))
             .or(last.as_ref())
+            .cloned()
         else {
             return Ok(progress);
         };
+        let actor = session.bot_id.clone();
+        // Only the final step of a batch can complete the whole run.
+        let final_step = effect.index.is_some_and(|index| {
+            session
+                .engine
+                .action_run(run)
+                .is_some_and(|r| r.run_id == *run && index + 1 == r.actions.len())
+        });
+        drop(session);
         progress.action_id = Some(effect.action.id.0.clone());
         progress.action_index = effect.index;
         progress.operation = Some(effect.operation.clone());
@@ -1625,15 +1635,19 @@ impl RuntimeService {
         {
             progress.transfer = Some(intent.clone());
         }
-        let frame = self.session_store.proof(id, effect);
+        let frame = self.session_store.proof(id, &effect);
         if let Some(frame) = &frame {
             progress.native_success = if effect.action.action.is_shipment() {
-                effect.shipment_proof(session.bot_id.as_ref(), frame)
+                effect.shipment_proof(actor.as_ref(), frame)
             } else {
-                effect.transfer_proof(frame).or_else(|| {
-                    self.session_store
-                        .native_storage_receipt(effect, session.bot_id.as_ref(), frame)
-                })
+                match effect.transfer_proof(frame) {
+                    Some(ok) => Some(ok),
+                    None => {
+                        self.session_store
+                            .native_storage_receipt(&effect, actor.as_ref(), frame)
+                            .await
+                    }
+                }
             };
             if effect.action.action.is_shipment() && progress.native_success == Some(true) {
                 progress.shipment_details = frame
@@ -1653,13 +1667,6 @@ impl RuntimeService {
         // An unconfirmed mutation is reported, never held. A late receipt
         // settles the report; otherwise callers must look before retrying.
         if unknown.is_some() {
-            // Only the final step of a batch can complete the whole run.
-            let final_step = effect.index.is_some_and(|index| {
-                session
-                    .engine
-                    .action_run(run)
-                    .is_some_and(|r| r.run_id == *run && index + 1 == r.actions.len())
-            });
             let native = progress.native_success;
             progress = progress.with_reason(match native {
                 Some(true) if final_step => crate::ReceiptReason::Confirmed,

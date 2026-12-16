@@ -9,38 +9,46 @@ use spacemolt_lib_rs::schema::{SendGiftResponse, V2GameStateLocation};
 impl SessionStore {
     // A gift takes a player ID but returns a username. Never use a session
     // label as a substitute. Cold restoration can precede account login.
-    fn recipient_matches(&self, target: &str, name: &str) -> Option<()> {
+    // Callers must drop any session lock before awaiting this check.
+    async fn recipient_matches(&self, target: &str, name: &str) -> Option<()> {
         if target.len() != 32
             || !target.bytes().all(|b| b.is_ascii_hexdigit())
             || name.trim().is_empty()
         {
             return None;
         }
-        let records: Vec<_> = self.roster.lock().values().cloned().collect();
-        let mut candidates = records.iter().filter(|row| {
-            row.bot_id.as_deref() == Some(target)
-                || row
-                    .spacemolt_account_selector
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(name))
-        });
-        let row = candidates.next()?;
-        if candidates.next().is_some()
-            || row.bot_id.as_deref() != Some(target)
-            || row.spacemolt_account_selector.as_deref() != Some(name)
-        {
-            return None;
-        }
-        let handle = self.sessions.read().get(&row.id).cloned();
-        if let Some(handle) = handle {
-            // The dispatch owner is already locked. Never wait on another lane.
-            let session = handle.try_lock().ok()?;
-            if session.bot_id.as_ref()?.to_string() != target
-                || session.spacemolt_account_selector.as_deref() != Some(name)
+        let row_id = {
+            let roster = self.roster.lock();
+            let mut candidates = roster.values().filter(|row| {
+                row.bot_id.as_deref() == Some(target)
+                    || row
+                        .spacemolt_account_selector
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(name))
+            });
+            let row = candidates.next()?;
+            if candidates.next().is_some()
+                || row.bot_id.as_deref() != Some(target)
+                || row.spacemolt_account_selector.as_deref() != Some(name)
             {
                 return None;
             }
-            if let Some(account) = &session.spacemolt_account {
+            row.id
+        };
+        let handle = self.sessions.read().get(&row_id).cloned();
+        if let Some(handle) = handle {
+            let (bot_id, selector, account) = {
+                let session = handle.lock().await;
+                (
+                    session.bot_id.clone(),
+                    session.spacemolt_account_selector.clone(),
+                    session.spacemolt_account.clone(),
+                )
+            };
+            if bot_id.as_ref()?.to_string() != target || selector.as_deref() != Some(name) {
+                return None;
+            }
+            if let Some(account) = &account {
                 let player = account.state().player().ok()??;
                 if player.id.as_deref() != Some(target) || player.username.as_deref() != Some(name)
                 {
@@ -51,7 +59,7 @@ impl SessionStore {
         Some(())
     }
 
-    fn credit_receipt(&self, effect: &Dispatch, command: &str, result: &Value) -> Option<bool> {
+    async fn credit_receipt(&self, effect: &Dispatch, command: &str, result: &Value) -> Option<bool> {
         let Action::Transfer(intent) = &effect.action.action else {
             return None;
         };
@@ -83,7 +91,7 @@ impl SessionStore {
                     return None;
                 }
                 let _: SendGiftResponse = serde_json::from_value(details.clone()).ok()?;
-                self.recipient_matches(target, name)?;
+                self.recipient_matches(target, name).await?;
                 return Some(true);
             }
             ("deposit", Endpoint::Cargo, Endpoint::Faction)
@@ -109,7 +117,7 @@ impl SessionStore {
         effect.typed_transfer(command, details)
     }
 
-    pub(super) fn native_storage_receipt(
+    pub(super) async fn native_storage_receipt(
         &self,
         effect: &Dispatch,
         actor: Option<&crate::BotId>,
@@ -157,7 +165,7 @@ impl SessionStore {
             _ => return None,
         };
         let (item, quantity) = match &intent.subject {
-            TransferSubject::Credits { .. } => return self.credit_receipt(effect, command, result),
+            TransferSubject::Credits { .. } => return self.credit_receipt(effect, command, result).await,
             TransferSubject::Item {
                 id,
                 quantity: Some(n),
@@ -196,7 +204,7 @@ impl SessionStore {
                 return None;
             }
             let _: SendGiftResponse = serde_json::from_value(details.clone()).ok()?;
-            self.recipient_matches(target, name)?;
+            self.recipient_matches(target, name).await?;
             return Some(true);
         }
 
