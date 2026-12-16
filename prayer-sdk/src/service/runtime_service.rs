@@ -116,7 +116,7 @@ async fn await_with_halt<T, F: Future<Output = T>>(halt_rx: &mut Option<&mut wat
 
 fn halted_step_response() -> StepResponse {
     StepResponse {
-        executed: false, command_action: None, command_args: None,
+        executed: false, command_action: None,
         result_message: Some("halt requested".into()), halted: true,
         paused: false, resume_after_ms: None, error: None,
     }

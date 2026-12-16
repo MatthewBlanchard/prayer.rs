@@ -21,23 +21,19 @@ enum SpaceLootOutcome {
     OtherError(Option<String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TransferEndpointArg {
-    Cargo, Storage, Faction, FactionTag(String), Player(String), Space(Option<String>), Commission(String),
-}
+use prayer_actions::{TransferEndpoint, TransferRequest, TransferSubject};
 
-impl TransferEndpointArg {
-    fn as_text(&self) -> String {
-        match self {
-            Self::Cargo => "cargo".into(),
-            Self::Storage => "storage".into(),
-            Self::Faction => "faction".into(),
-            Self::FactionTag(tag) => format!("faction:{tag}"),
-            Self::Player(name) => format!("player:{name}"),
-            Self::Space(Some(id)) => format!("space:{id}"),
-            Self::Space(None) => "space".into(),
-            Self::Commission(id) => format!("commission:{id}"),
-        }
+fn endpoint_text(endpoint: &TransferEndpoint) -> String {
+    match endpoint {
+        TransferEndpoint::Cargo => "cargo".into(),
+        TransferEndpoint::Storage => "storage".into(),
+        TransferEndpoint::Ship(id) => format!("ship:{id}"),
+        TransferEndpoint::Faction => "faction".into(),
+        TransferEndpoint::FactionTag(tag) => format!("faction:{tag}"),
+        TransferEndpoint::Player(name) => format!("player:{name}"),
+        TransferEndpoint::Space(Some(id)) => format!("space:{id}"),
+        TransferEndpoint::Space(None) => "space".into(),
+        TransferEndpoint::Commission(id) => format!("commission:{id}"),
     }
 }
 
@@ -61,64 +57,50 @@ impl CommandPlanner {
         RuntimeOperation::SpaceMoltAction { action: format!("spacemolt_storage/{action}"), payload: Some(base) }
     }
 
-    pub(super) fn start_transfer(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
-        let kind = self.command.args.first().and_then(ActionArg::as_str)
-            .ok_or_else(|| OperationFailure::InvalidIntent("transfer requires an encoded subject".into()))?;
-        match kind {
-            "items" => {
-                let Some(ActionArg::Integer(count)) = self.command.args.get(1) else {
-                    return Err(OperationFailure::InvalidIntent("transfer items requires an item count".into()));
-                };
-                let count = usize::try_from(*count)
-                    .map_err(|_| OperationFailure::InvalidIntent("transfer items count must be positive".into()))?;
-                let (requests, from_idx) = transfer_items_arg(&self.command, count)?;
-                let (from, to) = (transfer_endpoint_arg(&self.command, from_idx)?, transfer_endpoint_arg(&self.command, from_idx + 1)?);
+    pub(super) fn start_transfer(&mut self, state: &PlanningState, req: &TransferRequest) -> Result<RuntimeOperation, OperationFailure> {
+        let from = req.from.clone();
+        let to = req.to.clone();
+        match &req.subject {
+            TransferSubject::Items { items } => {
+                if items.is_empty() {
+                    return Err(OperationFailure::InvalidIntent("transfer items count must be positive".into()));
+                }
+                let mut requests = Vec::with_capacity(items.len());
+                for item in items {
+                    let qty = i64::try_from(item.quantity).ok().filter(|&q| q > 0)
+                        .ok_or_else(|| OperationFailure::InvalidIntent("transfer item quantity must be positive".into()))?;
+                    requests.push(TransferItemRequest { item_id: Some(item.id.0.clone()), quantity: Some(qty) });
+                }
                 self.start_transfer_item_requests(state, requests, from, to)
             }
-            "all" => {
-                let (from, to) = (transfer_endpoint_arg(&self.command, 1)?, transfer_endpoint_arg(&self.command, 2)?);
+            TransferSubject::AllCargo => {
                 self.start_transfer_item_requests(state, vec![TransferItemRequest { item_id: None, quantity: None }], from, to)
             }
-            "item" => {
-                let item_id = self.command.args.get(1).and_then(ActionArg::as_str)
-                    .ok_or_else(|| OperationFailure::InvalidIntent("transfer item requires an item id".into()))?;
-                let qty = transfer_quantity_arg(&self.command, 2);
-                let (from, to) = (transfer_endpoint_arg(&self.command, 3)?, transfer_endpoint_arg(&self.command, 4)?);
-                self.start_transfer_item_requests(state, vec![TransferItemRequest { item_id: Some(item_id.into()), quantity: qty }], from, to)
+            TransferSubject::Item { id, quantity } => {
+                let qty = quantity.map(|q| i64::try_from(q).unwrap_or(i64::MAX));
+                self.start_transfer_item_requests(state, vec![TransferItemRequest { item_id: Some(id.0.clone()), quantity: qty }], from, to)
             }
-            "credits" => {
-                let Some(ActionArg::Integer(quantity)) = self.command.args.get(1) else {
-                    return Err(OperationFailure::InvalidIntent("transfer credits requires a quantity".into()));
-                };
-                let (from, to) = (transfer_endpoint_arg(&self.command, 2)?, transfer_endpoint_arg(&self.command, 3)?);
-                self.start_transfer_credits(state, *quantity, from, to)
+            TransferSubject::Credits { quantity } => {
+                let qty = i64::try_from(*quantity).unwrap_or(i64::MAX);
+                self.start_transfer_credits(state, qty, from, to)
             }
-            "ship" => {
-                let ship_id = self.command.args.get(1).and_then(ActionArg::as_str)
-                    .ok_or_else(|| OperationFailure::InvalidIntent("transfer ship requires a ship id".into()))?;
-                let (from, to) = (transfer_endpoint_arg(&self.command, 2)?, transfer_endpoint_arg(&self.command, 3)?);
-                self.start_transfer_ship(state, ship_id.into(), from, to)
-            }
-            "module" => {
-                let module_id = required_text_arg(&self.command, 1, "transfer module")?;
-                let (TransferEndpointArg::Space(Some(wreck_id)), TransferEndpointArg::Cargo) =
-                    (transfer_endpoint_arg(&self.command, 2)?, transfer_endpoint_arg(&self.command, 3)?)
-                else {
+            TransferSubject::Ship { id } => self.start_transfer_ship(state, id.clone(), from, to),
+            TransferSubject::Module { id } => {
+                let (TransferEndpoint::Space(Some(wreck_id)), TransferEndpoint::Cargo) = (&from, &to) else {
                     return Err(OperationFailure::InvalidIntent("module transfers require 'from space <wreck_id> to cargo'".into()));
                 };
-                Ok(self.final_call("spacemolt_storage/loot", Some(serde_json::json!({"wreck_id": wreck_id, "module_id": module_id}))))
+                Ok(self.final_call("spacemolt_storage/loot", Some(serde_json::json!({"wreck_id": wreck_id, "module_id": id}))))
             }
-            other => Err(OperationFailure::InvalidIntent(format!("unknown transfer subject '{other}'"))),
         }
     }
 
     fn start_transfer_item_requests(
         &mut self, state: &PlanningState, requests: Vec<TransferItemRequest>,
-        from: TransferEndpointArg, to: TransferEndpointArg,
+        from: TransferEndpoint, to: TransferEndpoint,
     ) -> Result<RuntimeOperation, OperationFailure> {
-        info!(from = %from.as_text(), to = %to.as_text(), request_count = requests.len(), "transfer: planning item transfer");
-        if let TransferEndpointArg::Commission(commission_id) = &to {
-            if from != TransferEndpointArg::Cargo {
+        info!(from = %endpoint_text(&from), to = %endpoint_text(&to), request_count = requests.len(), "transfer: planning item transfer");
+        if let TransferEndpoint::Commission(commission_id) = &to {
+            if from != TransferEndpoint::Cargo {
                 return Err(OperationFailure::InvalidIntent("commission materials must come from cargo".into()));
             }
             let req = single_optional_item_request(&requests)?;
@@ -130,9 +112,9 @@ impl CommandPlanner {
                 Some(serde_json::json!({"id": commission_id, "item_id": item_id, "quantity": qty})),
             ));
         }
-        if let TransferEndpointArg::Space(id) = from {
-            if to != TransferEndpointArg::Cargo {
-                return Err(OperationFailure::InvalidIntent(format!("cannot transfer from space to {}", to.as_text())));
+        if let TransferEndpoint::Space(id) = from {
+            if to != TransferEndpoint::Cargo {
+                return Err(OperationFailure::InvalidIntent(format!("cannot transfer from space to {}", endpoint_text(&to))));
             }
             let req = single_optional_item_request(&requests)?;
             info!(space_id = id.as_deref().unwrap_or("(any)"), item_id = req.item_id.as_deref().unwrap_or("(all)"), quantity = ?req.quantity, visible_lootables = state.salvage.visible_lootables.len(), "transfer: planning space-to-cargo loot");
@@ -141,12 +123,12 @@ impl CommandPlanner {
 
         let all_items = matches!(requests.as_slice(), [TransferItemRequest { item_id: None, quantity: None }]);
         let mut targets = transfer_source_targets(state, &from, &requests);
-        if let TransferEndpointArg::Space(pile) = &to {
+        if let TransferEndpoint::Space(pile) = &to {
             if pile.is_some() {
                 return Err(OperationFailure::InvalidIntent("cannot transfer to a specific space pile".into()));
             }
-            if from != TransferEndpointArg::Cargo {
-                return Err(OperationFailure::InvalidIntent(format!("cannot transfer items from {}", from.as_text())));
+            if from != TransferEndpoint::Cargo {
+                return Err(OperationFailure::InvalidIntent(format!("cannot transfer items from {}", endpoint_text(&from))));
             }
             ensure_explicit_quantities_available(state, &from, &requests)?;
             if targets.is_empty() {
@@ -162,52 +144,52 @@ impl CommandPlanner {
         }
         if let Some(op) = self.ensure_docked_step(state, false) { return Ok(op); }
 
-        let all_cargo = all_items && from == TransferEndpointArg::Cargo;
-        if to == TransferEndpointArg::Cargo {
+        let all_cargo = all_items && from == TransferEndpoint::Cargo;
+        if to == TransferEndpoint::Cargo {
             targets = size_targets_to_cargo(state, targets);
             if targets.is_empty() { return Ok(complete(completed_with_message("Cargo full."))); }
-            let store = store_token(&from).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer items from {}", from.as_text())))?;
+            let store = store_token(&from).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer items from {}", endpoint_text(&from))))?;
             return Ok(self.issue_storage("withdraw", serde_json::json!({ "target": store }), targets, all_cargo, all_items));
         }
-        let target = store_token(&to).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer from {} to {}", from.as_text(), to.as_text())))?;
-        let source = deposit_source_token(&from).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer items from {}", from.as_text())))?;
+        let target = store_token(&to).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer from {} to {}", endpoint_text(&from), endpoint_text(&to))))?;
+        let source = deposit_source_token(&from).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer items from {}", endpoint_text(&from))))?;
         Ok(self.issue_storage("deposit", serde_json::json!({ "source": source, "target": target }), targets, all_cargo, false))
     }
 
     fn start_transfer_credits(
-        &mut self, state: &PlanningState, quantity: i64, from: TransferEndpointArg, to: TransferEndpointArg,
+        &mut self, state: &PlanningState, quantity: i64, from: TransferEndpoint, to: TransferEndpoint,
     ) -> Result<RuntimeOperation, OperationFailure> {
         if quantity <= 0 {
             return Err(OperationFailure::InvalidIntent("transfer credits requires a positive quantity".into()));
         }
         if let Some(op) = self.ensure_docked_step(state, false) { return Ok(op); }
         let (action, payload) = match (&from, &to) {
-            (TransferEndpointArg::Faction, TransferEndpointArg::Cargo) => (
+            (TransferEndpoint::Faction, TransferEndpoint::Cargo) => (
                 "withdraw", serde_json::json!({ "target": "faction", "item_id": "credits", "quantity": quantity }),
             ),
-            (TransferEndpointArg::Cargo, _) => {
-                let target = store_token(&to).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer credits to {}", to.as_text())))?;
+            (TransferEndpoint::Cargo, _) => {
+                let target = store_token(&to).ok_or_else(|| OperationFailure::InvalidIntent(format!("cannot transfer credits to {}", endpoint_text(&to))))?;
                 ("deposit", serde_json::json!({ "source": "cargo", "target": target, "item_id": "credits", "quantity": quantity }))
             }
-            _ => return Err(OperationFailure::InvalidIntent(format!("cannot transfer credits from {} to {}", from.as_text(), to.as_text()))),
+            _ => return Err(OperationFailure::InvalidIntent(format!("cannot transfer credits from {} to {}", endpoint_text(&from), endpoint_text(&to)))),
         };
         self.phase = Phase::AwaitStorageBatch { count: 1, all_cargo: false, allow_no_space_success: false };
         Ok(RuntimeOperation::SpaceMoltAction { action: format!("spacemolt_storage/{action}"), payload: Some(payload) })
     }
 
     fn start_transfer_ship(
-        &mut self, _state: &PlanningState, ship_id: String, from: TransferEndpointArg, to: TransferEndpointArg,
+        &mut self, _state: &PlanningState, ship_id: String, from: TransferEndpoint, to: TransferEndpoint,
     ) -> Result<RuntimeOperation, OperationFailure> {
-        if !matches!(from, TransferEndpointArg::Cargo | TransferEndpointArg::Storage) {
-            return Err(OperationFailure::InvalidIntent(format!("cannot transfer ship from {}", from.as_text())));
+        if !matches!(from, TransferEndpoint::Cargo | TransferEndpoint::Storage) {
+            return Err(OperationFailure::InvalidIntent(format!("cannot transfer ship from {}", endpoint_text(&from))));
         }
         let (target, is_faction) = match to {
-            TransferEndpointArg::Player(player) => (player, false),
-            TransferEndpointArg::Faction => ("faction".into(), true),
-            _ => return Err(OperationFailure::InvalidIntent(format!("cannot transfer ship to {}", to.as_text()))),
+            TransferEndpoint::Player(player) => (player, false),
+            TransferEndpoint::Faction => ("faction".into(), true),
+            _ => return Err(OperationFailure::InvalidIntent(format!("cannot transfer ship to {}", endpoint_text(&to)))),
         };
         let mut payload = serde_json::json!({ "target": target, "item_id": ship_id });
-        if matches!(from, TransferEndpointArg::Storage) && !is_faction {
+        if matches!(from, TransferEndpoint::Storage) && !is_faction {
             payload["source"] = Value::String("storage".into());
         }
         self.phase = Phase::AwaitStorageBatch { count: 1, all_cargo: false, allow_no_space_success: false };
@@ -341,63 +323,20 @@ fn space_loot_outcome(last: Option<ApiOutcome>) -> Result<SpaceLootOutcome, Oper
     }
 }
 
-fn transfer_endpoint_arg(command: &ResolvedAction, idx: usize) -> Result<TransferEndpointArg, OperationFailure> {
-    let raw = command.args.get(idx).and_then(ActionArg::as_str)
-        .ok_or_else(|| OperationFailure::InvalidIntent("transfer endpoint is missing".into()))?;
-    if let Some(tag) = raw.strip_prefix("faction:") { return Ok(TransferEndpointArg::FactionTag(tag.into())); }
-    if let Some(name) = raw.strip_prefix("player:") { return Ok(TransferEndpointArg::Player(name.into())); }
-    if let Some(id) = raw.strip_prefix("space:") { return Ok(TransferEndpointArg::Space(Some(id.into()))); }
-    if let Some(id) = raw.strip_prefix("commission:") { return Ok(TransferEndpointArg::Commission(id.into())); }
-    match raw {
-        "cargo" => Ok(TransferEndpointArg::Cargo),
-        "storage" => Ok(TransferEndpointArg::Storage),
-        "faction" => Ok(TransferEndpointArg::Faction),
-        "space" => Ok(TransferEndpointArg::Space(None)),
-        _ => Err(OperationFailure::InvalidIntent(format!("unknown transfer endpoint '{raw}'"))),
-    }
-}
-
-fn transfer_quantity_arg(command: &ResolvedAction, idx: usize) -> Option<i64> {
-    match command.args.get(idx) {
-        Some(ActionArg::Integer(q)) => Some(*q),
-        Some(a) if a.as_str() == Some("all") => None,
-        Some(a) => a.as_str()?.parse().ok(),
-        None => None,
-    }
-}
-
-fn transfer_items_arg(command: &ResolvedAction, count: usize) -> Result<(Vec<TransferItemRequest>, usize), OperationFailure> {
-    if count == 0 { return Err(OperationFailure::InvalidIntent("transfer items count must be positive".into())); }
-    let mut items = Vec::with_capacity(count);
-    for i in 0..count {
-        let idx = 2 + i * 2;
-        let item_id = command.args.get(idx).and_then(ActionArg::as_str)
-            .ok_or_else(|| OperationFailure::InvalidIntent("transfer items requires an item id".into()))?;
-        let Some(ActionArg::Integer(quantity)) = command.args.get(idx + 1) else {
-            return Err(OperationFailure::InvalidIntent("transfer items requires an item quantity".into()));
-        };
-        if *quantity <= 0 {
-            return Err(OperationFailure::InvalidIntent("transfer item quantity must be positive".into()));
-        }
-        items.push(TransferItemRequest { item_id: Some(item_id.into()), quantity: Some(*quantity) });
-    }
-    Ok((items, 2 + count * 2))
-}
-
-fn source_map<'a>(state: &'a PlanningState, from: &TransferEndpointArg) -> Option<&'a HashMap<String, i64>> {
+fn source_map<'a>(state: &'a PlanningState, from: &TransferEndpoint) -> Option<&'a HashMap<String, i64>> {
     match from {
-        TransferEndpointArg::Cargo => Some(&state.cargo),
-        TransferEndpointArg::Storage => state.current_poi.as_ref().and_then(|p| state.storage.get(p)),
-        TransferEndpointArg::Faction => Some(&state.faction_storage),
+        TransferEndpoint::Cargo => Some(&state.cargo),
+        TransferEndpoint::Storage => state.current_poi.as_ref().and_then(|p| state.storage.get(p)),
+        TransferEndpoint::Faction => Some(&state.faction_storage),
         _ => None,
     }
 }
 
-fn source_quantity(state: &PlanningState, from: &TransferEndpointArg, item_id: &str) -> i64 {
+fn source_quantity(state: &PlanningState, from: &TransferEndpoint, item_id: &str) -> i64 {
     source_map(state, from).and_then(|m| m.get(item_id)).copied().unwrap_or(0)
 }
 
-fn transfer_source_targets(state: &PlanningState, from: &TransferEndpointArg, requests: &[TransferItemRequest]) -> Vec<(String, i64)> {
+fn transfer_source_targets(state: &PlanningState, from: &TransferEndpoint, requests: &[TransferItemRequest]) -> Vec<(String, i64)> {
     let mut targets = Vec::new();
     for req in requests {
         match req.item_id.as_deref() {
@@ -426,29 +365,29 @@ fn size_targets_to_cargo(state: &PlanningState, targets: Vec<(String, i64)>) -> 
     }).collect()
 }
 
-fn store_token(endpoint: &TransferEndpointArg) -> Option<String> {
+fn store_token(endpoint: &TransferEndpoint) -> Option<String> {
     match endpoint {
-        TransferEndpointArg::Storage => Some("self".into()),
-        TransferEndpointArg::Faction => Some("faction".into()),
-        TransferEndpointArg::FactionTag(tag) => Some(format!("faction:{tag}")),
-        TransferEndpointArg::Player(name) => Some(name.clone()),
+        TransferEndpoint::Storage => Some("self".into()),
+        TransferEndpoint::Faction => Some("faction".into()),
+        TransferEndpoint::FactionTag(tag) => Some(format!("faction:{tag}")),
+        TransferEndpoint::Player(name) => Some(name.clone()),
         _ => None,
     }
 }
 
-fn deposit_source_token(endpoint: &TransferEndpointArg) -> Option<String> {
+fn deposit_source_token(endpoint: &TransferEndpoint) -> Option<String> {
     match endpoint {
-        TransferEndpointArg::Cargo => Some("cargo".into()),
-        TransferEndpointArg::Storage => Some("storage".into()),
-        TransferEndpointArg::Faction => Some("faction".into()),
+        TransferEndpoint::Cargo => Some("cargo".into()),
+        TransferEndpoint::Storage => Some("storage".into()),
+        TransferEndpoint::Faction => Some("faction".into()),
         _ => None,
     }
 }
 
 fn ensure_explicit_quantities_available(
-    state: &PlanningState, from: &TransferEndpointArg, requests: &[TransferItemRequest],
+    state: &PlanningState, from: &TransferEndpoint, requests: &[TransferItemRequest],
 ) -> Result<(), OperationFailure> {
-    if !matches!(from, TransferEndpointArg::Cargo | TransferEndpointArg::Storage | TransferEndpointArg::Faction) {
+    if !matches!(from, TransferEndpoint::Cargo | TransferEndpoint::Storage | TransferEndpoint::Faction) {
         return Ok(());
     }
     for req in requests {
@@ -456,25 +395,25 @@ fn ensure_explicit_quantities_available(
         let avail = source_quantity(state, from, item_id);
         if avail < qty {
             return Err(OperationFailure::Policy(format!(
-                "Cannot transfer {qty} {item_id} from {}; only {avail} available.", from.as_text()
+                "Cannot transfer {qty} {item_id} from {}; only {avail} available.", endpoint_text(from)
             )));
         }
     }
     Ok(())
 }
 
-fn empty_transfer_message(from: &TransferEndpointArg, requests: &[TransferItemRequest], all_items: bool) -> String {
+fn empty_transfer_message(from: &TransferEndpoint, requests: &[TransferItemRequest], all_items: bool) -> String {
     if all_items {
         return match from {
-            TransferEndpointArg::Cargo => "No cargo to transfer.".into(),
-            _ => format!("No items in {}.", from.as_text()),
+            TransferEndpoint::Cargo => "No cargo to transfer.".into(),
+            _ => format!("No items in {}.", endpoint_text(from)),
         };
     }
     let requested: Vec<_> = requests.iter().filter_map(|r| r.item_id.as_deref()).collect();
     match requested.as_slice() {
-        [item_id] => format!("No {item_id} in {}.", from.as_text()),
+        [item_id] => format!("No {item_id} in {}.", endpoint_text(from)),
         [] => "Nothing to transfer.".into(),
-        _ => format!("None of the specified items are in {}.", from.as_text()),
+        _ => format!("None of the specified items are in {}.", endpoint_text(from)),
     }
 }
 

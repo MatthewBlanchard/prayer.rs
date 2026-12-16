@@ -5,8 +5,8 @@ use super::*;
 impl CommandPlanner {
     /// Single-step in-system POI transit only. Fails fast if docked or if the
     /// target POI is known to belong to another system.
-    pub(super) fn start_travel(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
-        let poi = required_text_arg(&self.command, 0, "travel")?.trim().to_string();
+    pub(super) fn start_travel(&mut self, state: &PlanningState, poi: &str) -> Result<RuntimeOperation, OperationFailure> {
+        let poi = poi.trim().to_string();
         if poi.is_empty() {
             return Err(OperationFailure::InvalidIntent("Travel requires a non-empty POI id.".into()));
         }
@@ -38,8 +38,8 @@ impl CommandPlanner {
 
     /// Single adjacent gate hop only. Fails fast if docked, not adjacent, or
     /// lacking fuel for the jump. No silent rerouting or mid-route refueling.
-    pub(super) fn start_jump(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
-        let system = required_text_arg(&self.command, 0, "jump")?.trim().to_string();
+    pub(super) fn start_jump(&mut self, state: &PlanningState, system: &str) -> Result<RuntimeOperation, OperationFailure> {
+        let system = system.trim().to_string();
         if system.is_empty() {
             return Err(OperationFailure::InvalidIntent("Jump requires a non-empty system id.".into()));
         }
@@ -71,8 +71,8 @@ impl CommandPlanner {
     }
 
     /// Single wormhole crossing from an explicit local wormhole entrance POI.
-    pub(super) fn start_jump_wormhole(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
-        let id = required_text_arg(&self.command, 0, "jump_wormhole")?.trim().to_string();
+    pub(super) fn start_jump_wormhole(&mut self, state: &PlanningState, poi: &str) -> Result<RuntimeOperation, OperationFailure> {
+        let id = poi.trim().to_string();
         let local = !id.is_empty()
             && state.current_poi.as_deref() == Some(id.as_str())
             && state.galaxy.poi_records.get(id.as_str()).is_some_and(|poi| {

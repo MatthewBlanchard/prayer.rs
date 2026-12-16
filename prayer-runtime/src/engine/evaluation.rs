@@ -62,7 +62,6 @@ impl Default for EngineExecutionResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionMemory {
     pub action: String,
-    pub args: Vec<String>,
     pub result_message: Option<String>,
 }
 
@@ -89,30 +88,27 @@ impl RuntimeEngine {
 
     pub fn execution_runtime_state(&self) -> ExecutionRuntimeState { ExecutionRuntimeState {} }
 
-    pub fn decide_next(&mut self, _state: ExecutionReadContext<'_>) -> Result<Option<ResolvedAction>, EngineError> {
+    pub fn decide_next(&mut self, _state: ExecutionReadContext<'_>) -> Result<Option<Action>, EngineError> {
         if self.is_halted { return Ok(None); }
         if self.action_run.is_some() {
-            if let Some(cmd) = self.scheduled_running_command()? { return Ok(Some(cmd)); }
+            if let Some(cmd) = self.scheduled_running_command() { return Ok(Some(cmd)); }
             self.scheduler.start_next().map_err(|e| EngineError::InvalidState(e.to_string()))?;
-            return self.scheduled_running_command();
+            return Ok(self.scheduled_running_command());
         }
-        self.scheduled_running_command()
+        Ok(self.scheduled_running_command())
     }
 
-    fn scheduled_running_command(&self) -> Result<Option<ResolvedAction>, EngineError> {
-        let Some(running) = self.scheduler.snapshot().running else { return Ok(None); };
-        crate::action_resolution::resolve_action(running.envelope.action)
-            .map(Some)
-            .map_err(|e| EngineError::InvalidState(e.to_string()))
+    fn scheduled_running_command(&self) -> Option<Action> {
+        self.scheduler.snapshot().running.map(|running| running.envelope.action)
     }
 
-    pub fn execute_result(&mut self, command: &ResolvedAction, result: EngineExecutionResult, state: ExecutionReadContext<'_>) {
+    pub fn execute_result(&mut self, command: &Action, result: EngineExecutionResult, state: ExecutionReadContext<'_>) {
         self.execute_result_with_receipt(command, result, state, None);
     }
 
     pub fn execute_result_with_receipt(
         &mut self,
-        command: &ResolvedAction,
+        command: &Action,
         result: EngineExecutionResult,
         _state: ExecutionReadContext<'_>,
         receipt: Option<Box<spacemolt_lib_rs::schema::CraftJobResponse>>,
@@ -121,9 +117,9 @@ impl RuntimeEngine {
             self.active_command = None;
             let _ = self.scheduler.complete(prayer_actions::ActionOutcome::Succeeded);
         }
-        if command.action.eq_ignore_ascii_case("halt") { self.halt("halt command"); }
+        if matches!(command, Action::Halt) { self.halt("halt command"); }
         self.push_memory(ActionMemory {
-            action: command.action.clone(), args: command.args_as_strings(), result_message: result.result_message.clone(),
+            action: command.action_name().into(), result_message: result.result_message.clone(),
         });
         if result.completed {
             if self.action_run.is_some() && self.scheduler.snapshot().pending.is_empty() {

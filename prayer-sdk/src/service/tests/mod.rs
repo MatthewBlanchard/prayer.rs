@@ -974,15 +974,10 @@ fn command_action_classifiers_require_tool_and_action() {
 
 #[test]
 fn switch_ship_classifier_marks_switch_ship_only() {
-    let cmd = |action: &str| prayer_actions::ResolvedAction {
-        action: action.into(),
-        args: vec![prayer_actions::ActionArg::ShipId("ship_abc123".into())],
-        source_line: None,
-    };
-    let switch = cmd("switch_ship");
+    let switch = prayer_actions::Action::SwitchShip { ship: "ship_abc123".into() };
     assert!(switch_ship_related_api_action(&switch, "spacemolt_ship", "switch_ship"));
     assert!(!switch_ship_related_api_action(&switch, "spacemolt_storage", "deposit"));
-    assert!(!switch_ship_related_api_action(&cmd("transfer"), "spacemolt_ship", "switch_ship"));
+    assert!(!switch_ship_related_api_action(&prayer_actions::Action::Undock, "spacemolt_ship", "switch_ship"));
 }
 
 #[test]

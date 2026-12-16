@@ -1,62 +1,21 @@
-use prayer_actions::ActionArg;
-use serde_json::Value;
+use prayer_actions::{Action, CraftRequest, RecycleRequest, ServiceTransferRequest, TradeItem, TradeOfferRequest};
+use serde_json::{json, Map, Value};
 use spacemolt_lib_rs::actions::{find_action, ActionDef};
 use crate::operation_failure::OperationFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DockingRequirement { None, DockableBase }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ResolvedCommandDef {
+#[derive(Debug, Clone)]
+pub(crate) struct LoweredPassthrough {
     pub definition: &'static ActionDef,
     pub docking: DockingRequirement,
+    pub payload: Option<Value>,
 }
 
-impl std::ops::Deref for ResolvedCommandDef {
-    type Target = ActionDef;
-    fn deref(&self) -> &Self::Target { self.definition }
-}
-
-pub(crate) fn resolve_command(action: &str) -> Result<ResolvedCommandDef, OperationFailure> {
-    let normalized = action.to_ascii_lowercase();
-    if matches!(
-        normalized.as_str(),
-        "go" | "mine" | "find" | "buy" | "sell" | "cancel_buy" | "cancel_sell"
-            | "transfer" | "wait" | "set_home" | "dock"
-    ) {
-        return Err(OperationFailure::InvalidIntent(format!("{action} requires command-engine orchestration")));
-    }
-    let key = match normalized.as_str() {
-        "survey" => "spacemolt/survey_system".into(),
-        "buy_ship" => "spacemolt_ship/buy_listed_ship".into(),
-        "salvage_wreck" => "spacemolt_salvage/loot".into(),
-        "tow_wreck" => "spacemolt_salvage/tow".into(),
-        "scrap_wreck" => "spacemolt_salvage/scrap".into(),
-        "sell_wreck" => "spacemolt_salvage/sell".into(),
-        "release_wreck" => "spacemolt_salvage/release".into(),
-        "insure_ship" => "spacemolt_salvage/insure".into(),
-        "cancel_craft_job" => "spacemolt/craft".into(),
-        "citizenship_apply" => "spacemolt_citizenship/apply".into(),
-        "citizenship_withdraw" => "spacemolt_citizenship/withdraw".into(),
-        "citizenship_renounce" => "spacemolt_citizenship/renounce".into(),
-        "trade_offer" => "spacemolt_transfer/trade_offer".into(),
-        "trade_accept" => "spacemolt_transfer/trade_accept".into(),
-        "espionage" => "spacemolt_intel/espionage".into(),
-        "scan_poi" => "spacemolt_intel/scan_poi".into(),
-        "faction_set_role" => "spacemolt_faction_admin/promote".into(),
-        "found_station" => "spacemolt_facility/found_station".into(),
-        v if v.starts_with("faction_facility_") => format!("spacemolt_facility/faction_{}", v.trim_start_matches("faction_facility_")),
-        v if v.starts_with("facility_") => format!("spacemolt_facility/{}", v.trim_start_matches("facility_")),
-        v if v.starts_with("faction_") => format!("spacemolt_faction/{}", v.trim_start_matches("faction_")),
-        "switch_ship" | "buy_listed_ship" | "commission_ship" | "sell_ship" | "scrap_ship"
-        | "list_ship_for_sale" | "rename_ship" | "refit_ship" | "cancel_commission"
-        | "supply_commission" | "cancel_ship_listing" | "place_ship_buy_order"
-        | "cancel_ship_buy_order" | "sell_ship_to_order" => format!("spacemolt_ship/{normalized}"),
-        "cancel_order" | "modify_order" => format!("spacemolt_market/{normalized}"),
-        v => format!("spacemolt/{v}"),
-    };
-    let definition = find_action(&key).ok_or_else(|| OperationFailure::InvalidIntent(action.into()))?;
-    Ok(ResolvedCommandDef { definition, docking: docking_requirement(definition.key) })
+fn def(key: &str, name: &str) -> Result<(&'static ActionDef, DockingRequirement), OperationFailure> {
+    let definition = find_action(key).ok_or_else(|| OperationFailure::InvalidIntent(name.into()))?;
+    Ok((definition, docking_requirement(definition.key)))
 }
 
 fn docking_requirement(key: &str) -> DockingRequirement {
@@ -75,174 +34,235 @@ fn docking_requirement(key: &str) -> DockingRequirement {
     }
 }
 
-pub(crate) fn args_to_generated_payload(
-    command_name: &str,
-    args: &[ActionArg],
-    action: &ActionDef,
-) -> Result<Value, OperationFailure> {
-    if command_name == "pay_bounty" {
-        let [empire] = args else { return Err(OperationFailure::InvalidIntent("expected an empire".into())); };
-        let id = empire.as_str().filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| OperationFailure::InvalidIntent("expected an empire".into()))?;
-        return serde_json::to_value(spacemolt_lib_rs::commands::SpacemoltPayBountyParams {
-            source: Some("self".into()), id: Some(id.into()),
-        }).map_err(|e| OperationFailure::InvalidIntent(e.to_string()));
-    }
-    if command_name == "refuel" && matches!(args, [ActionArg::Integer(_)]) {
-        return Ok(serde_json::json!({"quantity": command_arg_to_json(&args[0])}));
-    }
-    let fields = command_payload_fields(command_name)
-        .ok_or_else(|| OperationFailure::InvalidIntent(command_name.into()))?;
-    if args.len() > fields.len() {
-        return Err(OperationFailure::InvalidIntent(format!(
-            "{} expected at most {} args, got {}", action.action, fields.len(), args.len()
-        )));
-    }
-    let mut map: serde_json::Map<String, Value> = args.iter().zip(fields)
-        .map(|(arg, &name)| (name.to_string(), command_arg_to_json(arg)))
-        .collect();
-    match command_name {
-        "cloak" => {
-            map.insert("enable".into(), Value::Bool(args.first().is_none_or(|v| v.as_text() != "off")));
-            map.remove("mode");
-        }
-        "found_station" => {
-            map.insert("public_access".into(), Value::Bool(args.get(1).is_some_and(|v| v.as_text() == "true")));
-        }
-        "commission_ship" => {
-            map.insert("provide_materials".into(), Value::Bool(args.get(1).is_some_and(|v| v.as_text() == "materials")));
-            map.remove("materials");
-        }
-        _ => {}
-    }
-    Ok(Value::Object(map))
+fn service_payload(r: &ServiceTransferRequest) -> Value {
+    let mut map = Map::new();
+    if let Some(target) = &r.target { map.insert("target".into(), Value::String(target.clone())); }
+    if let Some(item) = &r.item { map.insert("id".into(), Value::String(item.0.clone())); }
+    if let Some(qty) = r.quantity { map.insert("quantity".into(), json!(qty)); }
+    Value::Object(map)
 }
 
-fn command_payload_fields(command_name: &str) -> Option<&'static [&'static str]> {
-    Some(match command_name {
-        "refit_ship" | "release_wreck" | "insure_ship" | "interact_poi" | "faction_leave"
-        | "espionage" | "survey" | "dock" | "undock" | "set_home" | "self_destruct"
-        | "scrap_wreck" | "sell_wreck" => &[],
-        "cloak" => &["mode"],
-        "hunt" | "scan" | "citizenship_apply" | "citizenship_withdraw" | "citizenship_renounce" => &["target"],
-        "prepay_tax" => &["quantity"],
-        "faction_prepay_tax" => &["amount"],
-        "cancel_craft_job" => &["job_id"],
-        "cancel_commission" | "cancel_ship_listing" | "cancel_ship_buy_order"
-        | "faction_withdraw_invite" | "faction_cancel_mission" | "faction_invite"
-        | "faction_kick" | "faction_accept_invite" => &["id"],
-        "place_ship_buy_order" => &["id", "price"],
-        "sell_ship_to_order" => &["id", "ship_id"],
-        "pay_bounty" => &["empire_id"],
-        "trade_accept" => &["trade_id"],
-        "scan_poi" => &["poi_id"],
-        "supply_commission" => &["id", "item_id", "quantity"],
-        "mine" => &["resource"],
-        "attack" => &["target_id"],
-        "load_passenger" => &["destination"],
-        "accept_mission" | "abandon_mission" | "complete_mission" => &["mission_id"],
-        "decline_mission" => &["template_id"],
-        "repair" => &["target", "item_id", "quantity"],
-        "recycle" => &["id", "quantity"],
-        "refuel" => &["target", "quantity"],
-        "unload_passenger" => &["id", "target"],
-        "sell" => &["item", "quantity", "min_price", "mode"],
-        "buy" => &["item", "quantity", "max_price", "mode"],
-        "cancel_buy" | "cancel_sell" => &["item"],
-        "faction_create" => &["text", "id"],
-        "faction_set_role" => &["player_id", "role_id"],
-        "found_station" => &["name", "public_access"],
-        "facility_build" | "faction_facility_build" => &["facility_type"],
-        "facility_upgrade" | "faction_facility_upgrade" => &["facility_id", "facility_type"],
-        "facility_dismantle" | "faction_facility_dismantle" | "facility_repair" => &["facility_id"],
-        "facility_set_access" => &["facility_id", "access"],
-        "facility_set_output_price" => &["facility_id", "item_id", "price"],
-        "facility_set_name" => &["facility_id", "custom_name"],
-        "use_item" => &["item_id", "quantity"],
-        "switch_ship" | "sell_ship" | "scrap_ship" => &["ship_id"],
-        "rename_ship" => &["name"],
-        "install_mod" | "uninstall_mod" => &["module_id"],
-        "buy_ship" | "buy_listed_ship" => &["listing_id"],
-        "commission_ship" => &["id", "materials"],
-        "list_ship_for_sale" => &["ship_id", "price"],
-        "cancel_order" => &["order_id"],
-        "modify_order" => &["order_id", "price_each"],
-        "craft" => &["recipe_id", "quantity"],
-        "salvage_wreck" | "tow_wreck" => &["wreck_id"],
-        "distress_signal" => &["distress_type"],
-        "say" => &["content", "channel", "target"],
-        _ => return None,
+pub(crate) fn craft_payload(r: &CraftRequest) -> Value {
+    let mut map = Map::from_iter([
+        ("recipe_id".into(), Value::String(r.recipe_id.clone())),
+        ("quantity".into(), json!(r.quantity)),
+        ("deliver_to".into(), Value::String(r.destination.clone().unwrap_or_else(|| "storage".into()))),
+    ]);
+    if let Some(v) = &r.source { map.insert("source".into(), Value::String(v.clone())); }
+    if let Some(v) = &r.facility_id { map.insert("facility_id".into(), Value::String(v.clone())); }
+    if let Some(v) = &r.preset { map.insert("preset".into(), Value::String(v.clone())); }
+    Value::Object(map)
+}
+
+fn recycle_payload(r: &RecycleRequest) -> Value {
+    let mut map = Map::from_iter([
+        ("id".into(), Value::String(r.recipe_id.clone())),
+        ("quantity".into(), json!(r.quantity)),
+        ("deliver_to".into(), Value::String(r.destination.clone().unwrap_or_else(|| "storage".into()))),
+    ]);
+    if let Some(v) = &r.source { map.insert("source".into(), Value::String(v.clone())); }
+    if let Some(v) = &r.facility_id { map.insert("facility_id".into(), Value::String(v.clone())); }
+    Value::Object(map)
+}
+
+fn trade_offer_payload(req: &TradeOfferRequest) -> Value {
+    let items = |vs: &[TradeItem]| -> Vec<Value> {
+        vs.iter().map(|v| json!({"item_id": v.item.0, "quantity": v.quantity})).collect()
+    };
+    json!({
+        "target": req.target, "offer_items": items(&req.offer_items),
+        "offer_credits": req.offer_credits, "request_items": items(&req.request_items),
+        "request_credits": req.request_credits,
     })
 }
 
-pub(crate) fn craft_args_to_payload(args: &[ActionArg]) -> Result<Value, OperationFailure> {
-    if args.len() < 2 {
-        return Err(OperationFailure::InvalidIntent("craft requires a recipe id and quantity".into()));
-    }
-    let mut map = serde_json::Map::from_iter([
-        ("recipe_id".into(), command_arg_to_json(&args[0])),
-        ("quantity".into(), command_arg_to_json(&args[1])),
-        ("deliver_to".into(), Value::String("storage".into())),
-    ]);
-    for arg in &args[2..] {
-        let text = arg.as_text();
-        let (key, value) = text.split_once('=').ok_or_else(|| {
-            OperationFailure::InvalidIntent(format!("unsupported craft routing argument '{text}'"))
-        })?;
-        match key {
-            "source" | "deliver_to" | "facility_id" | "preset" => { map.insert(key.into(), Value::String(value.into())); }
-            _ => return Err(OperationFailure::InvalidIntent(format!("unsupported craft routing field '{key}'"))),
+pub(crate) fn lower_passthrough(action: &Action) -> Result<LoweredPassthrough, OperationFailure> {
+    let (key, payload): (&str, Option<Value>) = match action {
+        Action::Undock => ("spacemolt/undock", Some(json!({}))),
+        Action::Survey => ("spacemolt/survey_system", Some(json!({}))),
+        Action::InteractPoi => ("spacemolt/interact_poi", None),
+        Action::Cloak { enabled } => ("spacemolt/cloak", Some(json!({"enable": enabled}))),
+        Action::Hunt { target } => ("spacemolt/hunt", Some(json!({"target": target}))),
+        Action::PrepayTax { quantity } => ("spacemolt/prepay_tax", Some(json!({"quantity": quantity}))),
+        Action::AcceptMission { mission_id } => ("spacemolt/accept_mission", Some(json!({"mission_id": mission_id}))),
+        Action::AbandonMission { mission_id } => ("spacemolt/abandon_mission", Some(json!({"mission_id": mission_id}))),
+        Action::DeclineMission { template_id } => ("spacemolt/decline_mission", Some(json!({"template_id": template_id}))),
+        Action::CompleteMission { mission_id } => ("spacemolt/complete_mission", Some(json!({"mission_id": mission_id}))),
+        Action::LoadPassenger { destination } => ("spacemolt/load_passenger", Some(json!({"destination": destination}))),
+        Action::UnloadPassenger { name, target } => {
+            if name.trim().is_empty() {
+                return Err(OperationFailure::InvalidIntent("'unload_passenger' is missing a required argument.".into()));
+            }
+            let mut map = Map::from_iter([("id".into(), Value::String(name.clone()))]);
+            if let Some(t) = target { map.insert("target".into(), Value::String(t.clone())); }
+            ("spacemolt/unload_passenger", Some(Value::Object(map)))
         }
-    }
-    Ok(Value::Object(map))
-}
-
-fn command_arg_to_json(arg: &ActionArg) -> Value {
-    match arg {
-        ActionArg::Integer(v) => Value::Number((*v).into()),
-        _ => Value::String(arg.as_text()),
-    }
+        Action::FactionCreate { name, tag } => ("spacemolt_faction/create", Some(json!({"text": name, "id": tag}))),
+        Action::FactionInvite { player } => ("spacemolt_faction/invite", Some(json!({"id": player}))),
+        Action::FactionAcceptInvite { faction } => ("spacemolt_faction/accept_invite", Some(json!({"id": faction}))),
+        Action::FactionKick { player } => ("spacemolt_faction/kick", Some(json!({"id": player}))),
+        Action::FactionSetRole { player, role } => ("spacemolt_faction_admin/promote", Some(json!({"player_id": player, "role_id": role}))),
+        Action::FoundStation { name, public_access } => ("spacemolt_facility/found_station", Some(json!({"name": name, "public_access": public_access}))),
+        Action::FacilityBuild { facility_type } => ("spacemolt_facility/build", Some(json!({"facility_type": facility_type}))),
+        Action::FactionFacilityBuild { facility_type } => ("spacemolt_facility/faction_build", Some(json!({"facility_type": facility_type}))),
+        Action::FacilityUpgrade(r) => ("spacemolt_facility/upgrade", Some(json!({"facility_id": r.facility_id, "facility_type": r.facility_type}))),
+        Action::FactionFacilityUpgrade(r) => ("spacemolt_facility/faction_upgrade", Some(json!({"facility_id": r.facility_id, "facility_type": r.facility_type}))),
+        Action::FacilityDismantle { facility_id } => ("spacemolt_facility/dismantle", Some(json!({"facility_id": facility_id}))),
+        Action::FactionFacilityDismantle { facility_id } => ("spacemolt_facility/faction_dismantle", Some(json!({"facility_id": facility_id}))),
+        Action::FacilityRepair { facility_id } => ("spacemolt_facility/repair", Some(json!({"facility_id": facility_id}))),
+        Action::FacilitySetAccess(r) => ("spacemolt_facility/set_access", Some(json!({"facility_id": r.facility_id, "access": r.access}))),
+        Action::FacilitySetOutputPrice(r) => ("spacemolt_facility/set_output_price", Some(json!({"facility_id": r.facility_id, "item_id": r.item.0, "price": r.price}))),
+        Action::FacilitySetName(r) => ("spacemolt_facility/set_name", Some(json!({"facility_id": r.facility_id, "custom_name": r.custom_name}))),
+        Action::UseItem { item, quantity } => ("spacemolt/use_item", Some(json!({"item_id": item.0, "quantity": quantity}))),
+        Action::Repair(r) => ("spacemolt/repair", Some(service_payload(r))),
+        Action::Recycle(r) => ("spacemolt/recycle", Some(recycle_payload(r))),
+        Action::Refuel(r) => ("spacemolt/refuel", Some(service_payload(r))),
+        Action::SelfDestruct => ("spacemolt/self_destruct", Some(json!({}))),
+        Action::SwitchShip { ship } => ("spacemolt_ship/switch_ship", Some(json!({"ship_id": ship}))),
+        Action::RenameShip { name } => ("spacemolt_ship/rename_ship", Some(json!({"name": name}))),
+        Action::InstallMod { module } => ("spacemolt/install_mod", Some(json!({"module_id": module}))),
+        Action::UninstallMod { module } => ("spacemolt/uninstall_mod", Some(json!({"module_id": module}))),
+        Action::BuyShip { listing } | Action::BuyListedShip { listing } => ("spacemolt_ship/buy_listed_ship", Some(json!({"listing_id": listing}))),
+        Action::CommissionShip(r) => ("spacemolt_ship/commission_ship", Some(json!({"id": r.ship_class, "provide_materials": r.provide_materials}))),
+        Action::SellShip { ship } => ("spacemolt_ship/sell_ship", Some(json!({"ship_id": ship}))),
+        Action::ScrapShip { ship } => {
+            if ship.trim().is_empty() {
+                return Err(OperationFailure::InvalidIntent("scrap_ship requires a ship id".into()));
+            }
+            ("spacemolt_ship/scrap_ship", Some(json!({"ship_id": ship})))
+        }
+        Action::ListShipForSale { ship, price } => ("spacemolt_ship/list_ship_for_sale", Some(json!({"ship_id": ship, "price": price}))),
+        Action::RefitShip => ("spacemolt_ship/refit_ship", Some(json!({}))),
+        Action::CancelCommission { commission_id } => ("spacemolt_ship/cancel_commission", Some(json!({"id": commission_id}))),
+        Action::SupplyCommission { commission_id, item, quantity } => ("spacemolt_ship/supply_commission", Some(json!({"id": commission_id, "item_id": item.0, "quantity": quantity}))),
+        Action::CancelShipListing { listing_id } => ("spacemolt_ship/cancel_ship_listing", Some(json!({"id": listing_id}))),
+        Action::PlaceShipBuyOrder { ship_class, price } => ("spacemolt_ship/place_ship_buy_order", Some(json!({"id": ship_class, "price": price}))),
+        Action::CancelShipBuyOrder { order_id } => ("spacemolt_ship/cancel_ship_buy_order", Some(json!({"id": order_id}))),
+        Action::SellShipToOrder { order_id, ship_id } => ("spacemolt_ship/sell_ship_to_order", Some(json!({"id": order_id, "ship_id": ship_id}))),
+        Action::CancelOrder { order_id } => ("spacemolt_market/cancel_order", Some(json!({"order_id": order_id}))),
+        Action::ModifyOrder { order_id, price_each } => ("spacemolt_market/modify_order", Some(json!({"order_id": order_id, "price_each": price_each}))),
+        Action::Craft(r) => ("spacemolt/craft", Some(craft_payload(r))),
+        Action::CancelCraftJob { job_id } => ("spacemolt/craft", Some(json!({"job_id": job_id}))),
+        Action::SalvageWreck { wreck_id } => ("spacemolt_salvage/loot", Some(json!({"wreck_id": wreck_id}))),
+        Action::TowWreck { wreck_id } => ("spacemolt_salvage/tow", Some(json!({"wreck_id": wreck_id}))),
+        Action::ScrapWreck => ("spacemolt_salvage/scrap", Some(json!({}))),
+        Action::SellWreck => ("spacemolt_salvage/sell", Some(json!({}))),
+        Action::ReleaseWreck => ("spacemolt_salvage/release", Some(json!({}))),
+        Action::InsureShip { ticks: None } => ("spacemolt_salvage/insure", None),
+        Action::InsureShip { ticks: Some(_) } => {
+            return Err(OperationFailure::InvalidIntent("SpaceMolt sets the insurance term. Omit ticks to purchase insurance.".into()));
+        }
+        Action::PayBounty { empire_id } => {
+            if empire_id.trim().is_empty() {
+                return Err(OperationFailure::InvalidIntent("expected an empire".into()));
+            }
+            let payload = serde_json::to_value(spacemolt_lib_rs::commands::SpacemoltPayBountyParams {
+                source: Some("self".into()), id: Some(empire_id.clone()),
+            }).map_err(|e| OperationFailure::InvalidIntent(e.to_string()))?;
+            ("spacemolt/pay_bounty", Some(payload))
+        }
+        Action::CitizenshipApply { empire_id } => ("spacemolt_citizenship/apply", Some(json!({"target": empire_id}))),
+        Action::CitizenshipWithdraw { empire_id } => ("spacemolt_citizenship/withdraw", Some(json!({"target": empire_id}))),
+        Action::CitizenshipRenounce { empire_id } => ("spacemolt_citizenship/renounce", Some(json!({"target": empire_id}))),
+        Action::TradeOffer(r) => ("spacemolt_transfer/trade_offer", Some(trade_offer_payload(r))),
+        Action::TradeAccept { trade_id } => ("spacemolt_transfer/trade_accept", Some(json!({"trade_id": trade_id}))),
+        Action::FactionLeave => ("spacemolt_faction/leave", Some(json!({}))),
+        Action::FactionWithdrawInvite { player } => ("spacemolt_faction/withdraw_invite", Some(json!({"id": player}))),
+        Action::FactionPrepayTax { quantity } => ("spacemolt_faction/prepay_tax", Some(json!({"amount": quantity}))),
+        Action::FactionCancelMission { mission_id } => ("spacemolt_faction/cancel_mission", Some(json!({"id": mission_id}))),
+        Action::Espionage => ("spacemolt_intel/espionage", Some(json!({}))),
+        Action::ScanPoi { poi_id } => ("spacemolt_intel/scan_poi", Some(json!({"poi_id": poi_id}))),
+        Action::DistressSignal { distress_type } => {
+            let payload = distress_type.as_ref().map(|d| json!({"distress_type": d})).unwrap_or_else(|| json!({}));
+            ("spacemolt/distress_signal", Some(payload))
+        }
+        Action::RepairModule { .. }
+        | Action::FactionProposeAlly { .. }
+        | Action::FactionAcceptAlly { .. }
+        | Action::FactionRemoveAlly { .. }
+        | Action::FactionDeclareWar { .. }
+        | Action::FactionProposePeace { .. }
+        | Action::FactionAcceptPeace { .. }
+        | Action::FactionSetEnemy { .. }
+        | Action::FactionRemoveEnemy { .. } => {
+            return Err(OperationFailure::InvalidIntent(action.action_name().into()));
+        }
+        other => {
+            return Err(OperationFailure::InvalidIntent(format!("{} requires command-engine orchestration", other.action_name())));
+        }
+    };
+    let (definition, docking) = def(key, action.action_name())?;
+    Ok(LoweredPassthrough { definition, docking, payload })
 }
 
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
+    use prayer_actions::{ItemId, TradeOfferRequest};
 
     #[test]
     fn docking_policy_is_attached_after_alias_resolution() {
-        let alias = resolve_command("buy_ship").expect("buy_ship");
-        let canonical = resolve_command("buy_listed_ship").expect("buy_listed_ship");
+        let alias = lower_passthrough(&Action::BuyShip { listing: "l1".into() }).expect("buy_ship");
+        let canonical = lower_passthrough(&Action::BuyListedShip { listing: "l1".into() }).expect("buy_listed_ship");
         assert_eq!(alias.definition.key, canonical.definition.key);
         assert_eq!(alias.docking, DockingRequirement::DockableBase);
         assert_eq!(canonical.docking, DockingRequirement::DockableBase);
-        assert_eq!(resolve_command("survey").expect("survey").docking, DockingRequirement::None);
+        assert_eq!(lower_passthrough(&Action::Survey).expect("survey").docking, DockingRequirement::None);
     }
 
     #[test]
     fn added_command_surfaces_resolve_to_generated_mutations() {
-        for command in [
-            "cloak", "hunt", "prepay_tax", "repair", "facility_repair", "refuel",
-            "cancel_craft_job", "refit_ship", "cancel_commission", "supply_commission",
-            "cancel_ship_listing", "place_ship_buy_order", "cancel_ship_buy_order",
-            "sell_ship_to_order", "release_wreck", "interact_poi", "pay_bounty", "insure_ship",
-            "citizenship_apply", "citizenship_withdraw", "citizenship_renounce", "trade_offer",
-            "trade_accept", "faction_leave", "faction_withdraw_invite", "faction_prepay_tax",
-            "faction_cancel_mission", "espionage", "scan_poi",
+        let empty_svc = || ServiceTransferRequest { target: None, quantity: None, item: None };
+        for action in [
+            Action::Cloak { enabled: true },
+            Action::Hunt { target: "t".into() },
+            Action::PrepayTax { quantity: 1 },
+            Action::Repair(empty_svc()),
+            Action::FacilityRepair { facility_id: "f".into() },
+            Action::Refuel(empty_svc()),
+            Action::CancelCraftJob { job_id: "j".into() },
+            Action::RefitShip,
+            Action::CancelCommission { commission_id: "c".into() },
+            Action::SupplyCommission { commission_id: "c".into(), item: ItemId("i".into()), quantity: 1 },
+            Action::CancelShipListing { listing_id: "l".into() },
+            Action::PlaceShipBuyOrder { ship_class: "s".into(), price: 1 },
+            Action::CancelShipBuyOrder { order_id: "o".into() },
+            Action::SellShipToOrder { order_id: "o".into(), ship_id: "s".into() },
+            Action::ReleaseWreck,
+            Action::InteractPoi,
+            Action::PayBounty { empire_id: "e".into() },
+            Action::InsureShip { ticks: None },
+            Action::CitizenshipApply { empire_id: "e".into() },
+            Action::CitizenshipWithdraw { empire_id: "e".into() },
+            Action::CitizenshipRenounce { empire_id: "e".into() },
+            Action::TradeOffer(TradeOfferRequest { target: "p".into(), offer_items: vec![], offer_credits: None, request_items: vec![], request_credits: None }),
+            Action::TradeAccept { trade_id: "t".into() },
+            Action::FactionLeave,
+            Action::FactionWithdrawInvite { player: "p".into() },
+            Action::FactionPrepayTax { quantity: 1 },
+            Action::FactionCancelMission { mission_id: "m".into() },
+            Action::Espionage,
+            Action::ScanPoi { poi_id: "p".into() },
         ] {
-            let action = resolve_command(command).unwrap_or_else(|e| panic!("{command} has no generated mutation: {e}"));
-            assert_eq!(action.kind, spacemolt_lib_rs::actions::ActionKind::Mutation, "{command}");
+            let lowered = lower_passthrough(&action).unwrap_or_else(|e| panic!("{} has no generated mutation: {e}", action.action_name()));
+            assert_eq!(lowered.definition.kind, spacemolt_lib_rs::actions::ActionKind::Mutation, "{}", action.action_name());
         }
     }
-}
 
-#[cfg(test)]
-#[test]
-fn retired_actions_cannot_be_dispatched_or_silently_redirected() {
-    for name in [
-        "repair_module", "faction_propose_ally", "faction_accept_ally", "faction_remove_ally",
-        "faction_declare_war", "faction_propose_peace", "faction_accept_peace",
-        "faction_set_enemy", "faction_remove_enemy",
-    ] {
-        assert!(resolve_command(name).is_err(), "{name}");
+    #[test]
+    fn retired_actions_cannot_be_dispatched_or_silently_redirected() {
+        for action in [
+            Action::RepairModule { module: "m".into() },
+            Action::FactionProposeAlly { faction: "f".into() },
+            Action::FactionAcceptAlly { faction: "f".into() },
+            Action::FactionRemoveAlly { faction: "f".into() },
+            Action::FactionDeclareWar { faction: "f".into(), reason: None },
+            Action::FactionProposePeace { faction: "f".into(), message: None },
+            Action::FactionAcceptPeace { faction: "f".into() },
+            Action::FactionSetEnemy { faction: "f".into() },
+            Action::FactionRemoveEnemy { faction: "f".into() },
+        ] {
+            assert!(lower_passthrough(&action).is_err(), "{}", action.action_name());
+        }
     }
 }

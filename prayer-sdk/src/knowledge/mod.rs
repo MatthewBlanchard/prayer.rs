@@ -82,8 +82,8 @@ pub fn commission_related_api_action(tool: &str, action: &str) -> bool {
     tool.eq_ignore_ascii_case("spacemolt_ship") && matches!(action.to_ascii_lowercase().as_str(), "commission_ship" | "cancel_commission" | "supply_commission")
 }
 
-pub fn switch_ship_related_api_action(command: &prayer_actions::ResolvedAction, tool: &str, action: &str) -> bool {
-    command.action.eq_ignore_ascii_case("switch_ship") && tool.eq_ignore_ascii_case("spacemolt_ship") && action.eq_ignore_ascii_case("switch_ship")
+pub fn switch_ship_related_api_action(command: &prayer_actions::Action, tool: &str, action: &str) -> bool {
+    matches!(command, prayer_actions::Action::SwitchShip { .. }) && tool.eq_ignore_ascii_case("spacemolt_ship") && action.eq_ignore_ascii_case("switch_ship")
 }
 
 pub fn switch_ship_already_active_error(error: &OperationFailure) -> bool { error.server_code() == Some("already_active") }
@@ -154,12 +154,19 @@ pub fn estimated_jump_fuel_per_jump(actor: &BotState, catalog: &CatalogData) -> 
 
 
 
-pub fn command_stores_to_personal_storage(command: &prayer_actions::ResolvedAction) -> bool {
-    if !command.action.eq_ignore_ascii_case("transfer") { return false; }
-    let args = command.args_as_strings();
-    let Some(first) = args.first().map(String::as_str) else { return false };
-    args.get(args.len().saturating_sub(2)).zip(args.last()).is_some_and(|(f, t)| f == "cargo" && t == "storage")
-        && matches!(first, "all" | "item" | "items")
+pub fn command_stores_to_personal_storage(command: &prayer_actions::Action) -> bool {
+    matches!(
+        command,
+        prayer_actions::Action::Transfer(t)
+            if matches!(t.from, prayer_actions::TransferEndpoint::Cargo)
+                && matches!(t.to, prayer_actions::TransferEndpoint::Storage)
+                && matches!(
+                    t.subject,
+                    prayer_actions::TransferSubject::AllCargo
+                        | prayer_actions::TransferSubject::Item { .. }
+                        | prayer_actions::TransferSubject::Items { .. }
+                )
+    )
 }
 
 pub fn storage_player_key_for_actor(state: &BotState) -> Option<&str> {

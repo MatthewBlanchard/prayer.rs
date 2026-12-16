@@ -137,12 +137,12 @@ impl PlanningState {
 }
 
 impl RuntimeReadContext {
-    pub fn from_execution(context: ExecutionReadContext<'_>, action: &str) -> Self {
+    pub fn from_execution(context: ExecutionReadContext<'_>, action: &prayer_actions::Action) -> Self {
         Self { state: PlanningState::from_context(context), capabilities: capabilities_for_action(action).into_iter().collect() }
     }
 
     #[cfg(test)]
-    pub(crate) fn for_command(state: &PlanningState, action: &str) -> Self {
+    pub(crate) fn for_command(state: &PlanningState, action: &prayer_actions::Action) -> Self {
         Self { state: state.clone(), capabilities: capabilities_for_action(action).into_iter().collect() }
     }
 
@@ -150,14 +150,16 @@ impl RuntimeReadContext {
     pub(crate) fn planning_state(&self) -> &PlanningState { &self.state }
 }
 
-pub fn capabilities_for_action(action: &str) -> Vec<RuntimeCapability> {
+pub fn capabilities_for_action(action: &prayer_actions::Action) -> Vec<RuntimeCapability> {
+    use prayer_actions::Action;
     use RuntimeCapability::*;
-    match action.trim().to_ascii_lowercase().as_str() {
-        "travel" | "jump" | "jump_wormhole" | "refuel" | "dock" | "set_home" => vec![Actor, Navigation],
-        "buy" | "sell" | "cancel_buy" | "cancel_sell" => vec![Actor, Inventory, Market],
-        "transfer" | "mine" => vec![Actor, Navigation, Inventory],
-        "say" => vec![Actor, Nearby],
-        "craft" | "commission_ship" => vec![Actor, Inventory, Facility],
+    match action {
+        Action::Travel { .. } | Action::Jump { .. } | Action::JumpWormhole { .. }
+        | Action::Refuel(_) | Action::Dock | Action::SetHome => vec![Actor, Navigation],
+        Action::Buy(_) | Action::Sell(_) | Action::CancelBuy { .. } | Action::CancelSell { .. } => vec![Actor, Inventory, Market],
+        Action::Transfer(_) | Action::Mine { .. } => vec![Actor, Navigation, Inventory],
+        Action::Say(_) => vec![Actor, Nearby],
+        Action::Craft(_) | Action::CommissionShip(_) => vec![Actor, Inventory, Facility],
         _ => vec![Actor],
     }
 }
@@ -165,10 +167,12 @@ pub fn capabilities_for_action(action: &str) -> Vec<RuntimeCapability> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prayer_actions::{Action, BuyRequest, ItemId};
 
     #[test]
     fn commands_declare_focused_capabilities() {
-        assert_eq!(capabilities_for_action("buy"), vec![RuntimeCapability::Actor, RuntimeCapability::Inventory, RuntimeCapability::Market]);
-        assert_eq!(capabilities_for_action("travel"), vec![RuntimeCapability::Actor, RuntimeCapability::Navigation]);
+        let buy = Action::Buy(BuyRequest { item: ItemId("iron".into()), quantity: 1, max_price: None, place_order: false, deliver_to: None });
+        assert_eq!(capabilities_for_action(&buy), vec![RuntimeCapability::Actor, RuntimeCapability::Inventory, RuntimeCapability::Market]);
+        assert_eq!(capabilities_for_action(&Action::Travel { poi: "p".into() }), vec![RuntimeCapability::Actor, RuntimeCapability::Navigation]);
     }
 }

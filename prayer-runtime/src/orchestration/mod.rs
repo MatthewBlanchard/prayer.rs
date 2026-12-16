@@ -1,6 +1,5 @@
-//! Engine-owned planning for high-level commands.
+//! Runtime-owned command planning state machine.
 
-mod battle;
 pub(crate) mod command_map;
 mod context;
 mod docking;
@@ -16,7 +15,7 @@ mod transfer;
 pub use operation::{ApiOutcome, RuntimeOperation, TICK_PAUSE};
 
 use std::collections::{HashMap, HashSet};
-use prayer_actions::{Action, ActionArg, ResolvedAction};
+use prayer_actions::{Action, TransferEndpoint, TransferRequest, TransferSubject};
 use serde_json::Value;
 use tracing::debug;
 
@@ -25,7 +24,7 @@ use crate::navigation::nearest_mining_poi;
 use crate::operation_failure::OperationFailure;
 use crate::read_context::{PlanningState, RuntimeReadContext};
 
-use self::command_map::{args_to_generated_payload, craft_args_to_payload, resolve_command, DockingRequirement};
+use self::command_map::{lower_passthrough, DockingRequirement};
 use self::context::Phase;
 use self::responses::{
     complete, completed_with_api_message, completed_with_message, error_code,
@@ -36,23 +35,15 @@ use self::transfer::continue_storage_batch;
 
 /// Plans the operations of one command tick.
 pub struct CommandPlanner {
-    command: ResolvedAction,
+    command: Action,
     continuation: Option<ActiveCommandState>,
     mining_blacklist: HashSet<String>,
     phase: Phase,
 }
 
 impl CommandPlanner {
-    pub fn from_action(
-        action: Action,
-        continuation: Option<ActiveCommandState>,
-        mining_blacklist: HashSet<String>,
-    ) -> Result<Self, crate::action_resolution::ActionBridgeError> {
-        Ok(Self::new(crate::action_resolution::resolve_action(action)?, continuation, mining_blacklist))
-    }
-
     pub fn new(
-        command: ResolvedAction,
+        command: Action,
         continuation: Option<ActiveCommandState>,
         mining_blacklist: HashSet<String>,
     ) -> Self {
@@ -66,7 +57,7 @@ impl CommandPlanner {
 
     #[cfg(test)]
     pub(crate) fn next(&mut self, state: &PlanningState, last: Option<ApiOutcome>) -> Result<RuntimeOperation, OperationFailure> {
-        let context = RuntimeReadContext::for_command(state, &self.command.action);
+        let context = RuntimeReadContext::for_command(state, &self.command);
         self.next_with_context(&context, last)
     }
 
@@ -113,61 +104,62 @@ impl CommandPlanner {
 
     fn start(&mut self, context: &RuntimeReadContext) -> Result<RuntimeOperation, OperationFailure> {
         let state = context.planning_state();
-        let action = self.command.action.to_ascii_lowercase();
-        if action == "halt" {
+        if matches!(self.command, Action::Halt) {
             return Ok(complete(halted_with_message("Script halted.")));
         }
         if state.in_transit && !command_can_run_in_transit(&self.command) {
             return Ok(RuntimeOperation::WaitTick { message: transit_wait_message(state), resume_after: TICK_PAUSE });
         }
 
-        match action.as_str() {
-            "accept_shipment" | "deliver_shipment" => {
-                let req = required_text_arg(&self.command, 0, &action)?;
-                let intent = serde_json::from_str(req).map_err(|e| OperationFailure::InvalidIntent(e.to_string()))?;
-                let (key, payload) = shipment_call(&intent)
+        let command = self.command.clone();
+        match &command {
+            Action::AcceptShipment(_) | Action::DeliverShipment(_) => {
+                command.validate().map_err(OperationFailure::InvalidIntent)?;
+                let (key, payload) = shipment_call(&command)
                     .ok_or_else(|| OperationFailure::InvalidIntent("invalid shipment".into()))?;
                 Ok(self.final_call(key, Some(payload)))
             }
-            "facility_job_add" => {
-                let req = required_text_arg(&self.command, 0, "facility_job_add")?;
-                serde_json::from_str(req).map(RuntimeOperation::FacilityJobAdd)
-                    .map_err(|e| OperationFailure::InvalidIntent(e.to_string()))
+            Action::FacilityJobAdd(req) => {
+                command.validate().map_err(OperationFailure::InvalidIntent)?;
+                Ok(RuntimeOperation::FacilityJobAdd(req.clone()))
             }
-            "wait" => Ok(self.start_wait()),
-            "travel" => self.start_travel(state),
-            "jump" => self.start_jump(state),
-            "jump_wormhole" => self.start_jump_wormhole(state),
-            "refuel" if self.command.args.is_empty() => self.start_refuel(state),
-            "refuel" => self.start_passthrough(state),
-            "mine" => self.start_mine(state),
-            "transfer" => self.start_transfer(state),
-            "buy" => self.start_buy(state),
-            "sell" => self.start_sell(state),
-            "cancel_buy" => self.start_cancel_orders(state, OrderSide::Buy),
-            "cancel_sell" => self.start_cancel_orders(state, OrderSide::Sell),
-            "dock" => self.start_dock(state),
-            "set_home" => self.start_set_home(state),
-            "say" => self.start_say(),
-            "flee" => Ok(self.issue_battle_stance("flee")),
-            "fight" => Ok(self.issue_battle_stance("fire")),
-            "stance" => self.start_battle_stance(),
-            "target" => self.start_battle_target(),
-            "advance" | "retreat" => Ok(self.issue_simple_battle_action(&action)),
-            "reload" => self.start_battle_reload(),
-            "attack" => self.start_attack(),
-            "scan" => Ok(self.start_scan()),
-            "unload_passenger" => self.start_unload_passenger(state),
+            Action::Wait { ticks } => Ok(self.start_wait(*ticks)),
+            Action::Travel { poi } => self.start_travel(state, poi),
+            Action::Jump { system } => self.start_jump(state, system),
+            Action::JumpWormhole { poi } => self.start_jump_wormhole(state, poi),
+            Action::Refuel(r) if r.target.is_none() && r.quantity.is_none() && r.item.is_none() => self.start_refuel(state),
+            Action::Mine { resource } => self.start_mine(state, resource.as_ref().map(|r| r.0.as_str())),
+            Action::Transfer(req) => self.start_transfer(state, req),
+            Action::Buy(_) => self.start_buy(state),
+            Action::Sell(_) => self.start_sell(state),
+            Action::CancelBuy { item } => self.start_cancel_orders(state, OrderSide::Buy, &item.0),
+            Action::CancelSell { item } => self.start_cancel_orders(state, OrderSide::Sell, &item.0),
+            Action::Dock => self.start_dock(state),
+            Action::SetHome => self.start_set_home(state),
+            Action::Say(req) => self.start_say(req),
+            Action::Attack { target_id } => {
+                if target_id.trim().is_empty() {
+                    return Err(OperationFailure::InvalidIntent("attack requires a resolved target id".into()));
+                }
+                Ok(self.final_call("spacemolt/attack", Some(serde_json::json!({ "target_id": target_id }))))
+            }
+            Action::Scan { target } => {
+                let payload = target.as_ref()
+                    .map(|t| serde_json::json!({ "id": t }))
+                    .unwrap_or_else(|| serde_json::json!({}));
+                Ok(self.final_call("spacemolt/scan", Some(payload)))
+            }
+            Action::UnloadPassenger { name, .. } => self.start_unload_passenger(state, name),
             _ => self.start_passthrough(state),
         }
     }
 
-    fn start_wait(&mut self) -> RuntimeOperation {
+    fn start_wait(&mut self, ticks: u64) -> RuntimeOperation {
         let mut wait = match self.continuation.take() {
             Some(ActiveCommandState::Wait(w)) => w,
             _ => {
-                let ticks = parse_wait_ticks(&self.command);
-                WaitState { total_ticks: ticks, remaining_ticks: ticks, origin: None }
+                let clamped = ticks.min(30);
+                WaitState { total_ticks: clamped, remaining_ticks: clamped, origin: None }
             }
         };
         if wait.remaining_ticks == 0 {
@@ -214,34 +206,6 @@ pub fn shipment_call(intent: &Action) -> Option<(&'static str, Value)> {
             shipment_id: Some(r.shipment_id.clone()), package_id: None,
         }))),
         _ => None,
-    }
-}
-
-fn arg_as_i64(command: &ResolvedAction, idx: usize) -> Option<i64> {
-    command.args.get(idx).and_then(|arg| match arg {
-        ActionArg::Integer(v) => Some(*v),
-        other => other.as_str()?.parse::<i64>().ok(),
-    })
-}
-
-fn parse_positive_i64(command: &ResolvedAction, idx: usize, default: i64) -> i64 {
-    arg_as_i64(command, idx).unwrap_or(default).max(1)
-}
-
-fn optional_positive_i64(command: &ResolvedAction, idx: usize) -> Option<i64> {
-    arg_as_i64(command, idx).filter(|v| *v > 0)
-}
-
-fn explicit_sell_order_mode(command: &ResolvedAction) -> Result<bool, OperationFailure> {
-    explicit_order_mode(command, 3, "sell")
-}
-
-fn explicit_order_mode(command: &ResolvedAction, idx: usize, verb: &str) -> Result<bool, OperationFailure> {
-    let Some(mode) = command.args.get(idx).and_then(ActionArg::as_str) else { return Ok(false); };
-    if matches!(mode, "order" | "rest" | "resting") {
-        Ok(true)
-    } else {
-        Err(OperationFailure::InvalidIntent(format!("unsupported {verb} mode '{mode}'")))
     }
 }
 
@@ -311,7 +275,7 @@ fn dock_target_in_current_system(state: &PlanningState, requires_station: bool) 
         .filter(|p| p.system_id == sys && if requires_station {
             p.info.poi_type.eq_ignore_ascii_case("station")
         } else {
-            p.info.has_base || p.info.base_id.is_some()
+            p.info.has_base || p.info.base_id.is_some() || p.info.poi_type.eq_ignore_ascii_case("station")
         })
         .map(|p| p.id.clone())
         .collect();
@@ -321,18 +285,16 @@ fn dock_target_in_current_system(state: &PlanningState, requires_station: bool) 
     candidates.into_iter().next()
 }
 
-pub(crate) fn parse_wait_ticks(command: &ResolvedAction) -> u64 {
-    command.args.first().and_then(|arg| match arg {
-        ActionArg::Integer(v) => u64::try_from(*v).ok(),
-        other => other.as_str()?.parse::<u64>().ok(),
-    }).unwrap_or(1).min(30)
-}
-
-fn command_can_run_in_transit(command: &ResolvedAction) -> bool {
-    command.action.eq_ignore_ascii_case("scrap_ship")
-        || (command.action.eq_ignore_ascii_case("transfer")
-            && command.args.first().and_then(ActionArg::as_str) == Some("ship")
-            && command.args.get(3).and_then(ActionArg::as_str).is_some_and(|e| e.starts_with("player:")))
+fn command_can_run_in_transit(command: &Action) -> bool {
+    matches!(
+        command,
+        Action::ScrapShip { .. }
+            | Action::Transfer(TransferRequest {
+                subject: TransferSubject::Ship { .. },
+                to: TransferEndpoint::Player(_),
+                ..
+            })
+    )
 }
 
 pub(crate) fn transit_wait_message(state: &PlanningState) -> String {
@@ -378,11 +340,6 @@ fn is_mine_cargo_full_message(message: &str) -> bool {
 
 fn is_mine_depleted_message(message: &str) -> bool { message.to_ascii_lowercase().contains("depleted") }
 fn passenger_manifest_observed_empty(state: &PlanningState) -> bool { state.passengers.aboard_count == Some(0) }
-
-fn required_text_arg<'a>(command: &'a ResolvedAction, idx: usize, action: &str) -> Result<&'a str, OperationFailure> {
-    command.args.get(idx).and_then(ActionArg::as_str)
-        .ok_or_else(|| OperationFailure::InvalidIntent(format!("'{action}' is missing a required argument.")))
-}
 
 #[cfg(test)]
 #[path = "tests/mod.rs"]

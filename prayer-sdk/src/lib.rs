@@ -783,7 +783,7 @@ fn validate_action_batch(actions: &[Action]) -> Result<(), SdkError> {
     for action in actions {
         if actions.len() != 1 && action.is_shipment() { return Err(SdkError::BadRequest("submit shipment alone".into())); }
         if actions.len() != 1 && matches!(action, Action::FacilityJobAdd(_)) { return Err(SdkError::BadRequest("submit facility_job_add alone".into())); }
-        prayer_runtime::resolve_action(action.clone()).map_err(|e| SdkError::BadRequest(e.to_string()))?;
+        action.validate().map_err(SdkError::BadRequest)?;
     }
     Ok(())
 }

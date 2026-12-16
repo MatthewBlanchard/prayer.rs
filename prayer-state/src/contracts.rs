@@ -222,7 +222,6 @@ camel_dtos! {
 pub struct StepResponse {
     pub executed: bool,
     pub command_action: Option<String>,
-    pub command_args: Option<Vec<String>>,
     pub result_message: Option<String>,
     pub halted: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

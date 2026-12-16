@@ -2,26 +2,26 @@
 
 use super::*;
 
-struct BuyOptions<'a> {
+struct BuyOptions {
     cap: Option<i64>,
     resting: bool,
-    destination: Option<&'a str>,
+    destination: Option<&'static str>,
 }
 
-impl<'a> BuyOptions<'a> {
-    fn parse(command: &'a ResolvedAction) -> Result<Self, OperationFailure> {
-        let cap = optional_positive_i64(command, 2);
-        let mut tail = command.args.iter().skip(if cap.is_some() { 3 } else { 2 }).peekable();
-        let resting = matches!(tail.peek().and_then(|a| a.as_str()), Some("order" | "rest" | "resting"));
-        if resting { tail.next(); }
-        let destination = match tail.next() {
+impl BuyOptions {
+    fn parse(req: &prayer_actions::BuyRequest) -> Result<Self, OperationFailure> {
+        let cap = match req.max_price {
             None => None,
-            Some(arg) => match arg.as_str().and_then(|v| v.strip_prefix("deliver_to=")) {
-                Some(dest @ ("cargo" | "storage")) if tail.next().is_none() => Some(dest),
-                _ => return Err(OperationFailure::InvalidIntent("invalid buy options".into())),
-            },
+            Some(0) => return Err(OperationFailure::InvalidIntent("invalid buy options".into())),
+            Some(v) => Some(i64::try_from(v).map_err(|_| OperationFailure::InvalidIntent("invalid buy options".into()))?),
         };
-        Ok(Self { cap, resting, destination })
+        let destination = match req.deliver_to.as_deref() {
+            None => None,
+            Some("cargo") => Some("cargo"),
+            Some("storage") => Some("storage"),
+            Some(_) => return Err(OperationFailure::InvalidIntent("invalid buy options".into())),
+        };
+        Ok(Self { cap, resting: req.place_order, destination })
     }
 
     fn call(&self, item_id: &str, quantity: i64, price_each: i64) -> RuntimeOperation {
@@ -40,17 +40,26 @@ impl CommandPlanner {
 
     /// Explicit resting orders do not depend on currently crossing offers.
     pub fn immediate_buy(&self) -> Result<Option<(&str, Option<i64>)>, OperationFailure> {
-        if self.command.action != "buy" { return Ok(None); }
-        let options = BuyOptions::parse(&self.command)?;
-        let item = required_text_arg(&self.command, 0, "buy")?;
-        Ok((!options.resting).then_some((item, options.cap)))
+        let Action::Buy(req) = &self.command else { return Ok(None); };
+        let options = BuyOptions::parse(req)?;
+        Ok((!options.resting).then_some((req.item.0.as_str(), options.cap)))
+    }
+
+    fn buy_options(&self) -> Result<BuyOptions, OperationFailure> {
+        let Action::Buy(req) = &self.command else {
+            return Err(OperationFailure::InvalidIntent("expected buy action".into()));
+        };
+        BuyOptions::parse(req)
     }
 
     pub(super) fn start_buy(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
         if let Some(op) = self.ensure_docked_step(state, true) { return Ok(op); }
-        let item_id = required_text_arg(&self.command, 0, "buy")?.to_string();
-        let requested = parse_positive_i64(&self.command, 1, 1);
-        let options = BuyOptions::parse(&self.command)?;
+        let Action::Buy(req) = &self.command else {
+            return Err(OperationFailure::InvalidIntent("expected buy action".into()));
+        };
+        let item_id = req.item.0.clone();
+        let requested = i64::try_from(req.quantity).unwrap_or(i64::MAX).max(1);
+        let options = BuyOptions::parse(req)?;
         if options.resting {
             let price_each = options.cap.ok_or_else(|| {
                 OperationFailure::InvalidIntent("buy order mode requires a max price".into())
@@ -93,7 +102,7 @@ impl CommandPlanner {
         }
         if conflicting.is_empty() {
             self.phase = Phase::AwaitFinalCall;
-            return Ok(BuyOptions::parse(&self.command)?.call(&item_id, quantity, price_each));
+            return Ok(self.buy_options()?.call(&item_id, quantity, price_each));
         }
         Ok(self.issue_crossing_cancel(conflicting, 0, item_id, quantity, price_each))
     }
@@ -122,7 +131,7 @@ impl CommandPlanner {
         &mut self, state: &PlanningState, item_id: String, quantity: i64, price_each: i64, last: Option<ApiOutcome>,
     ) -> Result<RuntimeOperation, OperationFailure> {
         require_success(last)?;
-        let options = BuyOptions::parse(&self.command)?;
+        let options = self.buy_options()?;
         if options.destination == Some("storage") {
             self.phase = Phase::AwaitFinalCall;
             return Ok(options.call(&item_id, quantity, price_each));
@@ -160,15 +169,18 @@ impl CommandPlanner {
             return Ok(complete(completed_with_message(msg)));
         }
         self.phase = Phase::AwaitFinalCall;
-        Ok(BuyOptions::parse(&self.command)?.call(&item_id, remaining_quantity, price_each))
+        Ok(self.buy_options()?.call(&item_id, remaining_quantity, price_each))
     }
 
     pub(super) fn start_sell(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
         if let Some(op) = self.ensure_docked_step(state, true) { return Ok(op); }
-        let item = self.command.args.first().and_then(|a| a.as_str());
-        let max_qty = optional_positive_i64(&self.command, 1);
-        let min_price = optional_positive_i64(&self.command, 2);
-        if explicit_sell_order_mode(&self.command)? {
+        let Action::Sell(req) = &self.command else {
+            return Err(OperationFailure::InvalidIntent("expected sell action".into()));
+        };
+        let item = req.item.as_ref().map(|i| i.0.as_str());
+        let max_qty = req.quantity.and_then(|v| i64::try_from(v).ok()).filter(|&v| v > 0);
+        let min_price = req.min_price.and_then(|v| i64::try_from(v).ok()).filter(|&v| v > 0);
+        if req.place_order {
             let price_each = min_price.ok_or_else(|| {
                 OperationFailure::InvalidIntent("sell order mode requires a min price".into())
             })?.max(1);
@@ -237,13 +249,13 @@ impl CommandPlanner {
         )))
     }
 
-    pub(super) fn start_cancel_orders(&mut self, state: &PlanningState, side: OrderSide) -> Result<RuntimeOperation, OperationFailure> {
+    pub(super) fn start_cancel_orders(&mut self, state: &PlanningState, side: OrderSide, item_id: &str) -> Result<RuntimeOperation, OperationFailure> {
         if let Some(op) = self.ensure_docked_step(state, true) { return Ok(op); }
-        let (action, orders) = match side {
-            OrderSide::Buy => ("cancel_buy", state.own_buy_orders.as_ref()),
-            OrderSide::Sell => ("cancel_sell", state.own_sell_orders.as_ref()),
+        let orders = match side {
+            OrderSide::Buy => state.own_buy_orders.as_ref(),
+            OrderSide::Sell => state.own_sell_orders.as_ref(),
         };
-        let item_id = required_text_arg(&self.command, 0, action)?.to_string();
+        let item_id = item_id.to_string();
         let order_ids: Vec<String> = orders.iter()
             .filter(|o| o.item_id == item_id && !o.order_id.trim().is_empty())
             .map(|o| o.order_id.clone()).collect();
