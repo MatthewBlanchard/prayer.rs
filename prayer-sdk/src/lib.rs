@@ -282,7 +282,6 @@ pub enum LaneOwner {
 impl From<&QueueOwner> for LaneOwner {
     fn from(owner: &QueueOwner) -> Self {
         match owner {
-            QueueOwner::Controller { kind, .. } => Self::Controller { controller_kind: kind.clone() },
             QueueOwner::Manual { .. } => Self::Manual,
         }
     }
@@ -800,10 +799,6 @@ impl SdkSessionHandle {
     fn ensure_running(&self) -> Result<(), SdkError> {
         if self.service.is_shutting_down() { Err(SdkError::ShutdownInProgress) } else { Ok(()) }
     }
-    #[cfg(test)]
-    async fn snapshot(&self) -> Result<SessionSummary, SdkError> {
-        self.service.session_summary(&self.id.into_uuid().to_string()).await
-    }
     async fn state(&self) -> Result<prayer_state::FleetEntry, SdkError> {
         self.service.bot_snapshot(self.id.into_uuid()).await
     }
@@ -984,7 +979,7 @@ mod architecture_tests {
     fn canonical_hot_paths_do_not_recompose_game_state() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let (lt, lc) = (["Runtime", "Game", "State", "Dto"].concat(), ["to_", "game_state"].concat());
-        for rel in ["src/lib.rs", "src/knowledge/inventory/mod.rs", "src/knowledge/projection/commander.rs", "src/knowledge/ingestion/service.rs", "src/service/execution/mod.rs"] {
+        for rel in ["src/lib.rs", "src/knowledge/ingestion/service.rs", "src/service/execution/mod.rs"] {
             let src = std::fs::read_to_string(dir.join(rel)).unwrap();
             assert!(!src.contains(&lt) && !src.contains(&lc), "canonical hot path {rel} reintroduced legacy state composition");
         }
@@ -994,8 +989,9 @@ mod architecture_tests {
     async fn non_http_consumer_can_create_and_read_a_session() {
         let sdk = PrayerSdk::new(isolated_options("embedding"));
         let id = sdk.create_session(CreateSession { label: Some("embedded-session".into()) }).await.unwrap();
-        let snap = sdk.session(id).await.unwrap().snapshot().await.unwrap();
-        assert_eq!((snap.id, snap.label.as_str()), (id.into_uuid().to_string(), "embedded-session"));
+        let session = sdk.session(id).await.unwrap();
+        assert_eq!(session.id, id);
+        assert_eq!(sdk.service().get_session(id.into_uuid()).await.unwrap().lock().await.label, "embedded-session");
     }
 
     #[tokio::test]

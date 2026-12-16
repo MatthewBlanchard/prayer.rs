@@ -386,81 +386,6 @@ pub fn load_knowledge_state(path: &Path) -> Result<WorldState, io::Error> {
 }
 
 #[cfg(test)]
-fn wrap_fields(
-    value: &mut serde_json::Value,
-    dest: &str,
-    fields: &[&str],
-    drop_empty: bool,
-    defaults: &[(&str, serde_json::Value)],
-) {
-    let Some(row) = value.as_object_mut() else { return };
-    if row.contains_key(dest) { return; }
-    let mut nested = serde_json::Map::new();
-    for &f in fields {
-        if let Some(item) = row.remove(f) {
-            if !drop_empty || (!item.is_null() && !item.as_str().is_some_and(str::is_empty)) {
-                nested.insert(f.to_string(), item);
-            }
-        }
-    }
-    for (k, v) in defaults { nested.entry((*k).to_string()).or_insert_with(|| v.clone()); }
-    row.insert(dest.to_string(), serde_json::Value::Object(nested));
-}
-
-#[cfg(test)]
-fn migrate_knowledge_v3_to_v4(mut value: serde_json::Value) -> Result<serde_json::Value, io::Error> {
-    use serde_json::Value;
-    const CONTACT: &[&str] = &["player_id", "username", "faction_id", "faction_tag", "clan_tag", "ship_class", "ship_name", "status_message", "primary_color", "secondary_color", "in_combat", "offline"];
-    const CREATURE: &[&str] = &["creature_id", "species", "name", "role", "hull", "max_hull", "in_combat"];
-    const SHIP: &[&str] = &["ship_id", "class_id", "class_name", "custom_name", "depositor_id", "depositor_name", "deposited_tick"];
-    let state = value.get_mut("state").and_then(Value::as_object_mut)
-        .ok_or_else(|| io::Error::other("knowledge v3 payload is missing state"))?;
-    if let Some(m) = state.get_mut("agent_sightings").and_then(Value::as_object_mut) {
-        for v in m.values_mut() { wrap_fields(v, "contact", CONTACT, true, &[("in_combat", Value::Bool(false))]); }
-    }
-    if let Some(m) = state.get_mut("system_agents_by_system").and_then(Value::as_object_mut) {
-        for v in m.values_mut().filter_map(Value::as_array_mut).flatten() {
-            wrap_fields(v, "contact", CONTACT, true, &[("in_combat", Value::Bool(false))]);
-        }
-    }
-    if let Some(m) = state.get_mut("wildlife_by_poi").and_then(Value::as_object_mut) {
-        for v in m.values_mut().filter_map(|s| s.get_mut("creatures")?.as_array_mut()).flatten() {
-            wrap_fields(v, "creature", CREATURE, false, &[]);
-        }
-    }
-    if let Some(m) = state.get_mut("faction_garage_by_faction").and_then(Value::as_object_mut) {
-        for v in m.values_mut().filter_map(|g| g.get_mut("ships")?.as_array_mut()).flatten() {
-            wrap_fields(v, "ship", SHIP, true, &[("deposited_tick", Value::from(0)), ("depositor_id", Value::String(String::new()))]);
-        }
-    }
-    if let Some(m) = state.get_mut("salvage_by_poi").and_then(Value::as_object_mut) {
-        for s in m.values_mut() {
-            let migrate_loot = |l: &mut Value| {
-                for md in l.get_mut("modules").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
-                    if let Some(k) = md.remove("module_type") { md.insert("type".into(), k); }
-                    if md.get("wear").is_none_or(Value::is_null) { md.insert("wear".into(), Value::from(0.0)); }
-                }
-            };
-            for l in s.get_mut("visible_lootables").and_then(Value::as_array_mut).into_iter().flatten() { migrate_loot(l); }
-            for l in s.get_mut("lootables_by_poi").and_then(Value::as_object_mut).into_iter().flat_map(|b| b.values_mut()).filter_map(Value::as_array_mut).flatten() { migrate_loot(l); }
-        }
-    }
-    value["knowledge_schema_version"] = Value::from(KNOWLEDGE_SCHEMA_VERSION);
-    let state = value.get_mut("state").and_then(Value::as_object_mut)
-        .ok_or_else(|| io::Error::other("knowledge payload is missing state"))?;
-    if !state.contains_key("catalog") {
-        let galaxy = state.get_mut("galaxy").and_then(Value::as_object_mut)
-            .ok_or_else(|| io::Error::other("knowledge payload is missing galaxy"))?;
-        let mut catalog = serde_json::Map::new();
-        for (old, new) in [("catalog_version", "version"), ("item_catalog_entries", "items"), ("ship_catalog_entries", "ships"), ("recipe_catalog_entries", "recipes"), ("facility_catalog_entries", "facilities"), ("skill_catalog_entries", "skills")] {
-            if let Some(b) = galaxy.remove(old) { catalog.insert(new.into(), b); }
-        }
-        for obs in ["item_ids", "ship_ids", "recipe_ids", "facility_ids", "skill_ids"] { galaxy.remove(obs); }
-        state.insert("catalog".into(), Value::Object(catalog));
-    }
-    Ok(value)
-}
-
 #[cfg(test)]
 mod knowledge_schema_tests {
     use super::*;
@@ -515,48 +440,6 @@ mod knowledge_schema_tests {
         assert!(restored.galaxy.poi_records.values().all(|p| !p.info.name.is_empty() && p.resources_complete));
     }
 
-    #[test]
-    fn knowledge_v3_migration_preserves_sighting_and_wildlife_facts() {
-        let mut expected = WorldState::default();
-        expected.agent_sightings.insert("player_1".into(), prayer_state::AgentSightingData {
-            contact: spacemolt_lib_rs::schema::NearbyPlayer {
-                player_id: "player_1".into(), username: "Scout".into(), in_combat: true,
-                ..prayer_state::AgentSightingData::default().contact
-            },
-            last_seen_system: "sol".into(), first_seen_unix: 10, last_seen_unix: 20, times_seen: 2,
-        });
-        expected.wildlife_by_poi.insert("asteroid_1".into(), prayer_state::WildlifePoiSnapshotData {
-            system_id: "sol".into(), poi_id: "asteroid_1".into(), creature_count: 1, observed_at_unix: 20,
-            creatures: vec![prayer_state::WildlifeCreatureData {
-                creature: spacemolt_lib_rs::schema::CreatureInfo {
-                    brand_faction: None, brand_ranch: None, branded: None, creature_id: "creature_1".into(),
-                    hull: 8, in_combat: false, max_hull: 10, name: "Drifter".into(), role: "grazer".into(), species: "void_manta".into(),
-                },
-                system_id: "sol".into(), poi_id: "asteroid_1".into(), observed_at_unix: 20,
-            }],
-        });
-        Arc::make_mut(&mut expected.catalog).version = Some("0.377.0".into());
-
-        let mut legacy = serde_json::to_value(PersistedWorldKnowledgeV4 { knowledge_schema_version: 3, state: expected.clone() }).unwrap();
-        let state = legacy["state"].as_object_mut().unwrap();
-        let old_cat = state.remove("catalog").unwrap().as_object().cloned().unwrap();
-        let galaxy = state["galaxy"].as_object_mut().unwrap();
-        for (new, old) in [("version", "catalog_version"), ("items", "item_catalog_entries"), ("ships", "ship_catalog_entries"), ("recipes", "recipe_catalog_entries"), ("facilities", "facility_catalog_entries"), ("skills", "skill_catalog_entries")] {
-            galaxy.insert(old.into(), old_cat.get(new).cloned().unwrap_or(serde_json::Value::Null));
-        }
-        let flatten = |v: &mut serde_json::Value, key: &str| {
-            let obj = v.as_object_mut().unwrap();
-            let inner = obj.remove(key).unwrap().as_object().cloned().unwrap();
-            obj.extend(inner);
-        };
-        flatten(&mut state["agent_sightings"]["player_1"], "contact");
-        flatten(&mut state["wildlife_by_poi"]["asteroid_1"]["creatures"][0], "creature");
-
-        let restored: PersistedWorldKnowledgeV4 = serde_json::from_value(migrate_knowledge_v3_to_v4(legacy).unwrap()).unwrap();
-        assert_eq!(restored.knowledge_schema_version, KNOWLEDGE_SCHEMA_VERSION);
-        assert_eq!((restored.state.agent_sightings, restored.state.wildlife_by_poi, restored.state.catalog),
-            (expected.agent_sightings, expected.wildlife_by_poi, expected.catalog));
-    }
 }
 
 /// Load the durable session roster.

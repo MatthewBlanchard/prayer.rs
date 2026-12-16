@@ -25,7 +25,6 @@ pub struct SessionHandle {
     pub spacemolt_account: Option<Account>,
     pub state_version: u64,
     pub knowledge_version: u64,
-    pub(crate) tax_estimate_cache: Option<CachedTaxEstimate>,
     // Cache pushes do not consume the first map read or a station change.
     pub(super) hydrated_scope: Option<(Option<spacemolt_lib_rs::account::PlayerIdentityVersion>, Option<String>, Option<String>)>,
     pub state_refresh_lock: Arc<Mutex<()>>,
@@ -85,7 +84,7 @@ impl SessionHandle {
             active_movement_id: None, actor: LiveActorSnapshot::default(), has_state: false,
             last_halted_state_refresh: None, status_lines: vec!["Awaiting script input".into()],
             current_control_input: None, spacemolt_account_selector: None, spacemolt_base_url: None,
-            spacemolt_account: None, state_version: 1, knowledge_version: 0, tax_estimate_cache: None,
+            spacemolt_account: None, state_version: 1, knowledge_version: 0,
             hydrated_scope: None, state_refresh_lock: Arc::new(Mutex::new(())),
             market_read_lock: Arc::new(Mutex::new(())), last_state_refresh_completed_at: None,
         }
@@ -130,7 +129,7 @@ impl RuntimeService {
     fn fleet_entry(session: &SessionHandle, bot_id: BotId, galaxy: Arc<GalaxyData>) -> prayer_state::FleetEntry {
         let snap = session.engine.snapshot();
         let nav = ActorNavigationRead::new(session.actor.observed.as_ref(), galaxy);
-        let active_route = active_go_route(&snap, &nav).and_then(|v| serde_json::to_value(v).ok());
+        let active_route = active_go_route(&snap, &nav);
         let loc = &session.actor.observed.location;
         prayer_state::FleetEntry {
             projection: session.actor.observation.projection.clone(),
@@ -441,142 +440,6 @@ impl RuntimeService {
         });
     }
 
-    pub fn summary_from_session(id: Uuid, s: &SessionHandle) -> SessionSummary {
-        let snap = s.engine.snapshot();
-        SessionSummary {
-            id: id.to_string(), label: s.label.clone(), created_utc: s.created_utc, last_updated_utc: s.last_updated_utc,
-            is_halted: snap.is_halted, has_active_command: snap.active_command.is_some(),
-            latest_system: s.has_state.then(|| s.actor.observed.location.system_id.clone()).flatten(),
-            latest_poi: s.has_state.then(|| s.actor.observed.location.poi_id.clone()).flatten(),
-        }
-    }
-
-    pub fn cache_session_summary(&self, id: Uuid, summary: &SessionSummary) {
-        self.session_summary_cache.lock().insert(id, summary.clone());
-    }
-
-    pub async fn summary_for(&self, id: Uuid, session: &Arc<Mutex<SessionHandle>>) -> SessionSummary {
-        let s = session.lock().await;
-        let summary = Self::summary_from_session(id, &s);
-        self.cache_session_summary(id, &summary);
-        summary
-    }
-
-    /// List all session summaries.
-    pub async fn list_sessions(&self) -> Vec<SessionSummary> {
-        let started = Instant::now();
-        // Production only exposes connected owned accounts; local_auth_bypass exposes all.
-        let include_disconnected = self.options.local_auth_bypass;
-        let entries: Vec<_> = self.sessions.read().iter().map(|(id, s)| (*id, s.clone())).collect();
-        let mut out = Vec::with_capacity(entries.len());
-        let (mut max_wait_ms, mut max_session, mut cached_busy, mut uncached_busy) = (0, String::new(), 0, 0);
-        for (id, handle) in entries {
-            let lock_started = Instant::now();
-            let s = match handle.try_lock() {
-                Ok(s) => s,
-                Err(_) => {
-                    if let Some(cached) = self.session_summary_cache.lock().get(&id).cloned() {
-                        cached_busy += 1;
-                        out.push(cached);
-                        continue;
-                    }
-                    uncached_busy += 1;
-                    handle.lock().await
-                }
-            };
-            let wait_ms = lock_started.elapsed().as_millis();
-            if wait_ms > max_wait_ms { max_wait_ms = wait_ms; max_session = s.label.clone(); }
-            if !include_disconnected && s.spacemolt_account.is_none() {
-                self.session_summary_cache.lock().remove(&id);
-                continue;
-            }
-            let summary = Self::summary_from_session(id, &s);
-            self.cache_session_summary(id, &summary);
-            out.push(summary);
-        }
-        out.sort_by_key(|a| a.created_utc);
-        let total_ms = started.elapsed().as_millis();
-        if total_ms >= 750 {
-            warn!(total_ms, count = out.len(), max_wait_ms, max_session = %max_session, cached_busy, uncached_busy, "runtime sessions list slow");
-        }
-        out
-    }
-
-    /// Return one session summary.
-    pub async fn session_summary(&self, id: &str) -> Result<SessionSummary, SdkError> {
-        let uid = Self::parse_id(id)?;
-        Ok(self.summary_for(uid, &self.get_session(uid).await?).await)
-    }
-
-    pub async fn engine_snapshot_response(&self, id: Uuid) -> Result<RuntimeSnapshotResponse, SdkError> {
-        let started = Instant::now();
-        // Lazily fetch live state the first time a snapshot is requested.
-        let needs_init = {
-            let h = self.get_session(id).await?;
-            let s = h.lock().await;
-            !s.has_state && s.spacemolt_account.is_some()
-        };
-        if needs_init {
-            let _ = self.get_session(id).await?;
-            if let Err(err) = self.refresh_state_for_host_loop(id, true).await {
-                warn!(?err, "engine_snapshot_response: initial state fetch failed");
-            }
-        }
-        let runner = self.script_run_info(id).await;
-        let handle = self.get_session(id).await?;
-        let s = handle.lock().await;
-        let snap = s.engine.snapshot();
-        let execution = s.engine.execution_snapshot();
-        let knowledge = self.knowledge_state.read().clone();
-        let actor = s.has_state.then_some(&s.actor.observed);
-        let active_route = actor
-            .map(|a| ActorNavigationRead::new(a, Arc::clone(&knowledge.galaxy)))
-            .and_then(|nav| active_go_route(&snap, &nav));
-        let response = RuntimeSnapshotResponse {
-            session_id: id.to_string(),
-            username: actor.and_then(|a| a.player.username.clone()),
-            state_version: s.state_version,
-            knowledge_version: knowledge.knowledge_version,
-            snapshot: RuntimeHostSnapshotDto {
-                is_halted: snap.is_halted, is_finished: snap.is_finished,
-                has_active_command: snap.active_command.is_some(), result_message: latest_result_message(&snap),
-            },
-            execution,
-            latest_system: actor.and_then(|a| a.location.system_id.clone()),
-            latest_poi: actor.and_then(|a| a.location.poi_id.clone()),
-            home_base: actor.and_then(|a| a.player.home_base.clone()),
-            home_poi: actor.and_then(|a| a.player.home_poi.clone()),
-            docked: actor.map(|a| a.location.docked_at.is_some()),
-            fuel: actor.map(|a| a.fuel),
-            max_fuel: actor.map(|a| a.max_fuel),
-            fuel_percent: actor.map(|a| a.fuel_pct),
-            fuel_per_jump: actor.and_then(|a| estimated_jump_fuel_per_jump(a, &knowledge.catalog)),
-            hull: actor.and_then(|a| a.ship.hull),
-            max_hull: actor.and_then(|a| a.ship.max_hull),
-            cargo_used: actor.map(|a| a.cargo_used),
-            cargo_capacity: actor.map(|a| a.cargo_capacity),
-            passenger_berths: actor.map(|a| a.passengers.economy_berths.max + a.passengers.business_berths.max + a.passengers.first_berths.max),
-            cargo: actor.map(|a| a.cargo.as_ref().clone()).unwrap_or_default(),
-            credits: actor.map(|a| a.player.credits.unwrap_or_default()),
-            last_updated_utc: s.last_updated_utc,
-            script_running: runner.is_some(),
-            script_runner: runner.map(|r| ScriptRunnerDto { origin: r.origin.to_string(), started_utc: r.started_utc }),
-            active_route,
-            in_transit: actor.and_then(|a| a.location.in_transit).unwrap_or(false),
-            transit_dest_system: actor.and_then(|a| a.location.transit_dest_system_id.clone()),
-            transit_dest_poi: actor.and_then(|a| a.location.transit_dest_poi_id.clone()),
-            in_battle: actor.is_some_and(|a| a.in_battle),
-            combat_stance: actor.and_then(|a| a.combat_stance.clone()),
-            combat_target: actor.and_then(|a| a.combat_target.clone()),
-        };
-        let total_ms = started.elapsed().as_millis();
-        info!(%id, session = %s.label, total_ms, needs_init, has_state = s.has_state, state_version = s.state_version, script_running = response.script_running, "engine snapshot response built");
-        if total_ms >= 750 {
-            warn!(%id, session = %s.label, total_ms, needs_init, cargo_len = response.cargo.len(), "engine snapshot response slow");
-        }
-        Ok(response)
-    }
-
     /// Halt a session.
     pub async fn halt(&self, id: Uuid, reason: Option<String>) -> Result<(), SdkError> {
         let handle = self.get_session(id).await?;
@@ -600,9 +463,6 @@ impl RuntimeService {
         Ok(self.get_session(id).await?.lock().await.engine.scheduler_snapshot())
     }
 
-    pub async fn execution_checkpoint(&self, id: Uuid) -> Result<PersistedExecutionRun, SdkError> {
-        self.get_session(id).await?.lock().await.engine.execution_checkpoint().map_err(SdkError::from)
-    }
 
     pub(crate) async fn admission_guard(&self, id: Uuid) -> Result<tokio::sync::OwnedMutexGuard<()>, SdkError> {
         Ok(self.get_session(id).await?.lock().await.admission.clone().lock_owned().await)
@@ -655,17 +515,4 @@ impl RuntimeService {
         }
     }
 
-    pub async fn restore_execution_checkpoint(&self, id: Uuid, checkpoint: PersistedExecutionRun) -> Result<(), SdkError> {
-        let handle = self.get_session(id).await?;
-        let mut s = handle.lock().await;
-        s.engine.restore_execution_checkpoint(checkpoint)?;
-        s.push_status("Resumed from checkpoint");
-        s.last_updated_utc = Utc::now();
-        drop(s);
-        self.persist_required(id).await
-    }
-
-    pub async fn drain_events(&self, id: Uuid) -> Result<Vec<RuntimeEvent>, SdkError> {
-        Ok(self.get_session(id).await?.lock().await.engine.drain_events())
-    }
 }

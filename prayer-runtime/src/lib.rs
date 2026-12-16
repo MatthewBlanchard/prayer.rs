@@ -1,7 +1,6 @@
 //! Prayer runtime crate (engine and pure operation planning).
 
 pub mod action_resolution;
-pub mod economy;
 pub mod engine;
 pub mod execution;
 pub mod knowledge;

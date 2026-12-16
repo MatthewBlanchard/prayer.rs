@@ -236,8 +236,6 @@ impl RuntimeService {
         self.apply_refreshed_state(id, &mut s, observation, is_halted);
         s.actor.observation.observed_at_utc = Self::core_time(&latest);
         s.actor.observation.projection = projection;
-        let summary = Self::summary_from_session(id, &s);
-        self.cache_session_summary(id, &summary);
         drop(s);
         self.bot_snapshot(id).await
     }

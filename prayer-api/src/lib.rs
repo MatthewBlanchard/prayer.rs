@@ -3,19 +3,22 @@
 //! Prayer HTTP API for runtime/session control.
 
 mod contracts;
-mod http;
 mod openapi;
 pub mod owner;
 mod process_telemetry;
 mod v1;
 
-pub use http::build_v1_resource_router;
 pub use openapi::openapi_v1;
 pub use process_telemetry::start_process_telemetry;
 pub use v1::{build_v1_router, protect_extension_routes};
 
+async fn health() -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({ "service": "Prayer", "status": "ok", "utc": chrono::Utc::now() }))
+}
+
 pub fn build_router_with_sdk(sdk: std::sync::Arc<prayer_sdk::PrayerSdk>) -> axum::Router {
-    build_v1_resource_router(std::sync::Arc::new(sdk.administration()))
+    axum::Router::new()
+        .route("/health", axum::routing::get(health))
         .merge(build_v1_router(sdk))
         .layer(tower_http::cors::CorsLayer::permissive())
 }
@@ -89,10 +92,9 @@ mod tests {
 
     #[test]
     fn http_handlers_do_not_call_session_transport_directly() {
-        let http = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/http.rs")).expect("http handlers");
-        assert_none_present(&http, &[".transport", "execute_api(", ".commands()", ".send(", "spacemolt_account("], "http.rs");
-        let production = http.split("#[cfg(test)]").next().unwrap();
-        assert_none_present(production, &["RuntimeService", ".service()"], "http.rs prod");
+        let v1 = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/v1.rs")).expect("v1 handlers");
+        let production = v1.split("#[cfg(test)]").next().unwrap();
+        assert_none_present(production, &[".transport", "execute_api(", ".commands()", ".send(", "spacemolt_account(", "RuntimeService", ".service()"], "v1.rs prod");
     }
 
     #[test]

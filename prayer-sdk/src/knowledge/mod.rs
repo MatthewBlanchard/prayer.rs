@@ -1,46 +1,24 @@
 use super::sessions::SessionHandle;
 use super::*;
 
-pub mod inventory;
 mod model;
 mod store;
-mod metrics;
 mod catalog;
 mod facilities;
 mod execution_adapter;
-mod lenses;
 mod ingestion;
 mod projection;
 
 pub use model::{FactionTreasuryInfo, WorldState};
 pub use prayer_state::PoiFacilitiesSnapshot;
 pub use store::KnowledgeStore;
-use metrics::{serialized_len, WorldKnowledgeByteBreakdown, WorldKnowledgeCounts};
 pub use catalog::*;
 pub use facilities::*;
 pub use execution_adapter::*;
-pub use lenses::*;
 pub use ingestion::observations::*;
 pub use ingestion::mobile_capital::*;
 pub use ingestion::*;
 
-impl FacilitySnapshotSource for RuntimeService {
-    fn facility_snapshot(&self, poi_id: &str) -> Option<FacilitySnapshot> {
-        self.knowledge_state.read().facility_snapshot(poi_id)
-    }
-}
-
-impl QuartermasterPlanningSource for RuntimeService {
-    fn faction_storage_quantity(&self, state: &prayer_runtime::economy::EconomyReadState, station_id: &str, item_id: &str) -> i64 {
-        let Some(faction) = state.faction_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) else { return 0 };
-        let k = self.knowledge_state.read();
-        let resolved = state.galaxy.poi_id_for_base(station_id).unwrap_or(station_id);
-        let poi = k.galaxy.poi_id_for_base(resolved).unwrap_or(resolved);
-        k.faction_storage_by_faction_poi.get(faction)
-            .and_then(|by_poi| by_poi.get(poi).or_else(|| by_poi.get(resolved)))
-            .and_then(|items| items.get(item_id)).copied().unwrap_or(0)
-    }
-}
 
 fn non_empty_str(v: Option<&str>) -> Option<&str> { v.map(str::trim).filter(|s| !s.is_empty()) }
 
@@ -168,21 +146,57 @@ pub fn diff_positive_item_deltas(before: &HashMap<String, i64>, after: &HashMap<
     }).collect()
 }
 
-pub fn latest_result_message(snapshot: &RuntimeSnapshot) -> Option<String> {
-    snapshot.memory.iter().rev().filter_map(|e| non_empty_str(e.result_message.as_deref())).next().map(str::to_string)
-}
-
-pub fn active_go_route(snapshot: &RuntimeSnapshot, state: &impl prayer_runtime::navigation::NavigationState) -> Option<ActiveGoRouteDto> {
-    let target = active_command_navigation_target(state, snapshot.active_command.as_ref()?)?;
-    let hops = state.galaxy().shortest_path_hops(state.system()?, target.system.as_str())?;
-    let total_jumps = i32::try_from(hops.len()).ok()?;
-    Some(ActiveGoRouteDto { target: target.label, target_system: target.system, target_poi: target.poi, hops, total_jumps, estimated_fuel_use: total_jumps, arrival_time: None })
-}
-
 pub fn estimated_jump_fuel_per_jump(actor: &BotState, catalog: &CatalogData) -> Option<i64> {
     let scale = catalog.ships.get(actor.ship.class_id.as_deref()?)?.scale?;
     let speed = actor.ship.speed?;
     (scale > 0 && speed > 0).then(|| ((scale as f64).powf(1.5) * speed as f64).ceil().max(1.0) as i64)
+}
+
+
+
+pub fn command_stores_to_personal_storage(command: &prayer_actions::ResolvedAction) -> bool {
+    if !command.action.eq_ignore_ascii_case("transfer") { return false; }
+    let args = command.args_as_strings();
+    let Some(first) = args.first().map(String::as_str) else { return false };
+    args.get(args.len().saturating_sub(2)).zip(args.last()).is_some_and(|(f, t)| f == "cargo" && t == "storage")
+        && matches!(first, "all" | "item" | "items")
+}
+
+pub fn storage_player_key_for_actor(state: &BotState) -> Option<&str> {
+    non_empty_str(state.player.id.as_deref()).or_else(|| non_empty_str(state.player.username.as_deref()))
+}
+
+pub fn storage_player_keys_for_actor(state: &BotState) -> Vec<&str> {
+    let mut keys = Vec::new();
+    for c in [state.player.id.as_deref(), state.player.username.as_deref()].into_iter().flatten().filter_map(|s| non_empty_str(Some(s))) {
+        if !keys.iter().any(|k: &&str| k.eq_ignore_ascii_case(c)) { keys.push(c); }
+    }
+    keys
+}
+
+pub fn faction_storage_key_for_actor(state: &BotState) -> Option<&str> { non_empty_str(state.player.faction_id.as_deref()) }
+
+pub fn faction_garage_key_for_actor(state: &BotState) -> Option<&str> {
+    faction_storage_key_for_actor(state).or_else(|| non_empty_str(state.player.clan_tag.as_deref()))
+}
+
+pub fn faction_garage_has_locations(garage: &FactionGarageInfo) -> bool {
+    garage.ships.iter().any(|s| !s.base_id.trim().is_empty())
+}
+
+pub fn active_go_route(snapshot: &RuntimeSnapshot, state: &impl prayer_runtime::navigation::NavigationState) -> Option<serde_json::Value> {
+    let target = prayer_runtime::navigation::active_command_navigation_target(state, snapshot.active_command.as_ref()?)?;
+    let hops = state.galaxy().shortest_path_hops(state.system()?, target.system.as_str())?;
+    let total_jumps = i32::try_from(hops.len()).ok()?;
+    Some(serde_json::json!({
+        "target": target.label,
+        "target_system": target.system,
+        "target_poi": target.poi,
+        "hops": hops,
+        "total_jumps": total_jumps,
+        "estimated_fuel_use": total_jumps,
+        "arrival_time": serde_json::Value::Null,
+    }))
 }
 
 pub struct ActorNavigationRead {
@@ -220,34 +234,4 @@ pub fn storage_totals_by_item(storage: &HashMap<String, HashMap<String, i64>>) -
         if qty > 0 { *totals.entry(item.clone()).or_insert(0) += qty; }
     }
     totals
-}
-
-pub fn command_stores_to_personal_storage(command: &prayer_actions::ResolvedAction) -> bool {
-    if !command.action.eq_ignore_ascii_case("transfer") { return false; }
-    let args = command.args_as_strings();
-    let Some(first) = args.first().map(String::as_str) else { return false };
-    args.get(args.len().saturating_sub(2)).zip(args.last()).is_some_and(|(f, t)| f == "cargo" && t == "storage")
-        && matches!(first, "all" | "item" | "items")
-}
-
-pub fn storage_player_key_for_actor(state: &BotState) -> Option<&str> {
-    non_empty_str(state.player.id.as_deref()).or_else(|| non_empty_str(state.player.username.as_deref()))
-}
-
-pub fn storage_player_keys_for_actor(state: &BotState) -> Vec<&str> {
-    let mut keys = Vec::new();
-    for c in [state.player.id.as_deref(), state.player.username.as_deref()].into_iter().flatten().filter_map(|s| non_empty_str(Some(s))) {
-        if !keys.iter().any(|k: &&str| k.eq_ignore_ascii_case(c)) { keys.push(c); }
-    }
-    keys
-}
-
-pub fn faction_storage_key_for_actor(state: &BotState) -> Option<&str> { non_empty_str(state.player.faction_id.as_deref()) }
-
-pub fn faction_garage_key_for_actor(state: &BotState) -> Option<&str> {
-    faction_storage_key_for_actor(state).or_else(|| non_empty_str(state.player.clan_tag.as_deref()))
-}
-
-pub fn faction_garage_has_locations(garage: &FactionGarageInfo) -> bool {
-    garage.ships.iter().any(|s| !s.base_id.trim().is_empty())
 }

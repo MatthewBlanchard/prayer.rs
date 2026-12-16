@@ -1,15 +1,4 @@
-use crate::economy::quartermaster::{FacilitySnapshot, FacilitySnapshotSource};
 pub use crate::state::PoiFacilitiesSnapshot;
-use super::WorldState;
-
-impl FacilitySnapshotSource for WorldState {
-    fn facility_snapshot(&self, poi_id: &str) -> Option<FacilitySnapshot> {
-        self.facilities_by_poi.get(poi_id).map(|s| FacilitySnapshot {
-            current: s.current.clone(),
-            faction_current: s.faction_current.clone(),
-        })
-    }
-}
 
 pub fn facility_snapshot_fresh(snapshot: &PoiFacilitiesSnapshot, now_unix: i64, ttl_secs: i64) -> bool {
     now_unix.saturating_sub(snapshot.observed_at_unix) < ttl_secs
