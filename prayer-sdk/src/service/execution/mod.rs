@@ -5,7 +5,7 @@ mod depth;
 
 fn combat_pause() -> StepResponse {
     StepResponse {
-        executed: true, command_action: None, command_args: None,
+        executed: true, command_action: None,
         result_message: Some("Normal job waiting for combat to end".into()),
         halted: false, paused: true, resume_after_ms: Some(10_000), error: None,
     }
@@ -151,11 +151,11 @@ impl RuntimeService {
                 drop(s);
                 self.persist_required(id).await?;
                 return Ok(StepResponse {
-                    executed: false, command_action: None, command_args: None, result_message: None,
+                    executed: false, command_action: None, result_message: None,
                     halted, paused: false, resume_after_ms: None, error: None,
                 });
             };
-            let command_text = if command.args.is_empty() { command.action.clone() } else { format!("{} {}", command.action, command.args_as_strings().join(" ")) };
+            let command_text = command.action_name().to_string();
             info!(%id, bot = %s.label, command = %command_text, "{} - {command_text}", s.label);
             debug!(command = %command_text, system = current_state.bot.location.system_id.as_deref().unwrap_or("(unknown)"), poi = current_state.bot.location.poi_id.as_deref().unwrap_or("(none)"), in_transit = current_state.bot.location.in_transit.unwrap_or(false), docked = current_state.bot.location.docked_at.is_some(), "executing step");
             let active_command = s.engine.active_command_state();
@@ -193,7 +193,7 @@ impl RuntimeService {
                 }
             }
             loop {
-                let read_ctx = prayer_runtime::read_context::RuntimeReadContext::from_execution(plan_state.context(), &command.action);
+                let read_ctx = prayer_runtime::read_context::RuntimeReadContext::from_execution(plan_state.context(), &command);
                 match planner.next_with_context(&read_ctx, last.take()) {
                     Ok(RuntimeOperation::FacilityJobAdd(request)) => {
                         let account = match self.spacemolt_account(id).await {
@@ -237,10 +237,10 @@ impl RuntimeService {
                         let (tool, api_action) = (def.tool, def.action);
                         let payload_preview = json_preview(&payload);
                         let payload_for_invalidation = payload.clone();
-                        if command.action == "transfer" {
+                        if matches!(command, prayer_actions::Action::Transfer(_)) {
                             info!(%id, api_action, cargo_used = plan_state.bot.cargo_used, cargo_capacity = plan_state.bot.cargo_capacity, payload = %payload_preview, "transfer: dispatch snapshot");
                         }
-                        info!(%id, command = %command.action, api_tool = tool, api_action, payload = %payload_preview, "command lowered to upstream api call");
+                        info!(%id, command = command.action_name(), api_tool = tool, api_action, payload = %payload_preview, "command lowered to upstream api call");
                         let mutation = def.kind == spacemolt_lib_rs::actions::ActionKind::Mutation;
                         if tool == "spacemolt_shipping" {
                             let account = self.spacemolt_account(id).await?;
@@ -297,7 +297,7 @@ impl RuntimeService {
                             }
                         }
                         let api_result = api_result.map(crate::spacemolt_projection::ExecutedSpacemoltCommand::runtime_value);
-                        if command.action == "transfer" {
+                        if matches!(command, prayer_actions::Action::Transfer(_)) {
                             match &api_result {
                                 Ok(_) => info!(%id, api_action, elapsed_ms = started.elapsed().as_millis(), "transfer: upstream api call success"),
                                 Err(err) => info!(%id, api_action, elapsed_ms = started.elapsed().as_millis(), error = %err, "transfer: upstream api call error"),
@@ -394,7 +394,7 @@ impl RuntimeService {
         if let Some(msg) = craft_enqueue_message.as_deref() {
             preserve_craft_enqueue_as_queue(Arc::make_mut(&mut state_after.bot), msg);
         }
-        let mine_deltas = if command.action.eq_ignore_ascii_case("mine") {
+        let mine_deltas = if matches!(command, prayer_actions::Action::Mine { .. }) {
             diff_positive_item_deltas(current_state.bot.cargo.as_ref(), state_after.bot.cargo.as_ref())
         } else { HashMap::new() };
         let storage_deltas = if command_stores_to_personal_storage(&command) {
@@ -444,7 +444,7 @@ impl RuntimeService {
         session.touch_state();
         self.note_session_changed(id);
         let response = StepResponse {
-            executed: true, command_action: Some(command.action.clone()), command_args: Some(command.args_as_strings()),
+            executed: true, command_action: Some(command.action_name().into()),
             result_message: message, halted, paused: paused_step, resume_after_ms, error: step_error,
         };
         if let Err(error) = self.session_store.commit(id, &session) {

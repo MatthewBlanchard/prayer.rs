@@ -22,7 +22,7 @@ private.
   `LaneOwner`, `QueueSnapshot`.
 - Errors: `SdkError`, `SdkClientError`, `SdkExecutionError`,
   `SdkErrorDetails`.
-- Typed actions: the root re-exports `Action`, `RunId`, `GoTarget`, `ItemId`,
+- Typed actions: the root re-exports `Action`, `RunId`, `ItemId`,
   all supported request records, and the transfer/trade value types from
   `prayer-actions`.
 
@@ -48,7 +48,7 @@ private.
 - `register_bot` remains because the HTTP onboarding endpoint is its external
   consumer. Its result is the Prayer-owned `RegistrationResult`.
 - Direct selectors, projections, and mappings remain available through hidden
-  root modules. HTTP contracts live in `prayer-api-contracts`.
+  root modules. Shared wire DTOs live in `prayer-state::contracts`.
 - Direct `galaxy` and `catalog` methods were removed. Applications read the
   corresponding fields from `PrayerState`.
 

@@ -1,33 +1,11 @@
-//! Source-independent execution producer contracts and persisted run envelope.
+//! Action run execution state and outcomes.
 
-use prayer_actions::{Action, ContinuationEnvelope, RunId};
-use prayer_scheduler::{QueueClaim, SchedulerCheckpoint};
+use prayer_actions::RunId;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-use crate::read_context::ExecutionReadContext;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExecutionSnapshot {
-    pub scheduler: prayer_scheduler::SchedulerSnapshot,
-    pub producer: ProducerSnapshot,
-    pub active_continuation: Option<Value>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalBuyStop { EmptyBook, NoMatchingAsk }
-
-pub const EXECUTION_RUN_SCHEMA_VERSION: u32 = 2;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PersistedExecutionRun {
-    pub schema_version: u32,
-    pub scheduler: SchedulerCheckpoint,
-    pub producer: PersistedProducer,
-    #[serde(default)] pub active_continuation: Option<ContinuationEnvelope>,
-    #[serde(default)] pub action_run: Option<PersistedActionRun>,
-}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedActionRun {
@@ -50,104 +28,4 @@ pub enum ActionBatchOutcome {
     Failed { action_index: usize, message: String },
     Cancelled { reason: String },
     Halted { reason: String },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "checkpoint", rename_all = "snake_case")]
-pub enum PersistedProducer { Idle, Controller(ControllerCheckpoint), Manual(ManualRunCheckpoint) }
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ControllerCheckpoint {
-    pub schema_version: u32,
-    pub run_id: RunId,
-    pub controller: String,
-    pub state: Value,
-    pub claim: Option<QueueClaim>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManualRunCheckpoint {
-    pub schema_version: u32,
-    pub run_id: RunId,
-    pub claim: Option<QueueClaim>,
-}
-
-pub struct ControllerContext<'a> {
-    pub state: ExecutionReadContext<'a>,
-    pub last_completed_action: Option<&'a prayer_scheduler::CompletedAction>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "decision", content = "value", rename_all = "snake_case")]
-pub enum ProducerDecision { Enqueue(Vec<Action>), WaitForChange, Complete, Halt(String) }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ProducerSnapshot { Idle, Manual { run_id: RunId }, Controller(ControllerStatus) }
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ControllerStatus {
-    pub kind: String,
-    pub run_id: RunId,
-    pub phase: String,
-    pub progress: Value,
-    pub next_decision: Option<String>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ControllerError {
-    #[error("controller state is invalid: {0}")] InvalidState(String),
-    #[error("controller cannot continue: {0}")] CannotContinue(String),
-}
-
-pub trait WorkflowController: Send {
-    fn kind(&self) -> &'static str;
-    fn decide(&mut self, context: &ControllerContext<'_>) -> Result<ProducerDecision, ControllerError>;
-    fn snapshot(&self) -> ControllerStatus;
-    fn checkpoint(&self) -> Result<ControllerCheckpoint, ControllerError>;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{read_context::ExecutionReadContext, EngineExecutionResult, RuntimeEngine};
-    use prayer_actions::{Action, ActionEnvelope, ActionOrigin, RunId};
-    use prayer_scheduler::{QueueOwner, Scheduler};
-
-    fn submit_wait_action(engine: &mut RuntimeEngine, ticks: u64) {
-        let run_id = RunId("checkpoint-wait".into());
-        let claim = engine.try_acquire_action_run(run_id.clone()).expect("claim");
-        engine.submit_action_batch(&claim, vec![ActionEnvelope::new("checkpoint-wait", Action::Wait { ticks }, ActionOrigin::Manual { run_id })]).expect("submit wait action");
-    }
-
-    #[test]
-    fn execution_envelope_round_trips_without_reparsing_source() {
-        let mut scheduler = Scheduler::new();
-        let claim = scheduler.claim(QueueOwner::Manual { run_id: "request-7".into() }).expect("claim");
-        let run = PersistedExecutionRun {
-            schema_version: EXECUTION_RUN_SCHEMA_VERSION,
-            scheduler: scheduler.checkpoint(),
-            producer: PersistedProducer::Manual(ManualRunCheckpoint { schema_version: 1, run_id: "request-7".into(), claim: Some(claim) }),
-            active_continuation: None,
-            action_run: Some(PersistedActionRun { run_id: "request-7".into(), actions: Vec::new(), local_buy_stop: None, facility_dispatch: None, outcome: None }),
-        };
-        let restored: PersistedExecutionRun = serde_json::from_str(&serde_json::to_string(&run).expect("serialize")).expect("restore");
-        assert_eq!(restored.schema_version, EXECUTION_RUN_SCHEMA_VERSION);
-        assert!(matches!(restored.producer, PersistedProducer::Manual(_)));
-    }
-
-    #[test]
-    fn runtime_execution_checkpoint_restores_scheduler_and_continuation_atomically() {
-        let mut engine = RuntimeEngine::new();
-        submit_wait_action(&mut engine, 3);
-        let command = engine.decide_next(ExecutionReadContext::default()).expect("decide").expect("command");
-        engine.execute_result(&command, EngineExecutionResult { result_message: Some("waiting".into()), completed: false, halt_script: false }, ExecutionReadContext::default());
-        let (expected_scheduler, expected_continuation) = (engine.scheduler_snapshot(), engine.active_command_state());
-        let checkpoint = engine.execution_checkpoint().expect("checkpoint");
-
-        let mut restored = RuntimeEngine::new();
-        restored.restore_execution_checkpoint(checkpoint).expect("restore");
-        assert_eq!(restored.scheduler_snapshot(), expected_scheduler);
-        assert_eq!(restored.active_command_state(), expected_continuation);
-    }
 }

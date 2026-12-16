@@ -3,12 +3,12 @@
 use super::*;
 
 impl CommandPlanner {
-    pub(super) fn start_mine(&mut self, state: &PlanningState) -> Result<RuntimeOperation, OperationFailure> {
+    pub(super) fn start_mine(&mut self, state: &PlanningState, resource: Option<&str>) -> Result<RuntimeOperation, OperationFailure> {
         if state.cargo_pct >= 100 {
             return Ok(complete(completed_with_message("Cargo is full.")));
         }
 
-        let resource = self.command.args.first().and_then(|a| a.as_str()).map(str::to_string);
+        let resource = resource.map(str::to_string);
         let Some(target_poi) = nearest_mining_poi(state, resource.as_deref(), |poi| !self.mining_blacklist.contains(poi)) else {
             let msg = match resource.as_deref() {
                 Some(r) => format!("No known minable locations for {r} anywhere in the galaxy!"),

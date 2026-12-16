@@ -33,8 +33,8 @@ let sdk = PrayerSdk::connect(
 let bot = sdk.bot("my-miner").await?;
 let run = bot.start_actions([
     Action::Undock,
-    Action::Go {
-        destination: GoTarget::Poi("sol_central".into()),
+    Action::Travel {
+        poi: "sol_central".into(),
     },
     Action::Dock,
 ]).await?;
@@ -60,7 +60,7 @@ sdk.shutdown().await?;
 
 For host-managed construction, use `options_from_client`,
 `with_runtime_options`, `sdk_from_options`, `restore`, and
-`start_background_workers`. HTTP wire DTOs remain in `prayer-api-contracts`.
+`start_background_workers`. Shared wire DTOs live in `prayer-state::contracts`.
 
 ## More examples and checks
 

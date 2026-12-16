@@ -46,8 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let outcome = bot
         .execute_actions([
             Action::Undock,
-            Action::Go {
-                destination: GoTarget::Poi("sol_central".into()),
+            Action::Travel {
+                poi: "sol_central".into(),
             },
             Action::Dock,
         ])

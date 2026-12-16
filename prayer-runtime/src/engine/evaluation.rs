@@ -1,3 +1,14 @@
+const MAX_MEMORY: usize = 32;
+
+/// Immutable runtime snapshot for status display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeSnapshot {
+    pub is_halted: bool,
+    pub is_finished: bool,
+    pub active_command: Option<ActiveCommandState>,
+    pub memory: Vec<ActionMemory>,
+}
+
 /// Engine errors.
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -9,9 +20,6 @@ pub enum EngineError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActiveCommandState {
     Mine(MineState),
-    Go(GoState),
-    Refuel(RefuelState),
-    Find(FindState),
     Wait(WaitState),
 }
 
@@ -40,34 +48,6 @@ pub struct MineState {
     pub origin: Option<CommandOrigin>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct GoState {
-    pub target: String,
-    pub resolved_system: Option<String>,
-    pub resolved_poi: Option<String>,
-    pub did_move: bool,
-    #[serde(default)]
-    pub origin: Option<CommandOrigin>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct RefuelState {
-    pub target_system: Option<String>,
-    pub target_poi: Option<String>,
-    pub completed: bool,
-    #[serde(default)]
-    pub origin: Option<CommandOrigin>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct FindState {
-    pub target_system: Option<String>,
-    pub unreachable_systems: Vec<String>,
-    pub completed: bool,
-    #[serde(default)]
-    pub origin: Option<CommandOrigin>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineExecutionResult {
     pub result_message: Option<String>,
@@ -82,25 +62,16 @@ impl Default for EngineExecutionResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionMemory {
     pub action: String,
-    pub args: Vec<String>,
     pub result_message: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RuntimeEvent {
-    Halted(String),
-    Resumed(String),
-    CommandSelected(ResolvedAction),
-    CommandCompleted(ResolvedAction),
 }
 
 pub struct RuntimeEngine {
     scheduler: Scheduler,
     queue_claim: Option<QueueClaim>,
     action_run: Option<PersistedActionRun>,
+    active_command: Option<ActiveCommandState>,
     is_halted: bool,
     memory: VecDeque<ActionMemory>,
-    events: Vec<RuntimeEvent>,
 }
 
 impl Default for RuntimeEngine {
@@ -111,49 +82,46 @@ impl RuntimeEngine {
     pub fn new() -> Self {
         Self {
             scheduler: Scheduler::new(), queue_claim: None, action_run: None,
-            is_halted: false, memory: VecDeque::new(), events: Vec::new(),
+            active_command: None, is_halted: false, memory: VecDeque::new(),
         }
     }
 
     pub fn execution_runtime_state(&self) -> ExecutionRuntimeState { ExecutionRuntimeState {} }
 
-    pub fn decide_next(&mut self, _state: ExecutionReadContext<'_>) -> Result<Option<ResolvedAction>, EngineError> {
+    pub fn decide_next(&mut self, _state: ExecutionReadContext<'_>) -> Result<Option<Action>, EngineError> {
         if self.is_halted { return Ok(None); }
         if self.action_run.is_some() {
-            if let Some(cmd) = self.scheduled_running_command()? { return Ok(Some(cmd)); }
+            if let Some(cmd) = self.scheduled_running_command() { return Ok(Some(cmd)); }
             self.scheduler.start_next().map_err(|e| EngineError::InvalidState(e.to_string()))?;
-            let cmd = self.scheduled_running_command()?;
-            if let Some(c) = cmd.as_ref() { self.events.push(RuntimeEvent::CommandSelected(c.clone())); }
-            return Ok(cmd);
+            return Ok(self.scheduled_running_command());
         }
-        self.scheduled_running_command()
+        Ok(self.scheduled_running_command())
     }
 
-    fn scheduled_running_command(&self) -> Result<Option<ResolvedAction>, EngineError> {
-        let Some(running) = self.scheduler.snapshot().running else { return Ok(None); };
-        crate::action_resolution::resolve_action(running.envelope.action)
-            .map(Some)
-            .map_err(|e| EngineError::InvalidState(e.to_string()))
+    fn scheduled_running_command(&self) -> Option<Action> {
+        self.scheduler.snapshot().running.map(|running| running.envelope.action)
     }
 
-    pub fn execute_result(&mut self, command: &ResolvedAction, result: EngineExecutionResult, state: ExecutionReadContext<'_>) {
+    pub fn execute_result(&mut self, command: &Action, result: EngineExecutionResult, state: ExecutionReadContext<'_>) {
         self.execute_result_with_receipt(command, result, state, None);
     }
 
     pub fn execute_result_with_receipt(
         &mut self,
-        command: &ResolvedAction,
+        command: &Action,
         result: EngineExecutionResult,
         _state: ExecutionReadContext<'_>,
         receipt: Option<Box<spacemolt_lib_rs::schema::CraftJobResponse>>,
     ) {
-        if result.completed { let _ = self.scheduler.complete(prayer_actions::ActionOutcome::Succeeded); }
-        if command.action.eq_ignore_ascii_case("halt") { self.halt("halt command"); }
+        if result.completed {
+            self.active_command = None;
+            let _ = self.scheduler.complete(prayer_actions::ActionOutcome::Succeeded);
+        }
+        if matches!(command, Action::Halt) { self.halt("halt command"); }
         self.push_memory(ActionMemory {
-            action: command.action.clone(), args: command.args_as_strings(), result_message: result.result_message.clone(),
+            action: command.action_name().into(), result_message: result.result_message.clone(),
         });
         if result.completed {
-            self.events.push(RuntimeEvent::CommandCompleted(command.clone()));
             if self.action_run.is_some() && self.scheduler.snapshot().pending.is_empty() {
                 if let Some(run) = self.action_run.as_mut() {
                     run.outcome = Some(match receipt {
@@ -168,19 +136,11 @@ impl RuntimeEngine {
     }
 
     pub fn active_command_state(&self) -> Option<ActiveCommandState> {
-        self.scheduler.snapshot().running
-            .and_then(|r| r.continuation)
-            .and_then(|c| serde_json::from_value(c.state).ok())
+        self.active_command.clone()
     }
 
     pub fn set_active_command_state(&mut self, state: Option<ActiveCommandState>) {
-        if let Some(value) = state.as_ref().and_then(|s| serde_json::to_value(s).ok()) {
-            let _ = self.scheduler.set_continuation(ContinuationEnvelope {
-                schema_version: 1, executor: "prayer-runtime".into(), state: value,
-            });
-        } else {
-            let _ = self.scheduler.clear_continuation();
-        }
+        self.active_command = state;
     }
 
     pub fn try_acquire_action_run(&mut self, run_id: RunId) -> Result<QueueClaim, EngineError> {
@@ -224,6 +184,7 @@ impl RuntimeEngine {
             .ok_or_else(|| EngineError::InvalidState("action run not found".into()))?;
         if run.outcome.is_none() {
             run.outcome = Some(ActionBatchOutcome::Cancelled { reason: reason.clone() });
+            self.active_command = None;
             if let Some(claim) = self.queue_claim.take() {
                 self.scheduler.cancel(&claim, reason).map_err(|e| EngineError::InvalidState(e.to_string()))?;
             }
@@ -256,7 +217,7 @@ impl RuntimeEngine {
     }
 
     pub fn reconcile_final_transfer(&mut self, id: &RunId, action: &prayer_actions::ActionEnvelope) -> Result<bool, EngineError> {
-        if !matches!(action.action, prayer_actions::Action::Transfer(_) | prayer_actions::Action::TransferAt { .. }) {
+        if !matches!(action.action, prayer_actions::Action::Transfer(_)) {
             return Ok(false);
         }
         self.reconcile_final_receipt(id, action)
@@ -266,7 +227,7 @@ impl RuntimeEngine {
         let Some(run) = self.action_run.as_mut().filter(|r| &r.run_id == id && r.actions.last() == Some(action)) else {
             return Ok(false);
         };
-        if !matches!(action.action, prayer_actions::Action::Transfer(_) | prayer_actions::Action::TransferAt { .. })
+        if !matches!(action.action, prayer_actions::Action::Transfer(_))
             && !(action.action.is_shipment() && run.actions.len() == 1)
         {
             return Ok(false);
@@ -276,6 +237,7 @@ impl RuntimeEngine {
             if !lane.pending.is_empty() || lane.running.as_ref().map(|r| &r.envelope) != Some(action) {
                 return Ok(false);
             }
+            self.active_command = None;
             self.scheduler.complete(prayer_actions::ActionOutcome::Succeeded).map_err(|e| EngineError::InvalidState(e.to_string()))?;
             if let Some(claim) = self.queue_claim.take() {
                 self.scheduler.release(&claim).map_err(|e| EngineError::InvalidState(e.to_string()))?;
@@ -289,28 +251,25 @@ impl RuntimeEngine {
 
     pub fn halt(&mut self, reason: &str) {
         self.is_halted = false;
+        self.active_command = None;
         self.scheduler.halt(reason);
         self.queue_claim = None;
-        self.events.push(RuntimeEvent::Halted(reason.to_string()));
     }
 
-    pub fn clear(&mut self, reason: &str) { self.halt(reason); }
-    pub fn scheduler_snapshot(&self) -> prayer_scheduler::SchedulerSnapshot { self.scheduler.snapshot() }
-    pub fn normal_lane_claim(&self) -> Option<QueueClaim> { self.scheduler.snapshot().claim }
-
-    pub fn producer_snapshot(&self) -> ProducerSnapshot {
-        self.action_run.as_ref().map_or(ProducerSnapshot::Idle, |r| ProducerSnapshot::Manual { run_id: r.run_id.clone() })
-    }
-
-    pub fn execution_snapshot(&self) -> crate::execution::ExecutionSnapshot {
-        crate::execution::ExecutionSnapshot {
-            scheduler: self.scheduler_snapshot(),
-            producer: self.producer_snapshot(),
-            active_continuation: self.active_command_state().and_then(|s| serde_json::to_value(s).ok()),
+    pub fn snapshot(&self) -> RuntimeSnapshot {
+        let snap = self.scheduler.snapshot();
+        RuntimeSnapshot {
+            is_halted: self.is_halted || snap.halted,
+            is_finished: self.action_run.as_ref().is_some_and(|r| r.outcome.is_some()),
+            active_command: self.active_command_state(),
+            memory: self.memory.iter().cloned().collect(),
         }
     }
 
-    pub fn drain_events(&mut self) -> Vec<RuntimeEvent> { std::mem::take(&mut self.events) }
+    pub fn clear(&mut self, reason: &str) { self.halt(reason); }
+    pub fn scheduler_snapshot(&self) -> crate::scheduler::SchedulerSnapshot { self.scheduler.snapshot() }
+    pub fn normal_lane_claim(&self) -> Option<QueueClaim> { self.scheduler.snapshot().claim }
+
 
     fn push_memory(&mut self, memory: ActionMemory) {
         if self.memory.len() >= MAX_MEMORY { self.memory.pop_front(); }
@@ -318,13 +277,3 @@ impl RuntimeEngine {
     }
 }
 
-pub trait SingleTurnCommandHandler: Send + Sync {
-    fn name(&self) -> &str;
-    fn execute(&self, command: &ResolvedAction, state: ExecutionReadContext<'_>) -> Result<EngineExecutionResult, EngineError>;
-}
-
-pub trait MultiTurnCommandHandler: Send + Sync {
-    fn name(&self) -> &str;
-    fn start(&self, command: &ResolvedAction, state: ExecutionReadContext<'_>) -> Result<(bool, EngineExecutionResult), EngineError>;
-    fn continue_run(&self, state: ExecutionReadContext<'_>) -> Result<(bool, EngineExecutionResult), EngineError>;
-}

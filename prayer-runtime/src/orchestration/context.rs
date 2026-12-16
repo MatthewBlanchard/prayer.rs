@@ -13,7 +13,6 @@ pub(super) enum Phase {
     SpaceLootLoop { targets: Vec<SpaceLootTarget>, issued_idx: usize },
     AwaitTransitCall { destination: String, message: String },
     AwaitTransitConfirm { destination: String, message: String, original_error: OperationFailure },
-    AwaitSurveyThenExplore { targets: Vec<String> },
     AwaitMineStrike { target_poi: String },
     AwaitStorageBatch { count: usize, all_cargo: bool, allow_no_space_success: bool },
     AwaitBuyOrder { item_id: String, quantity: i64, price_each: i64 },

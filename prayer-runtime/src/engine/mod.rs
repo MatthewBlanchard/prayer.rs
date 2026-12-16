@@ -1,14 +1,11 @@
-//! Prayer runtime engine and checkpoint model.
+//! Prayer runtime engine.
 
 use std::collections::VecDeque;
 
-use crate::execution::{
-    ActionBatchOutcome, FacilityDispatch, ManualRunCheckpoint, PersistedActionRun,
-    PersistedExecutionRun, PersistedProducer, ProducerSnapshot, EXECUTION_RUN_SCHEMA_VERSION,
-};
+use crate::execution::{ActionBatchOutcome, FacilityDispatch, PersistedActionRun};
 use crate::read_context::{ExecutionReadContext, ExecutionRuntimeState};
-use prayer_actions::{ActionEnvelope, ContinuationEnvelope, ResolvedAction, RunId};
-use prayer_scheduler::{QueueClaim, QueueOwner, Scheduler};
+use prayer_actions::{Action, ActionEnvelope, RunId};
+use crate::scheduler::{QueueClaim, QueueOwner, Scheduler};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -19,7 +16,4 @@ pub use crate::state::{
     StationMarketData,
 };
 
-// Keep the historical `engine::*` API while locating implementation details
-// beside the responsibility that owns them.
-include!("checkpoint.rs");
 include!("evaluation.rs");

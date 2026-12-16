@@ -50,39 +50,44 @@
             "properties": {
               "request": {
                 "properties": {
-                  "dock": {
-                    "type": "boolean"
-                  },
                   "poi": {
                     "type": "string"
-                  },
-                  "reserve": {
-                    "format": "uint64",
-                    "minimum": 0.0,
-                    "type": "integer"
-                  },
-                  "round_trip": {
-                    "type": "boolean"
-                  },
-                  "systems": {
-                    "items": {
-                      "type": "string"
-                    },
-                    "type": "array"
                   }
                 },
                 "required": [
-                  "dock",
-                  "poi",
-                  "reserve",
-                  "round_trip",
-                  "systems"
+                  "poi"
                 ],
                 "type": "object"
               },
               "type": {
                 "enum": [
-                  "direct_go"
+                  "travel"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "request",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "request": {
+                "properties": {
+                  "system": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "system"
+                ],
+                "type": "object"
+              },
+              "type": {
+                "enum": [
+                  "jump"
                 ],
                 "type": "string"
               }
@@ -99,76 +104,16 @@
                 "properties": {
                   "poi": {
                     "type": "string"
-                  },
-                  "resource": {
-                    "type": "string"
                   }
                 },
                 "required": [
-                  "poi",
-                  "resource"
+                  "poi"
                 ],
                 "type": "object"
               },
               "type": {
                 "enum": [
-                  "mine_at"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "request",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "request": {
-                "properties": {
-                  "poi": {
-                    "type": "string"
-                  },
-                  "transfer": {
-                    "$ref": "#/components/schemas/TransferRequest"
-                  }
-                },
-                "required": [
-                  "poi",
-                  "transfer"
-                ],
-                "type": "object"
-              },
-              "type": {
-                "enum": [
-                  "transfer_at"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "request",
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "request": {
-                "properties": {
-                  "destination": {
-                    "$ref": "#/components/schemas/GoTarget"
-                  }
-                },
-                "required": [
-                  "destination"
-                ],
-                "type": "object"
-              },
-              "type": {
-                "enum": [
-                  "go"
+                  "jump_wormhole"
                 ],
                 "type": "string"
               }
@@ -261,24 +206,6 @@
               }
             },
             "required": [
-              "type"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "request": {
-                "$ref": "#/components/schemas/FindRequest"
-              },
-              "type": {
-                "enum": [
-                  "find"
-                ],
-                "type": "string"
-              }
-            },
-            "required": [
-              "request",
               "type"
             ],
             "type": "object"
@@ -8406,20 +8333,6 @@
         ],
         "type": "string"
       },
-      "FindRequest": {
-        "properties": {
-          "targets": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "targets"
-        ],
-        "type": "object"
-      },
       "FleetEntry": {
         "properties": {
           "active_route": {
@@ -8761,97 +8674,6 @@
           "systems"
         ],
         "type": "object"
-      },
-      "GoTarget": {
-        "description": "A materialized navigation destination.",
-        "oneOf": [
-          {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "identifier"
-                ],
-                "type": "string"
-              },
-              "value": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "value"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "system"
-                ],
-                "type": "string"
-              },
-              "value": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "value"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "poi"
-                ],
-                "type": "string"
-              },
-              "value": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "kind",
-              "value"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "kind": {
-                "enum": [
-                  "coordinate"
-                ],
-                "type": "string"
-              },
-              "value": {
-                "properties": {
-                  "x": {
-                    "format": "int64",
-                    "type": "integer"
-                  },
-                  "y": {
-                    "format": "int64",
-                    "type": "integer"
-                  }
-                },
-                "required": [
-                  "x",
-                  "y"
-                ],
-                "type": "object"
-              }
-            },
-            "required": [
-              "kind",
-              "value"
-            ],
-            "type": "object"
-          }
-        ]
       },
       "Item": {
         "description": "`Item`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"Item\", \"type\": \"object\", \"required\": [ \"base_value\", \"category\", \"description\", \"id\", \"name\", \"size\", \"stackable\", \"tradeable\" ], \"properties\": { \"base_value\": { \"type\": \"integer\" }, \"category\": { \"type\": \"string\" }, \"compression\": { \"type\": \"string\" }, \"description\": { \"type\": \"string\" }, \"effect\": { \"$ref\": \"#/definitions/ItemEffect\" }, \"extracted_by\": { \"type\": \"string\" }, \"food_type\": { \"type\": \"string\" }, \"hazardous\": { \"type\": \"boolean\" }, \"hidden\": { \"type\": \"boolean\" }, \"id\": { \"type\": \"string\" }, \"mining_group\": { \"description\": \"Family of deposits that a specialized extractor targets. Present only on a mined item that belongs to one — currently the value crystal (energy/fury/trade/phase crystal) which the crystal_bonus module special pays its yield bonus out on. Omitted means no specialized-extractor bonus applies to this item.\", \"type\": \"string\" }, \"name\": { \"type\": \"string\" }, \"quest_item\": { \"type\": \"boolean\" }, \"rarity\": { \"type\": \"string\" }, \"region_lock\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } }, \"size\": { \"type\": \"integer\" }, \"stackable\": { \"type\": \"boolean\" }, \"tradeable\": { \"type\": \"boolean\" } } } ``` </details>",

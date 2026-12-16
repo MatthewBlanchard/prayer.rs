@@ -1173,9 +1173,7 @@ dependencies = [
  "fs2",
  "parking_lot",
  "prayer-actions",
- "prayer-api-contracts",
  "prayer-runtime",
- "prayer-scheduler",
  "prayer-sdk",
  "prayer-state",
  "schemars",
@@ -1192,21 +1190,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prayer-api-contracts"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "prayer-actions",
- "prayer-runtime",
- "prayer-state",
- "schemars",
- "serde",
- "serde_json",
- "spacemolt-lib-rs",
- "uuid",
-]
-
-[[package]]
 name = "prayer-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1214,7 +1197,6 @@ dependencies = [
  "indexmap",
  "parking_lot",
  "prayer-actions",
- "prayer-scheduler",
  "prayer-state",
  "schemars",
  "serde",
@@ -1227,16 +1209,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prayer-scheduler"
-version = "0.1.0"
-dependencies = [
- "prayer-actions",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "prayer-sdk"
 version = "0.1.0"
 dependencies = [
@@ -1245,9 +1217,7 @@ dependencies = [
  "dirs",
  "parking_lot",
  "prayer-actions",
- "prayer-api-contracts",
  "prayer-runtime",
- "prayer-scheduler",
  "prayer-state",
  "schemars",
  "serde",

@@ -68,23 +68,6 @@ impl<'a> FuelNetwork<'a> {
         Some((jumps, (jumps as i64 + i64::from(local)).checked_mul(self.burn)?))
     }
 
-    pub(crate) fn exploration_funded(
-        &mut self, origin: &str, here: Option<&str>, fuel: i64, target: &str, dest: Option<&str>,
-    ) -> bool {
-        if self.burn <= 0 || self.capacity <= 0 || fuel < 0 || fuel > self.capacity { return false; }
-        if let Some(plan) = self.plan(origin, here, fuel, target, dest, &[]) {
-            return plan.stops.is_empty();
-        }
-        let Some((jumps, cost)) = self.leg(origin, here, target, dest) else { return false; };
-        let Some(reserve) = self.burn.checked_mul(jumps as i64 + 2) else { return false; };
-        if fuel - cost < (self.capacity / 4).max(reserve) { return false; }
-        for i in 0..self.stations.len() {
-            let sys = self.stations[i].0.clone();
-            if self.jumps(origin, &sys).is_some() { return false; }
-        }
-        true
-    }
-
     pub fn plan(
         &mut self, origin: &str, poi: Option<&str>, fuel: i64, target: &str, dest: Option<&str>, excluded: &[String],
     ) -> Option<FuelLeg> {
@@ -187,16 +170,6 @@ mod tests {
         let route = net.plan("1", None, 4, "7", Some("pump7"), &[]).unwrap();
         assert_eq!(route.stops, ["pump2", "pump4", "pump6"]);
         assert_eq!(route.jumps, 6);
-        let mut low = s.clone();
-        low.system = Some("1".into());
-        low.tank = 4;
-        low.jump_burn = Some(2);
-        let action = prayer_actions::Action::DirectGo {
-            poi: "pump7".into(), systems: (1..=7).map(|n| n.to_string()).collect(),
-            reserve: 1, round_trip: false, dock: true,
-        };
-        let mut command = crate::orchestration::CommandPlanner::new(crate::resolve_action(action).unwrap(), None, Default::default());
-        assert!(command.next(&low, None).is_err());
         assert!(net.plan("1", None, 3, "7", Some("pump7"), &[]).is_none());
         assert!(net.plan("1", None, 4, "7", Some("pump7"), &["pump4".into()]).is_none());
         assert!(net.plan("6", Some("pump6"), 4, "7", Some("pump7"), &[]).unwrap().stops.is_empty());

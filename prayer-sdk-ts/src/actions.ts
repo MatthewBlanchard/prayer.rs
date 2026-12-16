@@ -1,13 +1,11 @@
 import type { Action } from "./generated/types.js";
-import type { GoTarget } from "./conveniences.js";
 
 export const undock = (): Action => ({ type: "undock" });
 export const dock = (): Action => ({ type: "dock" });
 export const wait = (ticks: number): Action => ({ type: "wait", request: { ticks } });
-export const go = (target: { poi: string } | { system: string } | GoTarget): Action => ({
-  type: "go",
-  request: { destination: "poi" in target ? { kind: "poi", value: target.poi } : "system" in target ? { kind: "system", value: target.system } : target },
-});
+export const travel = (poi: string): Action => ({ type: "travel", request: { poi } });
+export const jump = (system: string): Action => ({ type: "jump", request: { system } });
+export const jumpWormhole = (poi: string): Action => ({ type: "jump_wormhole", request: { poi } });
 
 type ActionType = Action["type"];
 type RequestFor<T extends ActionType> = Action extends infer A ? A extends { type: infer K; request: infer R } ? T extends K ? R : never : never : never;
@@ -41,10 +39,9 @@ const unit = <T extends UnitActionType>(type: T) => (): Action => action(type);
 
 /** Complete helper catalog for the canonical prayer-actions wire shape. */
 export const actions = {
-  undock, dock, wait, mine, go,
-  directGo: requested("direct_go"), mineAt: requested("mine_at"), transferAt: requested("transfer_at"),
+  undock, dock, wait, mine, travel, jump, jumpWormhole,
   interactPoi: unit("interact_poi"), payBounty: requested("pay_bounty"), halt: unit("halt"),
-  transfer: requested("transfer"), setHome: unit("set_home"), find: requested("find"), survey: unit("survey"),
+  transfer: requested("transfer"), setHome: unit("set_home"), survey: unit("survey"),
   attack: requested("attack"), scan: nullableRequested("scan"), cloak: requested("cloak"), hunt: requested("hunt"), prepayTax: requested("prepay_tax"),
   acceptMission: requested("accept_mission"), abandonMission: requested("abandon_mission"), declineMission: requested("decline_mission"), completeMission: requested("complete_mission"),
   loadPassenger: requested("load_passenger"), unloadPassenger: requested("unload_passenger"), buy: requested("buy"), sell: requested("sell"),

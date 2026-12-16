@@ -74,8 +74,8 @@ impl OperationFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestration::command_map::{args_to_generated_payload, craft_args_to_payload, resolve_command};
-    use prayer_actions::ActionArg;
+    use crate::orchestration::command_map::{craft_payload, lower_passthrough};
+    use prayer_actions::{Action, CraftRequest, ServiceTransferRequest};
 
     fn map(value: &Value) -> &serde_json::Map<String, Value> { value.as_object().expect("expected object") }
     fn s(v: &str) -> Option<Value> { Some(Value::String(v.into())) }
@@ -102,24 +102,24 @@ mod tests {
     }
 
     #[test]
-    fn args_to_payload_uses_named_command_schema() {
-        let action = resolve_command("accept_mission").expect("action");
-        let payload = args_to_generated_payload("accept_mission", &[ActionArg::MissionId("m_1".into())], action.definition).expect("payload");
+    fn lower_passthrough_uses_named_command_schema() {
+        let lowered = lower_passthrough(&Action::AcceptMission { mission_id: "m_1".into() }).expect("lowered");
+        let payload = lowered.payload.expect("payload");
         assert_eq!(map(&payload).get("mission_id").cloned(), s("m_1"));
     }
 
     #[test]
-    fn args_to_payload_encodes_integers_as_numbers() {
-        let action = resolve_command("list_ship_for_sale").expect("action");
-        let payload = args_to_generated_payload("list_ship_for_sale", &[ActionArg::ShipId("ship_1".into()), ActionArg::Integer(1200)], action.definition).expect("payload");
+    fn lower_passthrough_encodes_integers_as_numbers() {
+        let lowered = lower_passthrough(&Action::ListShipForSale { ship: "ship_1".into(), price: 1200 }).expect("lowered");
+        let payload = lowered.payload.expect("payload");
         let m = map(&payload);
         assert_eq!(m.get("ship_id").cloned(), s("ship_1"));
         assert_eq!(m.get("price").cloned(), n(1200));
     }
 
     #[test]
-    fn craft_args_to_payload_defaults_delivery_to_storage() {
-        let payload = craft_args_to_payload(&[ActionArg::RecipeId("iron_ingot".into()), ActionArg::Integer(10)]).expect("payload");
+    fn craft_payload_defaults_delivery_to_storage() {
+        let payload = craft_payload(&CraftRequest { recipe_id: "iron_ingot".into(), quantity: 10, source: None, destination: None, facility_id: None, preset: None });
         let m = map(&payload);
         assert_eq!(m.get("recipe_id").cloned(), s("iron_ingot"));
         assert_eq!(m.get("quantity").cloned(), n(10));
@@ -127,12 +127,12 @@ mod tests {
     }
 
     #[test]
-    fn craft_args_to_payload_maps_v2_routing_fields() {
-        let payload = craft_args_to_payload(&[
-            ActionArg::RecipeId("steel_plate".into()), ActionArg::Integer(6),
-            ActionArg::Any("source=faction".into()), ActionArg::Any("deliver_to=storage".into()),
-            ActionArg::Any("facility_id=facility_123".into()), ActionArg::Any("preset=fast".into()),
-        ]).expect("payload");
+    fn craft_payload_maps_v2_routing_fields() {
+        let payload = craft_payload(&CraftRequest {
+            recipe_id: "steel_plate".into(), quantity: 6,
+            source: Some("faction".into()), destination: Some("storage".into()),
+            facility_id: Some("facility_123".into()), preset: Some("fast".into()),
+        });
         let m = map(&payload);
         assert_eq!(m.get("source").cloned(), s("faction"));
         assert_eq!(m.get("deliver_to").cloned(), s("storage"));
@@ -142,34 +142,28 @@ mod tests {
 
     #[test]
     fn generated_action_uses_csharp_api_name_for_survey() {
-        assert_eq!(resolve_command("survey").expect("spec").action, "survey_system");
+        assert_eq!(lower_passthrough(&Action::Survey).expect("spec").definition.action, "survey_system");
     }
 
     #[test]
     fn generated_action_maps_buy_ship_to_buy_listed_ship() {
-        assert_eq!(resolve_command("buy_ship").expect("spec").action, "buy_listed_ship");
+        assert_eq!(lower_passthrough(&Action::BuyShip { listing: "l".into() }).expect("spec").definition.action, "buy_listed_ship");
     }
 
     #[test]
     fn passenger_commands_use_v2_payload_keys() {
-        let load = resolve_command("load_passenger").expect("load spec");
-        assert_eq!(load.action, "load_passenger");
-        let lp = args_to_generated_payload("load_passenger", &[ActionArg::PoiId("sol_central".into())], load.definition).expect("load payload");
-        assert_eq!(map(&lp).get("destination").cloned(), s("sol_central"));
+        let load = lower_passthrough(&Action::LoadPassenger { destination: "sol_central".into() }).expect("load spec");
+        assert_eq!(load.definition.action, "load_passenger");
+        assert_eq!(map(&load.payload.unwrap()).get("destination").cloned(), s("sol_central"));
 
-        let unload = resolve_command("unload_passenger").expect("unload spec");
-        assert_eq!(unload.action, "unload_passenger");
-        let up = args_to_generated_payload("unload_passenger", &[ActionArg::Any("all".into())], unload.definition).expect("unload payload");
-        assert_eq!(map(&up).get("id").cloned(), s("all"));
-    }
-
-    #[test]
-    fn generated_action_rejects_high_level_go() {
-        assert!(resolve_command("go").expect_err("expected unsupported").to_string().contains("unsupported command"));
+        let unload = lower_passthrough(&Action::UnloadPassenger { name: "all".into(), target: None }).expect("unload spec");
+        assert_eq!(unload.definition.action, "unload_passenger");
+        assert_eq!(map(&unload.payload.unwrap()).get("id").cloned(), s("all"));
     }
 
     #[test]
     fn generated_action_supports_remote_refuel() {
-        assert_eq!(resolve_command("refuel").expect("remote refuel endpoint").key, "spacemolt/refuel");
+        let r = ServiceTransferRequest { target: Some("ally".into()), quantity: Some(5), item: None };
+        assert_eq!(lower_passthrough(&Action::Refuel(r)).expect("remote refuel endpoint").definition.key, "spacemolt/refuel");
     }
 }

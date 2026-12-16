@@ -3,9 +3,7 @@ members = [
   "spacemolt-lib-rs",
   "prayer-actions",
   "prayer-state",
-  "prayer-scheduler",
   "prayer-runtime",
-  "prayer-api-contracts",
   "prayer-sdk",
   "prayer-api",
   "xtask",
@@ -59,9 +57,7 @@ syn = "2"
 heck = "0.5"
 prayer-actions = { path = "prayer-actions" }
 prayer-state = { path = "prayer-state" }
-prayer-scheduler = { path = "prayer-scheduler" }
 prayer-runtime = { path = "prayer-runtime" }
-prayer-api-contracts = { path = "prayer-api-contracts" }
 prayer-sdk = { path = "prayer-sdk" }
 
 [workspace.lints.clippy]

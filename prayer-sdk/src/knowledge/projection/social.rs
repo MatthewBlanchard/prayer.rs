@@ -78,13 +78,6 @@ impl RuntimeService {
         Ok(())
     }
 
-    pub fn agent_sightings_snapshot(&self) -> Vec<AgentSightingData> {
-        let k = self.knowledge_state.read();
-        let mut sightings: Vec<_> = SocialLens::new(&k).sightings().cloned().collect();
-        sightings.sort_by(|a, b| b.last_seen_unix.cmp(&a.last_seen_unix).then_with(|| a.contact.username.cmp(&b.contact.username)));
-        sightings
-    }
-
     pub async fn refresh_managed_players_knowledge(&self) {
         let entries: Vec<_> = self.sessions.read().values().cloned().collect();
         let mut values: Vec<String> = Vec::new();
@@ -107,64 +100,4 @@ impl RuntimeService {
         if let Some(s) = snapshot { self.knowledge_persistence.publish(s, "after managed player refresh"); }
     }
 
-    pub async fn social_snapshot_response(&self) -> SocialResponse {
-        let mut social = map_social_bots(self.agent_sightings_snapshot());
-        let entries: Vec<_> = self.sessions.read().values().cloned().collect();
-        let (now, mut keys) = (Utc::now(), HashSet::new());
-        for handle in entries {
-            let s = handle.lock().await;
-            if !s.has_state { continue; }
-            for bot in synthetic_social_bots_from_state(&s.actor.observed, &s.label, now) {
-                let key = format!("{}:{}:{}", bot.actor_kind, bot.player_id.as_deref().unwrap_or(&bot.username), bot.last_seen_system);
-                if keys.insert(key) { social.bots.push(bot); }
-            }
-        }
-        social.bots.sort_by(|a, b| b.last_seen_utc.cmp(&a.last_seen_utc).then_with(|| a.username.cmp(&b.username)));
-        social
-    }
-
-    pub async fn social_snapshot_response_for_session(&self, id: Uuid, chat_channels: &[String], chat_limit: i64) -> Result<SocialResponse, SdkError> {
-        let mut social = self.social_snapshot_response().await;
-        social.chat = Some(self.consolidated_chat_response(id, chat_channels, chat_limit, None).await?);
-        Ok(social)
-    }
-
-    pub async fn consolidated_chat_response(&self, id: Uuid, channels: &[String], limit: i64, target_id: Option<String>) -> Result<GameChatResponse, SdkError> {
-        let (default_system, default_poi) = {
-            let h = self.get_session(id).await?;
-            let s = h.lock().await;
-            (s.actor.observed.location.system_id.clone().filter(|v| !v.is_empty()), s.actor.observed.location.poi_id.clone().filter(|v| !v.is_empty()))
-        };
-        let (mut by_id, mut summaries) = (HashMap::<String, GameChatMessageDto>::new(), Vec::new());
-        for channel in channels {
-            let params = SpacemoltSocialGetChatHistoryParams {
-                after: None, before: None, limit: Some(limit), target: channel.clone(),
-                target_id: (channel == "private").then(|| target_id.as_ref().filter(|v| !v.trim().is_empty()).cloned()).flatten(),
-            };
-            let res = match self.spacemolt_account(id).await {
-                Ok(a) => a.commands().spacemolt_social().get_chat_history(params).await.map_err(SdkError::from).and_then(|r| r.into_typed().map_err(SdkError::from)),
-                Err(e) => Err(e),
-            };
-            match res {
-                Ok(resp) => {
-                    let count = resp.messages.len();
-                    for raw in resp.messages {
-                        let msg = normalize_chat_message(raw, default_system.as_deref(), default_poi.as_deref());
-                        by_id.entry(msg.id.clone()).or_insert(msg);
-                    }
-                    summaries.push(GameChatChannelSummaryDto {
-                        channel: resp.channel, message_count: count, total_count: usize::try_from(resp.total_count).ok(), has_more: resp.has_more, error: None,
-                    });
-                }
-                Err(err) => summaries.push(GameChatChannelSummaryDto {
-                    channel: channel.clone(), message_count: 0, total_count: None, has_more: false, error: Some(err.to_string()),
-                }),
-            }
-        }
-        let mut messages: Vec<_> = by_id.into_values().collect();
-        messages.sort_by(|a, b| b.timestamp_utc.cmp(&a.timestamp_utc).then_with(|| b.id.cmp(&a.id)));
-        let has_more = summaries.iter().any(|s| s.has_more);
-        let total_count = messages.len();
-        Ok(GameChatResponse { messages, channels: summaries, total_count, has_more })
-    }
 }

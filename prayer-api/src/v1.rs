@@ -89,11 +89,11 @@ pub(crate) struct V1StateVersions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
-    map: Option<prayer_api_contracts::RuntimeGalaxyMapSnapshotDto>,
+    map: Option<prayer_state::RuntimeGalaxyMapSnapshotDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    resources: Option<prayer_api_contracts::RuntimeGalaxyResourcesDto>,
+    resources: Option<prayer_state::RuntimeGalaxyResourcesDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    wildlife: Option<prayer_api_contracts::RuntimeGalaxyWildlifeDto>,
+    wildlife: Option<prayer_state::RuntimeGalaxyWildlifeDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     station_markets: Option<HashMap<String, prayer_state::StationMarketData>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,9 +105,9 @@ pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
     facilities_by_poi: Option<HashMap<String, prayer_state::PoiFacilitiesSnapshot>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    owned_facilities_by_player: Option<HashMap<String, prayer_api_contracts::CanonicalFacilityResponse>>,
+    owned_facilities_by_player: Option<HashMap<String, prayer_state::CanonicalFacilityResponse>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    owned_facilities_by_faction: Option<HashMap<String, prayer_api_contracts::CanonicalFacilityResponse>>,
+    owned_facilities_by_faction: Option<HashMap<String, prayer_state::CanonicalFacilityResponse>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     station_passengers: Option<HashMap<String, prayer_state::PassengerState>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,7 +135,7 @@ pub(crate) struct V1StateResponse {
     versions: V1StateVersions,
     fleet: Option<prayer_state::FleetSnapshot>,
     world: Option<V1WorldState>,
-    catalog: Option<prayer_api_contracts::RuntimeGalaxyCatalogDto>,
+    catalog: Option<prayer_state::RuntimeGalaxyCatalogDto>,
 }
 
 fn station_market_delta(
@@ -509,7 +509,7 @@ async fn fuel_quotes(
     Ok(Json(quotes))
 }
 
-async fn fleet_fuel(State(state): State<V1State>) -> Json<Vec<prayer_api_contracts::FleetFuelReading>> {
+async fn fleet_fuel(State(state): State<V1State>) -> Json<Vec<prayer_state::FleetFuelReading>> {
     Json(state.sdk.fleet_fuel().await)
 }
 
@@ -837,49 +837,17 @@ mod tests {
         assert!(!production.contains("RuntimeService") && !production.contains("spacemolt_client") && !production.contains(".service()"));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn revision_swap_preserves_inflight_requests_and_rolls_back() {
-        use crate::owner::{ApiOwner, HANDLER_SCHEMA};
-        use std::time::Duration;
+    #[tokio::test]
+    async fn api_owner_gates_requests_until_initialized() {
+        use crate::owner::ApiOwner;
         let sdk = test_sdk().await;
-        let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
-        let core = router_with_auth(sdk.clone(), AuthState { token: None })
-            .route("/health", get(|| async { Json(json!({"service":"Prayer","status":"ok"})) }))
-            .layer(middleware::from_fn({
-                let (entered, release) = (entered.clone(), release.clone());
-                move |req: axum::extract::Request, next: Next| {
-                    let (entered, release) = (entered.clone(), release.clone());
-                    async move {
-                        if req.headers().contains_key("x-delay") { entered.notify_one(); release.notified().await; }
-                        next.run(req).await
-                    }
-                }
-            }));
+        let core = router_with_auth(sdk.clone(), AuthState { token: None });
         let owner = ApiOwner::with_core(sdk, core, "initial".into());
         let app = owner.router();
-        let meta = || Request::get("/api/v1/meta").header("prefer", "return=minimal");
-        assert_eq!(app.clone().oneshot(meta().body(Body::empty()).unwrap()).await.unwrap().status(), 503);
+        let meta = || Request::get("/api/v1/meta").body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(meta()).await.unwrap().status(), 503);
         owner.initialize(async { Ok(()) }).await.unwrap();
-        let (old, budget) = (owner.revision(), Duration::from_secs(2));
-        assert!(owner.replace(&old, "bad".into(), HANDLER_SCHEMA, budget, |_| async { Err("failed") }).await.is_err());
-        assert!(owner.replace(&old, "future".into(), 99, budget, |_| async { Ok(Router::new()) }).await.is_err());
-        assert!(owner.replace(&old, "stuck".into(), 1, Duration::from_millis(5), |_| std::future::pending()).await.is_err());
-        assert_eq!(owner.revision(), old);
-        let old_req = tokio::spawn(app.clone().oneshot(meta().header("x-delay", "one").body(Body::empty()).unwrap()));
-        tokio::time::timeout(budget, entered.notified()).await.unwrap();
-        let (a, b) = tokio::join!(owner.profile(&old, true), owner.profile(&old, true));
-        assert_ne!(a.is_ok(), b.is_ok());
-        let new = app.clone().oneshot(meta().body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(new.status(), 204);
-        assert_eq!(new.headers()["x-prayer-generation"], "2");
-        release.notify_one();
-        let prior = old_req.await.unwrap().unwrap();
-        assert_eq!(prior.status(), 200);
-        assert_eq!(prior.headers()["x-prayer-generation"], "1");
-        let rollback = owner.profile(&owner.revision(), false).await.unwrap();
-        assert_eq!(app.clone().oneshot(meta().body(Body::empty()).unwrap()).await.unwrap().status(), 200);
-        assert_eq!(rollback.generation, 3);
-        assert_eq!(rollback.owner, old.owner);
+        assert_eq!(app.clone().oneshot(meta()).await.unwrap().status(), 200);
     }
 
     #[tokio::test]

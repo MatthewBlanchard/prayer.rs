@@ -1,9 +1,11 @@
 //! Canonical passive state models and pure state queries.
 
+pub mod contracts;
 pub mod graph;
 mod model;
 mod state;
 
+pub use contracts::*;
 pub use graph::RouteTable;
 pub use model::*;
 pub use state::*;

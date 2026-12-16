@@ -232,7 +232,7 @@ async fn intel_typed_read_is_single_flight_and_revocation_discards_results() {
         assert_eq!(socket.sent().len(), 2);
         assert_eq!(service.faction_intel(id, "p").await.unwrap().is_some(), matches!(change, "none" | "unrelated"), "{change}");
         assert!(service.faction_intel(id, "other").await.unwrap().is_none());
-        assert!(service.cached_galaxy_snapshot().await.system_records.is_empty());
+        assert!(service.knowledge_state.snapshot().galaxy.system_records.is_empty());
         access.is_member = false;
         handle.lock().await.observe_intel_access(&account, requested, Some(&access));
         assert!(service.faction_intel(id, "p").await.unwrap().is_none());
@@ -383,7 +383,7 @@ async fn intel_background_refresh_uses_installed_account_and_idle_hydration() {
     let view = result.unwrap_or_else(|_| panic!("idle refresh sent {:?}", socket.sent()));
     assert_eq!(view.resource_reading("a", "belt", "ore"), Reading::Live(100));
     assert_eq!(view.reports["a"].entry.pois[0].hazard.as_ref().unwrap().severity, 2);
-    assert!(!service.cached_galaxy_snapshot().await.system_records.contains_key("a"));
+    assert!(!service.knowledge_state.snapshot().galaxy.system_records.contains_key("a"));
 }
 
 #[test]

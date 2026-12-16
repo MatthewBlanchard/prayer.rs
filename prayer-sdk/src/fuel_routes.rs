@@ -3,7 +3,7 @@ use crate::PrayerState;
 use prayer_runtime::{
     navigation::{
         fuel::{estimated_burn, FuelLeg, FuelNetwork},
-        resolve_go_target,
+        resolve_navigation_target,
     },
     read_context::{ExecutionReadContext, ExecutionRuntimeState, WorldReadState},
 };
@@ -54,7 +54,7 @@ pub fn quote(snapshot: &PrayerState, request: FuelQuoteRequest) -> Vec<Option<Fu
         .map(|k| (k, ()))
         .collect::<HashMap<_, _>>()
         .into_keys()
-        .filter_map(|k| Some((k.clone(), resolve_go_target(&state, k).ok()?)))
+        .filter_map(|k| Some((k.clone(), resolve_navigation_target(&state, k)?)))
         .collect();
     request
         .lanes

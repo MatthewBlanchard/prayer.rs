@@ -45,15 +45,12 @@ export {};
 
 // actions.d.ts
 import type { Action } from "./generated/types.js";
-import type { GoTarget } from "./conveniences.js";
 export declare const undock: () => Action;
 export declare const dock: () => Action;
 export declare const wait: (ticks: number) => Action;
-export declare const go: (target: {
-    poi: string;
-} | {
-    system: string;
-} | GoTarget) => Action;
+export declare const travel: (poi: string) => Action;
+export declare const jump: (system: string) => Action;
+export declare const jumpWormhole: (poi: string) => Action;
 type ActionType = Action["type"];
 type RequestFor<T extends ActionType> = Action extends infer A ? A extends {
     type: infer K;
@@ -73,26 +70,9 @@ export declare const actions: {
     readonly dock: () => Action;
     readonly wait: (ticks: number) => Action;
     readonly mine: (resource?: string) => Action;
-    readonly go: (target: {
-        poi: string;
-    } | {
-        system: string;
-    } | GoTarget) => Action;
-    readonly directGo: (request: {
-        dock: boolean;
-        poi: string;
-        reserve: number;
-        round_trip: boolean;
-        systems: Array<string>;
-    }) => Action;
-    readonly mineAt: (request: {
-        poi: string;
-        resource: string;
-    }) => Action;
-    readonly transferAt: (request: {
-        poi: string;
-        transfer: import("./generated/types.js").TransferRequest;
-    }) => Action;
+    readonly travel: (poi: string) => Action;
+    readonly jump: (system: string) => Action;
+    readonly jumpWormhole: (poi: string) => Action;
     readonly interactPoi: () => Action;
     readonly payBounty: (request: {
         empire_id: string;
@@ -100,7 +80,6 @@ export declare const actions: {
     readonly halt: () => Action;
     readonly transfer: (request: import("./generated/types.js").TransferRequest) => Action;
     readonly setHome: () => Action;
-    readonly find: (request: import("./generated/types.js").FindRequest) => Action;
     readonly survey: () => Action;
     readonly attack: (request: {
         target_id: string;
@@ -408,17 +387,6 @@ export type WorldStateUpdate = Partial<WorldState> & {
     stationMarkets?: StationMarkets | null;
     stationMarketDelta?: StationMarketDelta | null;
 };
-/** Higher-level navigation target accepted by the action helper. */
-export type GoTarget = {
-    kind: "identifier" | "system" | "poi";
-    value: string;
-} | {
-    kind: "coordinate";
-    value: {
-        x: number;
-        y: number;
-    };
-};
 export {};
 
 // errors.d.ts
@@ -509,4 +477,4 @@ export type * from "./generated/types.js";
 
 // generated/api.d.ts sha256:24f706847b3522d0a72aa72bae625f9594fe0621c4fb7d4424cde5e40df4acb7
 
-// generated/types.d.ts sha256:b20bce6a051f1d6ae6c9575b1eaf0c73869ba197e5d9d4bf8f27f00d310d65e5
+// generated/types.d.ts sha256:45972e9f353fb63364079161743b0802b21b7740b937ba2ae11e351eb29b54cc

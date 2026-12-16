@@ -8,10 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use crate::state_mapping::map_commander_session_state;
 use chrono::Utc;
 use prayer_runtime::engine::{
-    AgentSightingData, GalaxyData, MarketData, MarketOrder, MissionData, RuntimeEngine,
+    AgentSightingData, GalaxyData, MarketData, MarketOrder, MissionData,
     SalvageData, SpaceLootInfo, StationMarketData,
 };
 use prayer_runtime::knowledge::WorldRuntimeMetadata;
@@ -36,11 +35,11 @@ use super::{
     apply_live_state, apply_live_state_inner, apply_mobile_capital_location,
     canonical_catalog_from_cache, commission_related_api_action, craft_enqueue_response_text,
     crafting_queue_related_api_action, execution_state, execution_state_with_metadata,
-    facility_snapshot_fresh, facility_types_from_catalog, market_related_api_action,
+    facility_snapshot_fresh, market_related_api_action,
     merge_knowledge_state, merge_knowledge_state_if_changed,
     merge_knowledge_state_if_changed_with_metadata, mission_related_api_action,
     parse_runtime_sessions_value, player_station_storage_key, preserve_craft_enqueue_as_queue,
-    replace_pending_knowledge_snapshot, should_refresh_owned_ships, storage_market_prices,
+    replace_pending_knowledge_snapshot, should_refresh_owned_ships,
     switch_ship_already_active_error, switch_ship_related_api_action,
     unload_all_no_passengers_error, world_knowledge_persisted_eq, world_read_state,
     KnowledgePersistence, KnowledgePersistenceRequest, PersistedWorldKnowledgeV4,
@@ -467,10 +466,11 @@ async fn install_connected_owned_accounts_creates_runtime_sessions() {
         .install_connected_owned_spacemolt_accounts(vec![test_account("Scout")], "https://game.spacemolt.com".into())
         .await
         .expect("install accounts");
-    let sessions = service.list_sessions().await;
+    let sessions = service.roster_snapshots().await;
     assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].label, "Scout");
-    let handle = service.get_session(Uuid::parse_str(&sessions[0].id).expect("id")).await.expect("session");
+    assert_eq!(sessions[0].username.as_deref(), Some("Scout"));
+    let id = *service.sessions.read().keys().next().expect("session id");
+    let handle = service.get_session(id).await.expect("session");
     let session = handle.lock().await;
     assert!(session.spacemolt_account.is_some());
     assert_eq!(session.spacemolt_account_selector.as_deref(), Some("Scout"));
@@ -487,10 +487,10 @@ async fn attached_account_is_roster_visible_before_refresh() {
         )
         .await
         .expect("attach account");
-    let roster = service.commander_roster_snapshot().await;
+    let roster = service.roster_snapshots().await;
     assert_eq!((created, installed.len()), (1, 1));
-    assert_eq!(roster["sessions"].as_array().expect("sessions").len(), 1);
-    assert_eq!(roster["sessions"][0]["playerName"], "Immediate Scout");
+    assert_eq!(roster.len(), 1);
+    assert_eq!(roster[0].username.as_deref(), Some("Immediate Scout"));
     assert!(!service.get_session(installed[0]).await.expect("session").lock().await.has_state, "refresh must remain queued work");
 }
 
@@ -511,10 +511,10 @@ async fn install_connected_owned_accounts_attaches_to_existing_runtime_session()
         assert_eq!(s.spacemolt_account_selector.as_deref(), Some("Scout"));
         assert_eq!(s.spacemolt_base_url.as_deref(), Some("https://game.spacemolt.com"));
     }
-    let snapshot = service.engine_snapshot_response(id).await.expect("snapshot");
+    let snapshot = service.bot_snapshot(id).await.expect("snapshot");
     assert_eq!(snapshot.username.as_deref(), Some("Scout"));
-    assert_eq!(snapshot.latest_system.as_deref(), Some("sol"));
-    assert_eq!(snapshot.latest_poi.as_deref(), Some("earth_station"));
+    assert_eq!(snapshot.state.location.system_id.as_deref(), Some("sol"));
+    assert_eq!(snapshot.state.location.poi_id.as_deref(), Some("earth_station"));
 }
 
 #[tokio::test]
@@ -526,17 +526,17 @@ async fn install_connected_owned_accounts_matches_existing_session_by_username()
         .install_connected_owned_spacemolt_accounts(vec![account], "https://game.spacemolt.com".into())
         .await
         .expect("install accounts");
-    assert_eq!((created, service.list_sessions().await.len()), (0, 1));
+    assert_eq!((created, service.roster_snapshots().await.len()), (0, 1));
     {
         let handle = service.get_session(id).await.expect("session");
         let s = handle.lock().await;
         assert!(s.spacemolt_account.is_some());
         assert_eq!(s.spacemolt_account_selector.as_deref(), Some("player_1"));
     }
-    let snapshot = service.engine_snapshot_response(id).await.expect("snapshot");
+    let snapshot = service.bot_snapshot(id).await.expect("snapshot");
     assert_eq!(snapshot.username.as_deref(), Some("Scout"));
-    assert_eq!(snapshot.latest_system.as_deref(), Some("sol"));
-    assert_eq!(snapshot.latest_poi.as_deref(), Some("earth_station"));
+    assert_eq!(snapshot.state.location.system_id.as_deref(), Some("sol"));
+    assert_eq!(snapshot.state.location.poi_id.as_deref(), Some("earth_station"));
 }
 
 #[tokio::test]
@@ -553,9 +553,9 @@ async fn refresh_state_uses_account_cache_when_account_is_connected() {
     let id = service.create_session();
     attach_account(&service, id, seeded_test_account(scout_state()).await).await;
     service.refresh_state(id).await.expect("refresh");
-    let snapshot = service.engine_snapshot_response(id).await.expect("snapshot");
+    let snapshot = service.bot_snapshot(id).await.expect("snapshot");
     assert_eq!(snapshot.username.as_deref(), Some("Scout"));
-    assert_eq!(snapshot.latest_system.as_deref(), Some("sol"));
+    assert_eq!(snapshot.state.location.system_id.as_deref(), Some("sol"));
 }
 
 #[tokio::test]
@@ -588,21 +588,6 @@ async fn initial_refresh_hydrates_owned_ships_from_list_ships() {
     assert_eq!((ships[0].ship_id.as_str(), ships[1].ship_id.as_str()), ("ship_1", "ship_2"));
 }
 
-#[tokio::test]
-async fn session_summary_includes_latest_location_after_refresh() {
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    attach_account(&service, id, seeded_test_account(scout_state()).await).await;
-    service.refresh_state(id).await.expect("refresh");
-    let cached = service.session_summary_cache.lock().get(&id).cloned().expect("cached summary");
-    assert_eq!(cached.latest_system.as_deref(), Some("sol"));
-    assert_eq!(cached.latest_poi.as_deref(), Some("earth_station"));
-    let summaries = service.list_sessions().await;
-    let summary = summaries.iter().find(|r| r.id == id.to_string()).expect("summary");
-    let value = serde_json::to_value(summary).expect("summary json");
-    assert_eq!((&value["latestSystem"], &value["latestPoi"]), (&json!("sol"), &json!("earth_station")));
-}
-
 #[test]
 fn persisted_session_stores_spacemolt_selector_without_credentials() {
     let id = Uuid::new_v4();
@@ -611,7 +596,6 @@ fn persisted_session_stores_spacemolt_selector_without_credentials() {
         "sessions": [{
             "id": id, "label": "Scout",
             "created_utc": "2026-07-09T00:00:00Z", "last_updated_utc": "2026-07-09T00:00:00Z",
-            "execution": RuntimeEngine::default().execution_checkpoint().expect("checkpoint"),
             "spacemolt_account_selector": "scout", "spacemolt_base_url": "https://game.spacemolt.com"
         }]
     });
@@ -619,41 +603,6 @@ fn persisted_session_stores_spacemolt_selector_without_credentials() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].spacemolt_account_selector.as_deref(), Some("scout"));
     assert_eq!(records[0].spacemolt_base_url.as_deref(), Some("https://game.spacemolt.com"));
-}
-
-#[test]
-fn storage_market_prices_use_median_buy_sell_and_credit_fallback() {
-    let market = MarketData {
-        station_markets: HashMap::from([
-            ("station_a".into(), StationMarketData {
-                buy_orders: kv("iron", vec![order(10, 100)]),
-                sell_orders: kv("iron", vec![order(14, 100)]),
-                ..Default::default()
-            }),
-            ("station_b".into(), StationMarketData {
-                buy_orders: kv("iron", vec![order(20, 1)]),
-                ..Default::default()
-            }),
-        ]),
-        ..Default::default()
-    };
-    let prices = storage_market_prices(&market);
-    assert_eq!((prices["iron"].median_buy_price, prices["iron"].median_sell_price), (Some(15.0), Some(14.0)));
-    assert_eq!((prices["credits"].median_buy_price, prices["credits"].median_sell_price), (Some(1.0), Some(1.0)));
-}
-
-#[test]
-fn storage_market_prices_include_buy_only_markets() {
-    let market = MarketData {
-        station_markets: kv("station_a", StationMarketData {
-            buy_orders: kv("iron", vec![order(10, 100)]),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let prices = storage_market_prices(&market);
-    assert_eq!((prices["iron"].median_buy_price, prices["iron"].median_sell_price), (Some(10.0), None));
-    assert_eq!((prices["credits"].median_buy_price, prices["credits"].median_sell_price), (Some(1.0), Some(1.0)));
 }
 
 #[test]
@@ -792,21 +741,6 @@ fn knowledge_persistence_worker_never_replaces_newer_file_with_older_snapshot() 
 }
 
 #[test]
-fn facility_types_are_projected_from_shared_galaxy_catalog() {
-    let catalog = CatalogData {
-        facilities: kv("faction_storage", FacilityDefinition {
-            category: "faction".into(), level: 1, build_cost: 5000,
-            ..test_facility("faction_storage", "Faction Storage")
-        }),
-        ..Default::default()
-    };
-    let types = facility_types_from_catalog(&catalog);
-    assert_eq!(types.len(), 1);
-    assert_eq!((types[0].id.as_str(), types[0].name.as_str(), types[0].level, types[0].build_cost),
-        ("faction_storage", "Faction Storage", 1, 5000));
-}
-
-#[test]
 fn canonical_catalog_parser_keys_top_level_arrays_by_id() {
     let ship: spacemolt_lib_rs::schema::CatalogShip = serde_json::from_value(json!({
         "id": "scout", "name": "Scout", "description": "Scout", "class": "scout",
@@ -837,57 +771,6 @@ fn canonical_catalog_parser_keys_top_level_arrays_by_id() {
     assert_eq!(catalog.recipes["smelt_steel_plate"].name, "Smelt Steel Plate");
     assert_eq!(catalog.facilities["workshop"].name, "Workshop");
     assert_eq!(catalog.skills["mining"].name, "Mining");
-}
-
-#[test]
-fn catalog_root_schema_snapshot_covers_all_required_roots() {
-    let schema: Value = serde_json::from_str(include_str!(
-        "../../../../prayer-api/testdata/catalog_schema/root_type_schemas.json"
-    )).expect("schema snapshot");
-    let root_keys: BTreeSet<_> = schema["root_keys"].as_array().expect("root keys").iter().filter_map(Value::as_str).collect();
-    assert_eq!(root_keys, BTreeSet::from(["facilities", "items", "recipes", "ships", "skills", "version"]));
-    for root in CANONICAL_CATALOG_ROOTS {
-        assert!(schema["root_counts"][*root].as_u64().unwrap_or_default() > 0, "expected non-empty root count for {root}");
-        assert!(
-            schema["schemas"][*root]["id"].as_array().is_some_and(|ts| ts.iter().any(|v| v == "string")),
-            "expected {root} schema to include string id"
-        );
-    }
-}
-
-#[test]
-fn catalog_root_schema_snapshot_matches_source_when_provided() {
-    let Some(source_path) = option_env!("PRAYER_CATALOG_SCHEMA_SOURCE").map(std::path::PathBuf::from) else {
-        return;
-    };
-    let catalog: Value = serde_json::from_str(&std::fs::read_to_string(&source_path).expect("read catalog schema source"))
-        .expect("parse catalog schema source");
-    let expected: Value = serde_json::from_str(include_str!(
-        "../../../../prayer-api/testdata/catalog_schema/root_type_schemas.json"
-    )).expect("schema snapshot");
-    assert_eq!(
-        catalog_root_type_schema_from_value(&catalog), expected,
-        "catalog schema source differed from checked-in snapshot: {}", source_path.display()
-    );
-}
-
-#[test]
-fn facility_types_read_build_material_arrays_from_catalog() {
-    let catalog = CatalogData {
-        facilities: kv("workshop", FacilityDefinition {
-            category: "production".into(),
-            build_materials: serde_json::from_value(json!([
-                {"item_id": "steel_plate", "quantity": 20},
-                {"item_id": "circuit_board", "quantity": 4}
-            ])).expect("valid build materials"),
-            ..test_facility("workshop", "Workshop")
-        }),
-        ..Default::default()
-    };
-    let types = facility_types_from_catalog(&catalog);
-    assert_eq!(types.len(), 1);
-    assert!(types[0].build_materials.iter().any(|i| i.item_id == "steel_plate" && i.quantity == 20));
-    assert!(types[0].build_materials.iter().any(|i| i.item_id == "circuit_board" && i.quantity == 4));
 }
 
 #[test]
@@ -1091,15 +974,10 @@ fn command_action_classifiers_require_tool_and_action() {
 
 #[test]
 fn switch_ship_classifier_marks_switch_ship_only() {
-    let cmd = |action: &str| prayer_actions::ResolvedAction {
-        action: action.into(),
-        args: vec![prayer_actions::ActionArg::ShipId("ship_abc123".into())],
-        source_line: None,
-    };
-    let switch = cmd("switch_ship");
+    let switch = prayer_actions::Action::SwitchShip { ship: "ship_abc123".into() };
     assert!(switch_ship_related_api_action(&switch, "spacemolt_ship", "switch_ship"));
     assert!(!switch_ship_related_api_action(&switch, "spacemolt_storage", "deposit"));
-    assert!(!switch_ship_related_api_action(&cmd("transfer"), "spacemolt_ship", "switch_ship"));
+    assert!(!switch_ship_related_api_action(&prayer_actions::Action::Undock, "spacemolt_ship", "switch_ship"));
 }
 
 #[test]
@@ -1324,31 +1202,6 @@ fn storage_knowledge_does_not_stamp_unfetched_faction_storage_onto_current_poi()
     assert!(!knowledge.faction_storage_by_faction_poi["fac_traders"].contains_key("alpha_extraction_zone"));
 }
 
-#[tokio::test]
-async fn commander_storage_snapshot_seeds_connected_account_id_for_personal_storage() {
-    let service = RuntimeService::new();
-    let id = service.create_session_with_label(Some("Scout".into())).expect("session");
-    let account = seeded_test_account_with_id(Some("player_1".into()), json!({
-        "player": {"username": "Scout", "credits": 44},
-        "location": {"system_id": "sol", "poi_id": "earth_station", "docked_at": "earth_station"}
-    })).await;
-    let created = service
-        .install_connected_owned_spacemolt_accounts(vec![account], "https://game.spacemolt.com".into())
-        .await
-        .expect("install accounts");
-    assert_eq!(created, 0);
-    service.knowledge_state.write().storage_by_player = kv("player_1", kv("poi_station_a", kv("ore", 5)));
-    {
-        let handle = service.get_session(id).await.expect("session");
-        let s = handle.lock().await;
-        assert_eq!(s.actor.observed.player.username.as_deref(), Some("Scout"));
-        assert_eq!(s.actor.observed.player.id, None);
-    }
-    let snapshot = service.commander_storage_snapshot().await.expect("storage snapshot");
-    let row = snapshot.rows.iter().find(|r| r.source_kind == "personal" && r.item_id == "ore").expect("personal ore row");
-    assert_eq!((row.quantity, row.owner_id.as_deref(), row.owner_name.as_str()), (5, Some("player_1"), "Scout"));
-}
-
 #[test]
 fn execution_state_overlays_matching_player_storage_only() {
     let knowledge = WorldState {
@@ -1537,7 +1390,7 @@ fn benchmark_shared_world_at_1_10_50_100_sessions() {
         let projection_started = Instant::now();
         for session in &sessions {
             let world = world_read_state(&knowledge, &session.actor.observed);
-            std::hint::black_box(map_commander_session_state(&session.actor.observed, &world).expect("commander projection"));
+            std::hint::black_box(serde_json::to_vec(&world.galaxy).expect("world projection"));
         }
         eprintln!(
             "sessions={count} shared_bytes={shared_bytes} actor_bytes={actor_bytes} build_ms={} projection_ms={}",
@@ -1656,105 +1509,9 @@ async fn state_snapshot_omits_shared_market_memory() {
         s.touch_state();
     }
     service.knowledge_state.write().station_markets.insert("poi_station_a".into(), station_snapshot_at(10, 2_000));
-    let world = service.commander_state_snapshot().await.expect("snapshot").world.expect("world");
-    assert!(serde_json::to_value(&world.galaxy).expect("serialize galaxy").get("market").is_none());
-}
-
-#[tokio::test]
-async fn commander_state_snapshot_omits_only_sessions_without_required_position() {
-    let service = RuntimeService::default();
-    let valid_id = service.create_session_with_label(Some("Valid".into())).expect("valid");
-    let invalid_id = service.create_session_with_label(Some("Invalid".into())).expect("invalid");
-    for (sid, state) in [
-        (valid_id, bot_at(Some("sol"), Some("earth_station"), Some("docked"))),
-        (invalid_id, BotState::default()),
-    ] {
-        let handle = service.get_session(sid).await.expect("session");
-        let mut s = handle.lock().await;
-        apply_live_state(&mut s, state, &WorldState::default());
-        s.touch_state();
-    }
-    let response = service.commander_state_snapshot().await.expect("snapshot");
-    assert!(response.sessions.iter().find(|s| s.player_name == "Valid").expect("valid").state.is_some());
-    assert!(response.sessions.iter().find(|s| s.player_name == "Invalid").expect("invalid").state.is_none());
-    assert!(response.world.is_some());
-}
-
-#[tokio::test]
-async fn commander_session_delta_uses_global_sequence_and_emits_tombstones() {
-    let service = RuntimeService::default();
-    let gideon = service.create_session_with_label(Some("Gideon".into())).expect("Gideon");
-    let mara = service.create_session_with_label(Some("Mara".into())).expect("Mara");
-    let baseline = service.commander_session_state_delta(0).await.expect("baseline");
-    let baseline_version = baseline["stateVersion"].as_u64().expect("version");
-    assert_eq!(baseline["sessions"].as_array().expect("sessions").len(), 2);
-
-    service.get_session(gideon).await.expect("session").lock().await.touch_state();
-    service.note_session_changed(gideon);
-    let delta = service.commander_session_state_delta(baseline_version).await.expect("delta");
-    let sessions = delta["sessions"].as_array().expect("sessions");
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0]["playerName"], "Gideon");
-
-    let before_remove = delta["stateVersion"].as_u64().expect("version");
-    service.sessions.write().remove(&mara);
-    service.note_session_removed(mara, "Mara".into());
-    let removal = service.commander_session_state_delta(before_remove).await.expect("removal");
-    assert_eq!(removal["removedSessionHandles"], json!(["Mara"]));
-}
-
-#[tokio::test]
-async fn one_session_delta_scales_with_changed_session_not_fleet() {
-    let service = RuntimeService::default();
-    let ids: Vec<_> = (0..50)
-        .map(|i| service.create_session_with_label(Some(format!("Fleet {i:02}"))).expect("session"))
-        .collect();
-    let baseline = service.commander_session_state_delta(0).await.expect("baseline");
-    let baseline_version = baseline["stateVersion"].as_u64().expect("version");
-    let baseline_bytes = serde_json::to_vec(&baseline).expect("baseline bytes").len();
-
-    let changed_id = ids[17];
-    {
-        let handle = service.get_session(changed_id).await.expect("session");
-        let mut s = handle.lock().await;
-        s.push_status("changed session only");
-        s.touch_state();
-    }
-    service.note_session_changed(changed_id);
-    let delta_started = Instant::now();
-    let delta = service.commander_session_state_delta(baseline_version).await.expect("delta");
-    let delta_ms = delta_started.elapsed().as_millis();
-    let delta_bytes = serde_json::to_vec(&delta).expect("delta bytes").len();
-    assert_eq!(delta["sessions"].as_array().expect("sessions").len(), 1);
-    assert!(delta.get("world").is_none());
-    assert!(delta.get("social").is_none());
-    assert!(delta_bytes < baseline_bytes / 10);
-    assert!(delta_bytes < 500_000);
-    assert!(delta_ms < 250, "delta composition took {delta_ms}ms");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn commander_knowledge_projection_does_not_reenter_knowledge_lock() {
-    let service = Arc::new(RuntimeService::default());
-    let s1 = Arc::clone(&service);
-    let reader = tokio::spawn(async move {
-        for _ in 0..10 {
-            s1.commander_knowledge_snapshot().await.expect("knowledge snapshot");
-            tokio::task::yield_now().await;
-        }
-    });
-    let s2 = Arc::clone(&service);
-    let writer = tokio::spawn(async move {
-        for _ in 0..10 {
-            let next = s2.knowledge_state.read().knowledge_version.saturating_add(1);
-            s2.knowledge_state.write().knowledge_version = next;
-            tokio::task::yield_now().await;
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        reader.await.expect("reader task");
-        writer.await.expect("writer task");
-    }).await.expect("knowledge projection deadlocked");
+    let k = service.knowledge_state.snapshot();
+    let world = crate::state_mapping::map_shared_runtime_world_state(&k.catalog, &k.galaxy, &k.wildlife_by_poi).expect("world");
+    assert!(serde_json::to_value(&world).expect("serialize world").get("market").is_none());
 }
 
 #[tokio::test]
@@ -1773,17 +1530,18 @@ async fn state_snapshot_serializes_shared_facility_catalog() {
         }),
         ..Default::default()
     });
-    let world = service.commander_state_snapshot().await.expect("snapshot").world.expect("world");
-    let workshop = world.galaxy.catalog.facilities_by_id.get("faction_workshop").expect("facility catalog entry");
+    let k = service.knowledge_state.snapshot();
+    let world = crate::state_mapping::map_shared_runtime_world_state(&k.catalog, &k.galaxy, &k.wildlife_by_poi).expect("world");
+    let workshop = world.catalog.facilities_by_id.get("faction_workshop").expect("facility catalog entry");
     assert_eq!((workshop.name.as_str(), workshop.id.as_str(), workshop.level), ("Faction Workshop", "faction_workshop", 1));
 }
 
 async fn submit_go_action(service: &RuntimeService, id: Uuid, target: &str) {
-    let run = prayer_actions::RunId(format!("test-go-{target}-{}", Uuid::new_v4()));
+    let run = prayer_actions::RunId(format!("test-travel-{target}-{}", Uuid::new_v4()));
     let claim = service.try_acquire_action_lane(id, run.clone()).await.expect("acquire action lane");
-    service.submit_action_batch(id, &claim, crate::action_envelopes(&run, vec![prayer_actions::Action::Go {
-        destination: prayer_actions::GoTarget::Identifier(target.into()),
-    }])).await.expect("submit go action");
+    service.submit_action_batch(id, &claim, crate::action_envelopes(&run, vec![prayer_actions::Action::Travel {
+        poi: target.into(),
+    }])).await.expect("submit travel action");
 }
 
 #[tokio::test]
@@ -1820,29 +1578,6 @@ async fn script_runner_guard_releases_on_drop() {
 }
 
 #[tokio::test]
-async fn engine_snapshot_reports_active_script_runner() {
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    let run_guard = service.begin_script_run(id, "startup restore").await.expect("begin runner");
-    let snapshot = service.engine_snapshot_response(id).await.expect("engine snapshot");
-    assert!(snapshot.script_running);
-    assert_eq!(snapshot.script_runner.expect("runner info").origin, "startup restore");
-    drop(run_guard);
-}
-
-#[tokio::test]
-async fn engine_snapshot_does_not_report_checkpoint_as_running_without_runner() {
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    submit_go_action(&service, id, "alpha").await;
-    service.get_session(id).await.expect("session").lock().await
-        .engine.decide_next(prayer_runtime::read_context::ExecutionReadContext::default()).expect("decide next").expect("command");
-    let snapshot = service.engine_snapshot_response(id).await.expect("engine snapshot");
-    assert!(!snapshot.script_running);
-    assert!(snapshot.script_runner.is_none());
-}
-
-#[tokio::test]
 async fn disconnected_restored_sessions_are_preserved() {
     let service = RuntimeService::new();
     let connected = service.create_session_with_label(Some("Connected".into())).expect("connected");
@@ -1858,15 +1593,14 @@ async fn disconnected_restored_sessions_are_preserved() {
 async fn create_and_list_sessions() {
     let service = RuntimeService::new();
     let (id1, id2) = (service.create_session(), service.create_session());
-    let ids: Vec<_> = service.list_sessions().await.into_iter().map(|s| s.id).collect();
-    assert!(ids.contains(&id1.to_string()));
-    assert!(ids.contains(&id2.to_string()));
+    assert!(service.get_session(id1).await.is_ok());
+    assert!(service.get_session(id2).await.is_ok());
 }
 
 #[tokio::test]
-async fn session_summary_returns_not_found_for_unknown_id() {
+async fn bot_snapshot_returns_not_found_for_unknown_id() {
     let service = RuntimeService::new();
-    let err = service.session_summary(&Uuid::new_v4().to_string()).await.expect_err("expected not found");
+    let err = service.bot_snapshot(Uuid::new_v4()).await.expect_err("expected not found");
     assert!(matches!(err, crate::SdkError::SessionNotFound));
 }
 
@@ -1881,40 +1615,6 @@ async fn halt_clears_execution_without_latching_the_scheduler() {
     assert!(scheduler.claim.is_none() && scheduler.running.is_none() && scheduler.pending.is_empty());
     submit_go_action(&service, id, "beta").await;
     assert!(!service.snapshot(id).await.expect("replacement snapshot").is_halted);
-}
-
-#[tokio::test]
-async fn checkpoint_restore_preserves_explicit_poi() {
-    let service = RuntimeService::new();
-    let (id, id2) = (service.create_session(), service.create_session());
-    for (sid, sys) in [(id, "alpha"), (id2, "beta")] {
-        let mut live = bot_at(Some(sys), None, None);
-        live.fuel_pct = 100;
-        let handle = service.get_session(sid).await.expect("session");
-        apply_live_state(&mut *handle.lock().await, live, &WorldState::default());
-    }
-    submit_go_action(&service, id, "alpha").await;
-    let cp = service.execution_checkpoint(id).await.expect("checkpoint");
-    service.restore_execution_checkpoint(id2, cp).await.expect("restore");
-    let handle = service.get_session(id2).await.expect("session");
-    let mut s = handle.lock().await;
-    let bot = Arc::clone(&s.actor.observed);
-    let world = world_read_state(&WorldState::default(), &bot);
-    let runtime = prayer_runtime::read_context::ExecutionRuntimeState::default();
-    let cmd = s.engine.decide_next(prayer_runtime::read_context::ExecutionReadContext { bot: &bot, world: &world, runtime: &runtime })
-        .expect("decide").expect("cmd");
-    assert_eq!(cmd.args_as_strings(), vec!["alpha".to_string()]);
-}
-
-#[tokio::test]
-async fn drain_events_clears_after_first_call() {
-    let service = RuntimeService::new();
-    let id = service.create_session();
-    submit_go_action(&service, id, "alpha").await;
-    service.get_session(id).await.expect("session").lock().await
-        .engine.decide_next(prayer_runtime::read_context::ExecutionReadContext::default()).expect("decide");
-    assert!(!service.drain_events(id).await.expect("drain").is_empty());
-    assert!(service.drain_events(id).await.expect("drain 2").is_empty());
 }
 
 #[tokio::test]

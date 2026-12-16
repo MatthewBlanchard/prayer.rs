@@ -14,14 +14,14 @@ use std::time::Duration;
 pub use prayer_actions::{
     Action, BuyRequest, CommissionShipRequest, CraftRequest, FacilityAccessRequest,
     FacilityJobAddRequest, FacilityNameRequest, FacilityOutputPriceRequest, FacilityUpgradeRequest,
-    FindRequest, GoTarget, ItemId, RecycleRequest, RunId, SayRequest, SellRequest,
+    ItemId, RecycleRequest, RunId, SayRequest, SellRequest,
     ServiceTransferRequest, ShipmentAcceptance, ShipmentDelivery, TradeItem, TradeOfferRequest,
     TransferEndpoint, TransferItem, TransferRequest, TransferSubject,
 };
 use prayer_actions::{ActionEnvelope, ActionOrigin};
 use prayer_runtime::execution::ActionBatchOutcome;
 use prayer_runtime::operation_failure::OperationFailure;
-use prayer_scheduler::{QueueClaim, QueueOwner};
+use prayer_runtime::scheduler::{QueueClaim, QueueOwner};
 use prayer_state::BotId;
 use serde::{Deserialize, Serialize};
 use spacemolt_lib_rs::auth::MemoryCredentialStore;
@@ -40,7 +40,7 @@ pub mod intel;
 #[doc(hidden)] pub mod state_mapping;
 
 pub use administration::PrayerAdministration;
-use prayer_api_contracts::*;
+pub use prayer_state::contracts::*;
 use service::RuntimeService;
 pub use service::RuntimeServiceOptions;
 
@@ -163,7 +163,7 @@ impl From<ActionBatchOutcome> for ActionRunOutcome {
 pub mod prelude {
     pub use crate::{
         Action, ActionRunHandle, ActionRunOutcome, BotHandle, BotSelector, BotState, BotStateEntry,
-        Catalog, Galaxy, GoTarget, LaneOwner, PrayerSdk, PrayerSdkOptions, PrayerState,
+        Catalog, Galaxy, LaneOwner, PrayerSdk, PrayerSdkOptions, PrayerState,
         QueueSnapshot, RunId, RunStatus, SdkClientError, SdkError, SdkExecutionError,
         StartupAccountStatus, StartupReport, StationMarket, WaitOptions,
     };
@@ -282,7 +282,6 @@ pub enum LaneOwner {
 impl From<&QueueOwner> for LaneOwner {
     fn from(owner: &QueueOwner) -> Self {
         match owner {
-            QueueOwner::Controller { kind, .. } => Self::Controller { controller_kind: kind.clone() },
             QueueOwner::Manual { .. } => Self::Manual,
         }
     }
@@ -593,7 +592,7 @@ impl PrayerSdk {
     }
 
     /// Return fuel percentages for cached pilots without refreshing the fleet.
-    pub async fn fleet_fuel(&self) -> Vec<prayer_api_contracts::FleetFuelReading> { self.service.fleet_fuel().await }
+    pub async fn fleet_fuel(&self) -> Vec<prayer_state::FleetFuelReading> { self.service.fleet_fuel().await }
 
     #[doc(hidden)]
     pub async fn host_bot_snapshots(&self) -> Vec<prayer_state::FleetEntry> {
@@ -784,7 +783,7 @@ fn validate_action_batch(actions: &[Action]) -> Result<(), SdkError> {
     for action in actions {
         if actions.len() != 1 && action.is_shipment() { return Err(SdkError::BadRequest("submit shipment alone".into())); }
         if actions.len() != 1 && matches!(action, Action::FacilityJobAdd(_)) { return Err(SdkError::BadRequest("submit facility_job_add alone".into())); }
-        prayer_runtime::resolve_action(action.clone()).map_err(|e| SdkError::BadRequest(e.to_string()))?;
+        action.validate().map_err(SdkError::BadRequest)?;
     }
     Ok(())
 }
@@ -799,10 +798,6 @@ fn action_envelopes(run_id: &RunId, actions: Vec<Action>) -> Vec<ActionEnvelope>
 impl SdkSessionHandle {
     fn ensure_running(&self) -> Result<(), SdkError> {
         if self.service.is_shutting_down() { Err(SdkError::ShutdownInProgress) } else { Ok(()) }
-    }
-    #[cfg(test)]
-    async fn snapshot(&self) -> Result<SessionSummary, SdkError> {
-        self.service.session_summary(&self.id.into_uuid().to_string()).await
     }
     async fn state(&self) -> Result<prayer_state::FleetEntry, SdkError> {
         self.service.bot_snapshot(self.id.into_uuid()).await
@@ -984,7 +979,7 @@ mod architecture_tests {
     fn canonical_hot_paths_do_not_recompose_game_state() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let (lt, lc) = (["Runtime", "Game", "State", "Dto"].concat(), ["to_", "game_state"].concat());
-        for rel in ["src/lib.rs", "src/knowledge/inventory/mod.rs", "src/knowledge/projection/commander.rs", "src/knowledge/ingestion/service.rs", "src/service/execution/mod.rs"] {
+        for rel in ["src/lib.rs", "src/knowledge/ingestion/service.rs", "src/service/execution/mod.rs"] {
             let src = std::fs::read_to_string(dir.join(rel)).unwrap();
             assert!(!src.contains(&lt) && !src.contains(&lc), "canonical hot path {rel} reintroduced legacy state composition");
         }
@@ -994,8 +989,9 @@ mod architecture_tests {
     async fn non_http_consumer_can_create_and_read_a_session() {
         let sdk = PrayerSdk::new(isolated_options("embedding"));
         let id = sdk.create_session(CreateSession { label: Some("embedded-session".into()) }).await.unwrap();
-        let snap = sdk.session(id).await.unwrap().snapshot().await.unwrap();
-        assert_eq!((snap.id, snap.label.as_str()), (id.into_uuid().to_string(), "embedded-session"));
+        let session = sdk.session(id).await.unwrap();
+        assert_eq!(session.id, id);
+        assert_eq!(sdk.service().get_session(id.into_uuid()).await.unwrap().lock().await.label, "embedded-session");
     }
 
     #[tokio::test]

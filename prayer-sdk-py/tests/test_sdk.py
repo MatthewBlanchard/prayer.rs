@@ -14,7 +14,7 @@ from prayer_sdk import (
     PrayerConnectionError,
     PrayerTimeoutError,
 )
-from prayer_sdk.actions import ACTION_TYPES, dock, facility_job_add, go, mine, refuel, scan, undock, wait
+from prayer_sdk.actions import ACTION_TYPES, dock, facility_job_add, jump, jump_wormhole, mine, refuel, scan, travel, undock, wait
 
 META = {"apiVersion": "1.0", "serverVersion": "test", "actionSchemaVersion": 5, "capabilities": []}
 
@@ -40,9 +40,11 @@ async def test_connect_negotiates_and_actions_have_exact_wire_shape() -> None:
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response(META)))
     prayer = await Prayer.connect("http://test", client=client)
     assert prayer.meta and prayer.meta.api_version == "1.0"
-    assert [dict(undock()), _plain(go(poi="sol")), dict(dock())] == [
-        {"type": "undock"}, {"type": "go", "request": {"destination": {"kind": "poi", "value": "sol"}}}, {"type": "dock"},
+    assert [dict(undock()), _plain(travel("sol")), dict(dock())] == [
+        {"type": "undock"}, {"type": "travel", "request": {"poi": "sol"}}, {"type": "dock"},
     ]
+    assert _plain(jump("alpha")) == {"type": "jump", "request": {"system": "alpha"}}
+    assert _plain(jump_wormhole("wh_1")) == {"type": "jump_wormhole", "request": {"poi": "wh_1"}}
     assert _plain(facility_job_add(facility_id="f", recipe_id="r", source="faction")) == {
         "type": "facility_job_add", "request": {"facility_id": "f", "recipe_id": "r", "source": "faction", "deliver_to": None},
     }

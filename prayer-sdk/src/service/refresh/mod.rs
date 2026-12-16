@@ -205,7 +205,7 @@ impl RuntimeService {
                         .is_some_and(|key| !knowledge.facilities_by_poi.contains_key(key))
             };
             if facilities_missing {
-                if let Err(err) = self.facilities_snapshot_response(id).await {
+                if let Err(err) = self.refresh_facilities_for_session(id).await {
                     debug!(%id, error = %err, "initial facility hydration failed");
                 }
             }

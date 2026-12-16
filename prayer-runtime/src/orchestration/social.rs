@@ -1,12 +1,13 @@
 //! Social chat command planning and validation.
 
+use prayer_actions::SayRequest;
 use super::*;
 
 impl CommandPlanner {
-    pub(super) fn start_say(&mut self) -> Result<RuntimeOperation, OperationFailure> {
-        let content = self.command.args.first().map(ActionArg::as_text).unwrap_or_default();
-        let channel = self.command.args.get(1).map(ActionArg::as_text).unwrap_or_default().to_ascii_lowercase();
-        let target = self.command.args.get(2).map(ActionArg::as_text);
+    pub(super) fn start_say(&mut self, req: &SayRequest) -> Result<RuntimeOperation, OperationFailure> {
+        let content = req.content.as_str();
+        let channel = req.channel.to_ascii_lowercase();
+        let target = req.target.as_deref();
 
         if content.trim().is_empty() {
             return Err(OperationFailure::InvalidIntent("say requires a non-empty message".into()));
@@ -22,13 +23,13 @@ impl CommandPlanner {
                 "say channel must be system, local, faction, or private; got '{channel}'"
             )));
         }
-        if channel == "private" && target.as_deref().unwrap_or("").trim().is_empty() {
+        if channel == "private" && target.unwrap_or("").trim().is_empty() {
             return Err(OperationFailure::InvalidIntent("say to private requires a target player".into()));
         }
 
         let mut payload = serde_json::json!({ "target": channel, "content": content });
         if let Some(t) = target.filter(|t| !t.trim().is_empty()) {
-            payload["target_id"] = Value::String(t);
+            payload["target_id"] = Value::String(t.into());
         }
         Ok(self.final_call("spacemolt_social/chat", Some(payload)))
     }

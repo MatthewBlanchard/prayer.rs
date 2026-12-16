@@ -56,8 +56,8 @@ be explicit and compiler-checked.
 let outcome = bot
     .execute_actions([
         Action::Undock,
-        Action::Go {
-            destination: GoTarget::Poi("sol_central".into()),
+        Action::Travel {
+            poi: "sol_central".into(),
         },
         Action::Dock,
     ])
@@ -73,8 +73,8 @@ handle:
 let run = bot
     .start_actions([
         Action::Undock,
-        Action::Go {
-            destination: GoTarget::Poi("sol_central".into()),
+        Action::Travel {
+            poi: "sol_central".into(),
         },
     ])
     .await?;
@@ -297,7 +297,6 @@ Network-dependent SpaceMolt smoke tests remain separate from deterministic check
 | --------------------- | -------------------------------------------------------- |
 | `prayer-sdk`          | Bot connection, selection, state, actions, and lifecycle |
 | `prayer-actions`      | Shared typed action contracts                            |
-| `prayer-scheduler`    | Durable queues, run ownership, and checkpoints           |
 | `prayer-runtime`      | Execution planning and game mechanics                    |
 | `spacemolt-lib-rs`    | Typed SpaceMolt transport and authentication             |
 | `prayer-api`          | HTTP service over the SDK                                |

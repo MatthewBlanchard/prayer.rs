@@ -42,25 +42,6 @@ async fn main() {
     let owner = ApiOwner::new(sdk.clone(), env!("CARGO_PKG_VERSION").into());
     let app = owner.router();
 
-    #[cfg(unix)]
-    if let Some(path) = std::env::var_os("PRAYER_LOCAL_PROFILE") {
-        let host = owner.clone();
-        let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-            .expect("profile listener");
-        tokio::spawn(async move {
-            while signal.recv().await.is_some() {
-                let expected = host.revision();
-                let file = path.clone();
-                let Ok(Ok(cfg)) = tokio::task::spawn_blocking(move || std::fs::read_to_string(file)).await else { continue };
-                let Some((gen, mode)) = cfg.trim().split_once(' ') else { continue };
-                if gen.parse::<u64>().ok() != Some(expected.generation) || !matches!(mode, "standard" | "compact") {
-                    continue;
-                }
-                let result = host.profile(&expected, mode == "compact").await;
-                tracing::info!(?result, "local read policy");
-            }
-        });
-    }
 
     let addr: SocketAddr = std::env::var("PRAYER_RS_BIND").ok().and_then(|v| v.parse().ok())
         .unwrap_or_else(|| DEFAULT_BIND.parse().expect("DEFAULT_BIND must be valid"));
@@ -95,10 +76,6 @@ fn runtime_service_options() -> RuntimeServiceOptions {
     if let Some(p) = env_trimmed("PRAYER_KNOWLEDGE_STATE_PATH") { options.knowledge_state_path = p.into(); }
     if let Some(p) = env_trimmed("PRAYER_SESSION_STATE_PATH") { options.session_state_path = p.into(); }
     options.local_auth_bypass = env_bool("PRAYER_LOCAL_AUTH_BYPASS");
-    options.memory_size_breakdown = env_bool("PRAYER_MEMORY_SIZE_BREAKDOWN");
-    if let Some(secs) = env_u64("PRAYER_TAX_ESTIMATE_TTL_SECS").filter(|&v| v > 0) {
-        options.tax_estimate_ttl = Duration::from_secs(secs);
-    }
     options.script_wait_override = env_u64("PRAYER_SCRIPT_WAIT_MS").map(Duration::from_millis);
     options
 }

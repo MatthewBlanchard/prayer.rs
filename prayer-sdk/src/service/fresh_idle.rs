@@ -191,7 +191,6 @@ impl RuntimeService {
         s.actor.observation.observed_at_utc = Self::core_time(core);
         s.actor.observation.projection = Self::source_projection(core);
         s.touch_state();
-        self.cache_session_summary(id, &Self::summary_from_session(id, s));
         self.note_session_changed(id);
     }
 }

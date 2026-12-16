@@ -70,12 +70,8 @@ leg from pickup to destination. Both return `jumps`, proposed refueling
 `null` at its original index. A quote assumes a full tank after each stop.
 It never purchases fuel, reserves stock, or submits actions.
 
-For a fixed itinerary, submit a `direct_go` action with the destination
-`poi`, an ordered `systems` array including origin and destination, a fuel
-`reserve`, and the `round_trip` and `dock` flags. The planner checks the
-remaining route and fuel before every move. The return flag reserves fuel
-for the reverse route without starting a return trip. Use `mine_at` or
-`transfer_at` to require a specific resource location or dock.
+Execute explicit single-step navigation with `travel`, `jump`, `jump_wormhole`,
+`dock`, `undock`, and `refuel` actions.
 
 ## Refresh an idle bot
 

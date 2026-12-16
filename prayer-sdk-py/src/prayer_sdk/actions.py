@@ -26,11 +26,9 @@ def wait(ticks: int) -> Action: return action("wait", {"ticks": ticks})
 def mine(resource: str | None = None) -> Action: return action("mine", {"resource": resource})
 
 
-def go(*, poi: str | None = None, system: str | None = None, kind: str | None = None, value: str | None = None) -> Action:
-    if sum(x is not None for x in (poi, system, kind)) != 1:
-        raise ValueError("go requires exactly one of poi, system, or kind/value")
-    dest = {"kind": "poi", "value": poi} if poi is not None else ({"kind": "system", "value": system} if system is not None else {"kind": kind, "value": value})
-    return action("go", {"destination": dest})
+def travel(poi: str) -> Action: return action("travel", {"poi": poi})
+def jump(system: str) -> Action: return action("jump", {"system": system})
+def jump_wormhole(poi: str) -> Action: return action("jump_wormhole", {"poi": poi})
 
 
 _UNIT = {"interact_poi", "halt", "set_home", "survey", "self_destruct", "refit_ship", "scrap_wreck", "sell_wreck", "release_wreck", "faction_leave", "espionage"}
@@ -47,7 +45,7 @@ def _named_helper(type: str):
 
 
 ACTION_TYPES = (
-    "direct_go mine_at transfer_at interact_poi pay_bounty undock dock wait mine go halt transfer set_home find survey attack scan cloak hunt prepay_tax "
+    "travel jump jump_wormhole interact_poi pay_bounty undock dock wait mine halt transfer set_home survey attack scan cloak hunt prepay_tax "
     "accept_mission abandon_mission decline_mission complete_mission load_passenger unload_passenger buy sell cancel_buy cancel_sell faction_create faction_invite "
     "faction_accept_invite faction_kick faction_set_role found_station facility_build faction_facility_build facility_upgrade faction_facility_upgrade "
     "facility_dismantle faction_facility_dismantle facility_repair facility_set_access facility_set_output_price facility_set_name accept_shipment deliver_shipment "
@@ -59,7 +57,7 @@ ACTION_TYPES = (
 ).split()
 
 for _type in ACTION_TYPES:
-    if _type not in {"undock", "dock", "wait", "mine", "go", "facility_job_add"}: globals()[_type] = _named_helper(_type)
+    if _type not in {"undock", "dock", "wait", "mine", "travel", "jump", "jump_wormhole", "facility_job_add"}: globals()[_type] = _named_helper(_type)
 
 actions = MappingProxyType({name: globals()[name] for name in ACTION_TYPES})
 __all__ = ["ACTION_TYPES", "Action", "action", "actions", *ACTION_TYPES]

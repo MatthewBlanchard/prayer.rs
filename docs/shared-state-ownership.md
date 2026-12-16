@@ -16,7 +16,7 @@ mutate those records directly rather than translating them into parallel DTOs.
 | Refresh timestamps and invalidation clocks | `prayer-runtime::knowledge::WorldRuntimeMetadata` | Process-local `Instant` values are held in the runtime service sidecar and never enter shared snapshots or persistence. |
 | Observation merge policy and freshness decisions | `prayer-runtime` / runtime service | Mutates canonical shared records without changing their ownership. |
 | Execution, scheduling, transport, persistence orchestration | `prayer-runtime` and host crates | Capabilities are not reachable through shared state. |
-| HTTP endpoint DTOs, casing, deltas, and response envelopes | `prayer-api-contracts` / `prayer-api` | Transport projections remain separate from canonical in-memory state. |
+| HTTP endpoint DTOs, casing, deltas, and response envelopes | `prayer-state::contracts` / `prayer-api` | Transport projections remain separate from canonical in-memory state. |
 
 `prayer-state` intentionally depends on `spacemolt-lib-rs` during alpha. This
 avoids duplicating the generated game schema; changes to those embedded records

@@ -16,12 +16,10 @@ heap-profile = ["dep:dhat"]
 [dependencies]
 tower = { version = "0.5", features = ["util"] }
 fs2 = "0.4"
-prayer-api-contracts.workspace = true
 prayer-runtime = { path = "../prayer-runtime" }
 prayer-state.workspace = true
 prayer-sdk.workspace = true
 prayer-actions.workspace = true
-prayer-scheduler.workspace = true
 spacemolt-lib-rs = { path = "../spacemolt-lib-rs" }
 axum.workspace = true
 tokio = { workspace = true, features = ["signal"] }

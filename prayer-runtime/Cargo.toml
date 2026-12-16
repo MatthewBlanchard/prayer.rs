@@ -22,5 +22,4 @@ parking_lot.workspace = true
 chrono.workspace = true
 prayer-actions.workspace = true
 prayer-state.workspace = true
-prayer-scheduler.workspace = true
 spacemolt-lib-rs = { path = "../spacemolt-lib-rs" }
