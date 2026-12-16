@@ -1,89 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  queueFacts,
-  readHistory,
-  historyBetween,
-  stoppedFailure,
-} from "../dist/src/index.js";
+import { queueFacts, readHistory, historyBetween, stoppedFailure } from "../dist/src/index.js";
 
 test("absence of busy flags is weaker than confirmed idle", () => {
-  const scheduler = {
-    halted: false,
-    runningAction: false,
-    pendingActions: 0,
-  };
+  const scheduler = { halted: false, runningAction: false, pendingActions: 0 };
   assert.equal(queueFacts({ scheduler }).idle, true);
   for (const key of Object.keys(scheduler)) {
-    const partial = { ...scheduler };
-    delete partial[key];
+    const partial = { ...scheduler }; delete partial[key];
     assert.equal(queueFacts({ scheduler: partial }).confirmedIdle, false);
   }
-  assert.equal(
-    queueFacts({ scheduler: { ...scheduler, owner: {} } }).occupied,
-    true,
-  );
+  assert.equal(queueFacts({ scheduler: { ...scheduler, owner: {} } }).occupied, true);
 });
 
 test("time boundaries include ties but not overlapping, missing or reversed pages", async () => {
   const row = (id, t) => ({ id, created_at: new Date(t).toISOString() });
-  const pages = [
-    [row(4, 200), row(3, 100)],
-    [row(2, 100), row(1, 50)],
-  ];
+  const pages = [[row(4, 200), row(3, 100)], [row(2, 100), row(1, 50)]];
   const read = async (i) => ({ entries: pages[i - 1], has_more: true });
-  assert.deepEqual(
-    (await historyBetween(read, 100, 200, 2)).map((x) => x.id),
-    [4, 3, 2],
-  );
+  assert.deepEqual((await historyBetween(read, 100, 200, 2)).map((x) => x.id), [4, 3, 2]);
   assert.equal(await historyBetween(read, 100, 200, 1), undefined);
-  for (const page of [
-    [],
-    [row(3, 100)],
-    [row(2, 101)],
-    [{ id: 1, created_at: "?" }],
-  ]) {
+  for (const page of [[], [row(3, 100)], [row(2, 101)], [{ id: 1, created_at: "?" }]]) {
     pages[1] = page;
     assert.equal(await historyBetween(read, 100, 200, 2), undefined);
   }
-  assert.equal(
-    await readHistory(async () => ({ entries: [1], has_more: false }), {
-      maxPages: 2,
-      complete: () => false,
-    }),
-    undefined,
-  );
-  const signal = AbortSignal.abort();
-  await assert.rejects(
-    readHistory(read, { maxPages: 2, signal, complete: () => false }),
-    { name: "AbortError" },
-  );
+  assert.equal(await readHistory(async () => ({ entries: [1], has_more: false }), { maxPages: 2, complete: () => false }), undefined);
+  await assert.rejects(readHistory(read, { maxPages: 2, signal: AbortSignal.abort(), complete: () => false }), { name: "AbortError" });
 });
 
 test("failure evidence rejects ambiguous progress and interrupted writes", () => {
-  const failed = {
-    botId: "b",
-    runId: "r",
-    status: "failed",
-    outcome: { status: "failed" },
-  };
+  const failed = { botId: "b", runId: "r", status: "failed", outcome: { status: "failed" } };
   assert.equal(stoppedFailure(failed, "b", "r"), true);
   assert.equal(stoppedFailure(failed, "b", "x"), false);
-  for (const patch of [
-    { nativeSuccess: true },
-    { reason: "unknown_effect" },
-    { disposition: "reconcile" },
-  ])
-    assert.equal(
-      stoppedFailure(
-        {
-          ...failed,
-          progress: { reason: "refused", disposition: "stop", ...patch },
-        },
-        "b",
-        "r",
-      ),
-      false,
-    );
+  for (const patch of [{ nativeSuccess: true }, { reason: "unknown_effect" }, { disposition: "reconcile" }])
+    assert.equal(stoppedFailure({ ...failed, progress: { reason: "refused", disposition: "stop", ...patch } }, "b", "r"), false);
 });
-

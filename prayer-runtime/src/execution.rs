@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use crate::read_context::ExecutionReadContext;
 
-/// One authoritative projection shared by HTTP, UI, and MCP/VFS surfaces.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionSnapshot {
     pub scheduler: prayer_scheduler::SchedulerSnapshot,
@@ -15,75 +14,47 @@ pub struct ExecutionSnapshot {
     pub active_continuation: Option<Value>,
 }
 
-/// A complete item query stopped this step before any order was submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum LocalBuyStop {
-    EmptyBook,
-    NoMatchingAsk,
-}
+pub enum LocalBuyStop { EmptyBook, NoMatchingAsk }
 
-/// Current persisted execution-run schema.
 pub const EXECUTION_RUN_SCHEMA_VERSION: u32 = 2;
 
-/// Scheduler state and producer state are persisted independently so restore
-/// never needs to infer queue lifecycle from source frames.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedExecutionRun {
     pub schema_version: u32,
     pub scheduler: SchedulerCheckpoint,
     pub producer: PersistedProducer,
-    #[serde(default)]
-    pub active_continuation: Option<ContinuationEnvelope>,
-    #[serde(default)]
-    pub action_run: Option<PersistedActionRun>,
+    #[serde(default)] pub active_continuation: Option<ContinuationEnvelope>,
+    #[serde(default)] pub action_run: Option<PersistedActionRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedActionRun {
     pub run_id: RunId,
     pub actions: Vec<prayer_actions::ActionEnvelope>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_buy_stop: Option<LocalBuyStop>,
-    /// Write-ahead fence for a non-replayable facility enqueue.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub facility_dispatch: Option<FacilityDispatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub local_buy_stop: Option<LocalBuyStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub facility_dispatch: Option<FacilityDispatch>,
     pub outcome: Option<ActionBatchOutcome>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum FacilityDispatch {
-    Pending,
-    Started,
-}
+pub enum FacilityDispatch { Pending, Started }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ActionBatchOutcome {
-    Queued {
-        receipt: Box<spacemolt_lib_rs::schema::CraftJobResponse>,
-    },
+    Queued { receipt: Box<spacemolt_lib_rs::schema::CraftJobResponse> },
     Succeeded,
-    Failed {
-        action_index: usize,
-        message: String,
-    },
-    Cancelled {
-        reason: String,
-    },
-    Halted {
-        reason: String,
-    },
+    Failed { action_index: usize, message: String },
+    Cancelled { reason: String },
+    Halted { reason: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "checkpoint", rename_all = "snake_case")]
-pub enum PersistedProducer {
-    Idle,
-    Controller(ControllerCheckpoint),
-    Manual(ManualRunCheckpoint),
-}
+pub enum PersistedProducer { Idle, Controller(ControllerCheckpoint), Manual(ManualRunCheckpoint) }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ControllerCheckpoint {
@@ -101,31 +72,18 @@ pub struct ManualRunCheckpoint {
     pub claim: Option<QueueClaim>,
 }
 
-/// Read-only inputs available when a durable workflow chooses its next work.
 pub struct ControllerContext<'a> {
     pub state: ExecutionReadContext<'a>,
     pub last_completed_action: Option<&'a prayer_scheduler::CompletedAction>,
 }
 
-/// Source-independent result returned by any normal-lane producer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", content = "value", rename_all = "snake_case")]
-pub enum ProducerDecision {
-    Enqueue(Vec<Action>),
-    WaitForChange,
-    Complete,
-    Halt(String),
-}
+pub enum ProducerDecision { Enqueue(Vec<Action>), WaitForChange, Complete, Halt(String) }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ProducerSnapshot {
-    Idle,
-    Manual {
-        run_id: RunId,
-    },
-    Controller(ControllerStatus),
-}
+pub enum ProducerSnapshot { Idle, Manual { run_id: RunId }, Controller(ControllerStatus) }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControllerStatus {
@@ -138,20 +96,13 @@ pub struct ControllerStatus {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ControllerError {
-    #[error("controller state is invalid: {0}")]
-    InvalidState(String),
-    #[error("controller cannot continue: {0}")]
-    CannotContinue(String),
+    #[error("controller state is invalid: {0}")] InvalidState(String),
+    #[error("controller cannot continue: {0}")] CannotContinue(String),
 }
 
-/// A typed, checkpointable producer. Implementations decide workflows but do
-/// not execute I/O and do not mutate the scheduler directly.
 pub trait WorkflowController: Send {
     fn kind(&self) -> &'static str;
-    fn decide(
-        &mut self,
-        context: &ControllerContext<'_>,
-    ) -> Result<ProducerDecision, ControllerError>;
+    fn decide(&mut self, context: &ControllerContext<'_>) -> Result<ProducerDecision, ControllerError>;
     fn snapshot(&self) -> ControllerStatus;
     fn checkpoint(&self) -> Result<ControllerCheckpoint, ControllerError>;
 }
@@ -165,49 +116,22 @@ mod tests {
 
     fn submit_wait_action(engine: &mut RuntimeEngine, ticks: u64) {
         let run_id = RunId("checkpoint-wait".into());
-        let claim = engine
-            .try_acquire_action_run(run_id.clone())
-            .expect("claim");
-        engine
-            .submit_action_batch(
-                &claim,
-                vec![ActionEnvelope::new(
-                    "checkpoint-wait",
-                    Action::Wait { ticks },
-                    ActionOrigin::Manual { run_id },
-                )],
-            )
-            .expect("submit wait action");
+        let claim = engine.try_acquire_action_run(run_id.clone()).expect("claim");
+        engine.submit_action_batch(&claim, vec![ActionEnvelope::new("checkpoint-wait", Action::Wait { ticks }, ActionOrigin::Manual { run_id })]).expect("submit wait action");
     }
 
     #[test]
     fn execution_envelope_round_trips_without_reparsing_source() {
         let mut scheduler = Scheduler::new();
-        let claim = scheduler
-            .claim(QueueOwner::Manual {
-                run_id: "request-7".into(),
-            })
-            .expect("claim");
+        let claim = scheduler.claim(QueueOwner::Manual { run_id: "request-7".into() }).expect("claim");
         let run = PersistedExecutionRun {
             schema_version: EXECUTION_RUN_SCHEMA_VERSION,
             scheduler: scheduler.checkpoint(),
-            producer: PersistedProducer::Manual(ManualRunCheckpoint {
-                schema_version: 1,
-                run_id: "request-7".into(),
-                claim: Some(claim),
-            }),
+            producer: PersistedProducer::Manual(ManualRunCheckpoint { schema_version: 1, run_id: "request-7".into(), claim: Some(claim) }),
             active_continuation: None,
-            action_run: Some(PersistedActionRun {
-                run_id: "request-7".into(),
-                actions: Vec::new(),
-                local_buy_stop: None,
-                facility_dispatch: None,
-                outcome: None,
-            }),
+            action_run: Some(PersistedActionRun { run_id: "request-7".into(), actions: Vec::new(), local_buy_stop: None, facility_dispatch: None, outcome: None }),
         };
-
-        let json = serde_json::to_string(&run).expect("serialize");
-        let restored: PersistedExecutionRun = serde_json::from_str(&json).expect("restore");
+        let restored: PersistedExecutionRun = serde_json::from_str(&serde_json::to_string(&run).expect("serialize")).expect("restore");
         assert_eq!(restored.schema_version, EXECUTION_RUN_SCHEMA_VERSION);
         assert!(matches!(restored.producer, PersistedProducer::Manual(_)));
     }
@@ -216,28 +140,13 @@ mod tests {
     fn runtime_execution_checkpoint_restores_scheduler_and_continuation_atomically() {
         let mut engine = RuntimeEngine::new();
         submit_wait_action(&mut engine, 3);
-        let command = engine
-            .decide_next(ExecutionReadContext::default())
-            .expect("decide")
-            .expect("command");
-        engine.execute_result(
-            &command,
-            EngineExecutionResult {
-                result_message: Some("waiting".into()),
-                completed: false,
-                halt_script: false,
-            },
-            ExecutionReadContext::default(),
-        );
-        let expected_scheduler = engine.scheduler_snapshot();
-        let expected_continuation = engine.active_command_state();
+        let command = engine.decide_next(ExecutionReadContext::default()).expect("decide").expect("command");
+        engine.execute_result(&command, EngineExecutionResult { result_message: Some("waiting".into()), completed: false, halt_script: false }, ExecutionReadContext::default());
+        let (expected_scheduler, expected_continuation) = (engine.scheduler_snapshot(), engine.active_command_state());
         let checkpoint = engine.execution_checkpoint().expect("checkpoint");
 
         let mut restored = RuntimeEngine::new();
-        restored
-            .restore_execution_checkpoint(checkpoint)
-            .expect("restore");
-
+        restored.restore_execution_checkpoint(checkpoint).expect("restore");
         assert_eq!(restored.scheduler_snapshot(), expected_scheduler);
         assert_eq!(restored.active_command_state(), expected_continuation);
     }

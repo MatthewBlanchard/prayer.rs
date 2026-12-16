@@ -1,4 +1,4 @@
-"""Long-lived high-level Prayer client."""
+"""High-level async Prayer client."""
 
 from __future__ import annotations
 
@@ -18,19 +18,15 @@ from .transport import RequestOptions, Transport, _wire
 
 T = TypeVar("T", bound=Mapping[str, Any])
 StatusCallback = Callable[[T], None | Awaitable[None]]
-
-
 R = TypeVar("R")
 
 
 async def _recover(read: Callable[[], Awaitable[R]], *, follow: bool = False) -> R:
     attempt = 0
     while True:
-        try:
-            return await read()
+        try: return await read()
         except (PrayerConnectionError, PrayerApiError) as error:
-            if (attempt == 5 and not follow) or (isinstance(error, PrayerApiError) and not error.retryable):
-                raise
+            if (attempt == 5 and not follow) or (isinstance(error, PrayerApiError) and not error.retryable): raise
             hint = (error.retry_after_ms or 0) if isinstance(error, PrayerApiError) else 0
             await asyncio.sleep(max(hint / 1000, min(2, 0.1 * 2**attempt)))
             attempt = min(5, attempt + 1)
@@ -38,21 +34,16 @@ async def _recover(read: Callable[[], Awaitable[R]], *, follow: bool = False) ->
 
 class Prayer:
     def __init__(self, transport: Transport) -> None:
-        self._transport = transport
-        self.advanced = Advanced(PrayerApi(transport))
+        self._transport, self.advanced = transport, Advanced(PrayerApi(transport))
         self.meta: Meta | None = None
         self._state_cache: Mapping[str, Any] | None = None
         self._state_lock = asyncio.Lock()
 
     @classmethod
-    async def connect(cls, base_url: str, *, token: str | None = None,
-                      headers: Mapping[str, str] | None = None,
-                      timeout: float | httpx.Timeout = 30.0,
-                      client: httpx.AsyncClient | None = None,
-                      startup_timeout: float = 120.0,
-                      close_client: bool | None = None) -> Prayer:
-        prayer = cls(Transport(base_url, token=token, headers=headers, timeout=timeout,
-                               client=client, close_client=close_client))
+    async def connect(cls, base_url: str, *, token: str | None = None, headers: Mapping[str, str] | None = None,
+                      timeout: float | httpx.Timeout = 30.0, client: httpx.AsyncClient | None = None,
+                      startup_timeout: float = 120.0, close_client: bool | None = None) -> Prayer:
+        prayer = cls(Transport(base_url, token=token, headers=headers, timeout=timeout, client=client, close_client=close_client))
         try:
             try:
                 async with asyncio.timeout(startup_timeout):
@@ -64,13 +55,11 @@ class Prayer:
                 raise PrayerCompatibilityError(f"Unsupported Prayer API {prayer.meta.api_version}")
             return prayer
         except BaseException:
-            await prayer.aclose()
-            raise
+            await prayer.aclose(); raise
 
     async def __aenter__(self) -> Prayer: return self
     async def __aexit__(self, *_: object) -> None: await self.aclose()
     async def aclose(self) -> None: await self._transport.aclose()
-
     async def readiness(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
         return _freeze(await self._transport.request("GET", "ready", options=options))
 
@@ -78,10 +67,8 @@ class Prayer:
         delay = 0.25
         while True:
             bot = await _recover(lambda: self.bot(selector, options=options))
-            if bot.summary["connection"] == "connected":
-                return bot
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 5)
+            if bot.summary["connection"] == "connected": return bot
+            await asyncio.sleep(delay); delay = min(delay * 2, 5)
 
     async def bots(self, *, options: RequestOptions | None = None) -> tuple[Mapping[str, Any], ...]:
         raw = await self.advanced.api.list_bots(options=options)
@@ -96,24 +83,20 @@ class Prayer:
         *, options: RequestOptions | None = None,
     ) -> Mapping[str, Any]:
         """Read a single item from the existing owner without updating state or retrying."""
-        raw = await self.advanced.api.get_watched_market_book({
-            "poiId": poi_id, "baseId": base_id, "itemId": item_id, "eligibleBotIds": eligible_bot_ids,
-        }, options=options)
-        return _freeze(raw)
+        return _freeze(await self.advanced.api.get_watched_market_book(
+            {"poiId": poi_id, "baseId": base_id, "itemId": item_id, "eligibleBotIds": eligible_bot_ids}, options=options))
 
-    async def routes(self, routes: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
-                     *, safe: bool = True, options: RequestOptions | None = None) -> tuple[Any, ...]:
+    async def routes(self, routes: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...], *, safe: bool = True,
+                     options: RequestOptions | None = None) -> tuple[Any, ...]:
         raw = await self.advanced.api.select_routes({"routes": list(routes), "safe": safe}, options=options)
         return tuple(_freeze(item) if item is not None else None for item in raw["routes"])
 
-    async def route(self, from_: str, to: str, *, safe: bool = True,
-                    options: RequestOptions | None = None) -> Any:
+    async def route(self, from_: str, to: str, *, safe: bool = True, options: RequestOptions | None = None) -> Any:
         values = await self.routes(({"from": from_, "to": to},), safe=safe, options=options)
         return values[0] if values else None
 
     async def fleet_fuel(self, *, options: RequestOptions | None = None) -> tuple[Any, ...]:
-        raw = await self.advanced.api.get_fleet_fuel(options=options)
-        return tuple(_freeze(item) for item in raw)
+        return tuple(_freeze(item) for item in await self.advanced.api.get_fleet_fuel(options=options))
 
     async def quote_fuel_routes(self, pilot: str, lanes: list[Mapping[str, Any]] | tuple[Mapping[str, Any], ...],
                                 *, options: RequestOptions | None = None) -> tuple[Any, ...]:
@@ -128,10 +111,8 @@ class Prayer:
             try:
                 snapshot = _merge_state(self._state_cache, response)
             except PrayerCompatibilityError:
-                if not response.get("world", {}).get("stationMarketDelta"):
-                    raise
-                recovered = await self.advanced.api.get_state(options=options)
-                snapshot = _merge_state(None, recovered)
+                if not response.get("world", {}).get("stationMarketDelta"): raise
+                snapshot = _merge_state(None, await self.advanced.api.get_state(options=options))
             self._state_cache = _freeze(snapshot)
             return self._state_cache
 
@@ -143,20 +124,15 @@ class Advanced:
 
 class Bot:
     def __init__(self, prayer: Prayer, summary: Mapping[str, Any]) -> None:
-        self._prayer = prayer
-        self.summary = summary
+        self._prayer, self.summary = prayer, summary
 
     @property
     def id(self) -> str: return str(self.summary.get("botId", self.summary.get("bot_id")))
 
     async def state(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        fleet = (await self._prayer.state(options=options))["fleet"]
-        bots = fleet["bots"]
-        entry = bots.get(self.id)
-        if entry is None:
-            entry = next((item for item in bots.values() if item.get("id") == self.id), None)
-        if entry is None:
-            raise PrayerCompatibilityError(f"Bot {self.id} is missing from the aggregate state snapshot")
+        bots = (await self._prayer.state(options=options))["fleet"]["bots"]
+        entry = bots.get(self.id) or next((item for item in bots.values() if item.get("id") == self.id), None)
+        if entry is None: raise PrayerCompatibilityError(f"Bot {self.id} is missing from the aggregate state snapshot")
         return entry
 
     async def queue(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
@@ -166,60 +142,50 @@ class Bot:
     async def halt(self, reason: str | None = None, *, options: RequestOptions | None = None) -> None:
         await self._prayer.advanced.api.halt_bot(self.id, {"reason": reason} if reason else None, options=options)
 
-    async def start_actions(self, actions: Action | list[Action] | tuple[Action, ...], *,
-                            options: RequestOptions | None = None) -> ActionRun:
+    async def start_actions(self, actions: Action | list[Action] | tuple[Action, ...], *, options: RequestOptions | None = None) -> ActionRun:
         items = list(actions) if isinstance(actions, (list, tuple)) else [actions]
-        body = {"actions": _wire(items)}
-        raw = await _recover(lambda: self._prayer.advanced.api.start_action_run(
-            self.id, body, options=options))
+        raw = await _recover(lambda: self._prayer.advanced.api.start_action_run(self.id, {"actions": _wire(items)}, options=options))
         return ActionRun(self._prayer.advanced.api, _freeze(raw))
 
     start = start_actions
 
     async def action_run(self, run_id: str, *, options: RequestOptions | None = None) -> ActionRun:
-        raw = await _recover(lambda: self._prayer.advanced.api.get_action_run(self.id, run_id, options=options))
-        return ActionRun(self._prayer.advanced.api, _freeze(raw))
+        return ActionRun(self._prayer.advanced.api, _freeze(await _recover(lambda: self._prayer.advanced.api.get_action_run(self.id, run_id, options=options))))
 
-    async def execute(self, actions: Action | list[Action] | tuple[Action, ...], *,
-                      poll_interval: float = 0.25,
+    async def execute(self, actions: Action | list[Action] | tuple[Action, ...], *, poll_interval: float = 0.25,
                       options: RequestOptions | None = None) -> Mapping[str, Any]:
-        run = await self.start_actions(actions, options=options)
-        return await run.wait(poll_interval=poll_interval, options=options)
+        return await (await self.start_actions(actions, options=options)).wait(poll_interval=poll_interval, options=options)
 
 
 class Run(Generic[T]):
     def __init__(self, api: PrayerApi, snapshot: T) -> None:
-        self._api = api
-        self._current = snapshot
+        self._api, self._current = api, snapshot
     @property
     def id(self) -> str: return str(self._current.get("runId", self._current.get("run_id")))
     @property
     def snapshot(self) -> T: return self._current
     @property
-    def progress(self) -> Mapping[str, Any] | None:
-        return self._current.get("progress")
+    def progress(self) -> Mapping[str, Any] | None: return self._current.get("progress")
     @property
     def is_terminal(self) -> bool: return self._current["status"] != "running"
     @property
     def succeeded(self) -> bool: return self._current["status"] == "succeeded"
     @property
     def cancellation_kind(self) -> str | None:
-        status = self._current["status"]
-        return status if status in {"cancelled", "halted"} else None
+        return self._current["status"] if self._current["status"] in {"cancelled", "halted"} else None
     @property
     def error_message(self) -> str | None:
         if self._current["status"] in {"running", "succeeded"}: return None
         outcome = self._current.get("outcome", {})
         return outcome.get("message", outcome.get("reason"))
+
     async def wait(self, *, poll_interval: float = 0.25, on_status: StatusCallback[T] | None = None,
                    options: RequestOptions | None = None, follow_recovery: bool = False) -> T:
-        previous = None
-        checks = 0
+        previous, checks = None, 0
         while not self.is_terminal or ((self.progress or {}).get("disposition") == "reconcile" and (checks < 4 or (follow_recovery and (self.progress or {}).get("transfer")))):
-            interval = poll_interval
-            if (self.progress or {}).get("disposition") == "reconcile":
-                interval = min(15, 0.25 * 2**min(6, checks))
-                checks += 1
+            reconcile = (self.progress or {}).get("disposition") == "reconcile"
+            interval = min(15, 0.25 * 2**min(6, checks)) if reconcile else poll_interval
+            if reconcile: checks += 1
             await asyncio.sleep(interval)
             await _recover(lambda: self.status(options=options), follow=follow_recovery)
             revision = (self._current["status"], self._current.get("runVersion"), self.progress)
@@ -231,16 +197,13 @@ class Run(Generic[T]):
 
 
 class ActionRun(Run[Mapping[str, Any]]):
+    def _bot_id(self) -> Any: return self._current.get("botId", self._current.get("bot_id"))
     async def status(self, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        self._current = _freeze(await self._api.get_action_run(
-            self._current.get("botId", self._current.get("bot_id")), self.id, options=options))
+        self._current = _freeze(await self._api.get_action_run(self._bot_id(), self.id, options=options))
         return self._current
     async def cancel(self, reason: str | None = None, *, options: RequestOptions | None = None) -> Mapping[str, Any]:
-        self._current = _freeze(await self._api.cancel_action_run(
-            self._current.get("botId", self._current.get("bot_id")), self.id,
-            {"reason": reason} if reason else None, options=options))
+        self._current = _freeze(await self._api.cancel_action_run(self._bot_id(), self.id, {"reason": reason} if reason else None, options=options))
         return self._current
-
 
 
 def _freeze(value: Any) -> Any:
@@ -250,16 +213,16 @@ def _freeze(value: Any) -> Any:
 
 
 def _version_query(versions: Mapping[str, Any]) -> dict[str, Any]:
-    return {f"{name}_version": versions[name] for name in (
-        "fleet", "world", "map", "resources", "wildlife", "markets", "storage", "facilities",
-        "observations", "communications", "factions", "catalog") if name in versions}
+    return {f"{n}_version": versions[n] for n in (
+        "fleet", "world", "map", "resources", "wildlife", "markets", "storage",
+        "facilities", "observations", "communications", "factions", "catalog",
+    ) if n in versions}
 
 
 def _merge_state(previous: Mapping[str, Any] | None, response: Mapping[str, Any]) -> dict[str, Any]:
     fleet = response.get("fleet") or (previous and previous.get("fleet"))
     catalog = response.get("catalog") or (previous and previous.get("catalog"))
-    update = response.get("world")
-    prior_world = previous.get("world") if previous else None
+    update, prior_world = response.get("world"), (previous.get("world") if previous else None)
     world = dict(prior_world or {})
     if update:
         world.update({k: v for k, v in update.items() if k != "stationMarketDelta" and v is not None})
@@ -267,11 +230,9 @@ def _merge_state(previous: Mapping[str, Any] | None, response: Mapping[str, Any]
         if delta and update.get("stationMarkets") is None:
             if not prior_world:
                 raise PrayerCompatibilityError("Prayer API returned a market delta without a cached base snapshot")
-            prior_version = previous["versions"].get("markets")
-            if delta["baseVersion"] != prior_version:
+            if delta["baseVersion"] != previous["versions"].get("markets"):
                 raise PrayerCompatibilityError("Prayer API market delta base does not match cached markets")
-            markets = dict(prior_world["stationMarkets"])
-            markets.update(delta.get("upsert", {}))
+            markets = {**prior_world["stationMarkets"], **delta.get("upsert", {})}
             for station in delta.get("remove", ()): markets.pop(station, None)
             world["stationMarkets"] = markets
     if fleet is None or not world or catalog is None:

@@ -1,22 +1,12 @@
 //! Explicit read capabilities supplied to one runtime command step.
 
-use std::{
-    collections::{BTreeSet, HashMap},
-    sync::Arc,
-};
+use std::{collections::{BTreeSet, HashMap}, sync::{Arc, LazyLock}};
+use crate::{BotState, CatalogData, FactionGarageInfo, GalaxyData, MarketData, PassengerState, SalvageData};
 
-use crate::{
-    BotState, CatalogData, FactionGarageInfo, GalaxyData, MarketData, PassengerState, SalvageData,
-};
-
-/// Actor-selected, immutable lens over canonical shared world state.
 #[derive(Debug, Clone, Default)]
 pub struct WorldReadState {
     pub nearest_station: Option<String>,
     pub storage: Arc<HashMap<String, HashMap<String, i64>>>,
-    /// Faction storage at the actor's current POI. `None` means no faction
-    /// storage is known to exist there; `Some(empty)` means it exists but is
-    /// empty.
     pub faction_storage: Option<Arc<HashMap<String, i64>>>,
     pub faction_garage: FactionGarageInfo,
     pub catalog: Arc<CatalogData>,
@@ -33,7 +23,6 @@ pub struct WorldReadState {
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionRuntimeState {}
 
-/// Borrowed inputs for action orchestration and focused planners.
 #[derive(Clone, Copy)]
 pub struct ExecutionReadContext<'a> {
     pub bot: &'a BotState,
@@ -43,30 +32,32 @@ pub struct ExecutionReadContext<'a> {
 
 impl Default for ExecutionReadContext<'static> {
     fn default() -> Self {
-        static BOT: std::sync::LazyLock<BotState> = std::sync::LazyLock::new(BotState::default);
-        static WORLD: std::sync::LazyLock<WorldReadState> =
-            std::sync::LazyLock::new(WorldReadState::default);
-        static RUNTIME: std::sync::LazyLock<ExecutionRuntimeState> =
-            std::sync::LazyLock::new(ExecutionRuntimeState::default);
-        Self {
-            bot: &BOT,
-            world: &WORLD,
-            runtime: &RUNTIME,
-        }
+        static BOT: LazyLock<BotState> = LazyLock::new(BotState::default);
+        static WORLD: LazyLock<WorldReadState> = LazyLock::new(WorldReadState::default);
+        static RUNTIME: LazyLock<ExecutionRuntimeState> = LazyLock::new(ExecutionRuntimeState::default);
+        Self { bot: &BOT, world: &WORLD, runtime: &RUNTIME }
+    }
+}
+
+pub(crate) fn merge_passengers(bot: &crate::state::ActorPassengerState, station: &PassengerState) -> PassengerState {
+    PassengerState {
+        aboard_count: bot.aboard_count,
+        economy_berths: bot.economy_berths,
+        economy_berths_raw: bot.economy_berths_raw.clone(),
+        business_berths: bot.business_berths,
+        business_berths_raw: bot.business_berths_raw.clone(),
+        first_berths: bot.first_berths,
+        first_berths_raw: bot.first_berths_raw.clone(),
+        aboard: Arc::clone(&bot.aboard),
+        station: station.station.clone(),
+        waiting_count: station.waiting_count,
+        waiting: Arc::clone(&station.waiting),
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RuntimeCapability {
-    Actor,
-    Navigation,
-    Inventory,
-    Market,
-    Nearby,
-    Facility,
-}
+pub enum RuntimeCapability { Actor, Navigation, Inventory, Market, Nearby, Facility }
 
-/// Focused immutable inputs for one planner step.
 pub struct RuntimeReadContext {
     state: PlanningState,
     capabilities: BTreeSet<RuntimeCapability>,
@@ -104,90 +95,59 @@ pub(crate) struct PlanningState {
 }
 
 impl PlanningState {
-    pub(crate) fn from_context(context: ExecutionReadContext<'_>) -> Self {
+    pub(crate) fn from_context(c: ExecutionReadContext<'_>) -> Self {
         Self {
-            system: context.bot.location.system_id.clone(),
-            current_poi: context.bot.location.poi_id.clone(),
-            nearest_station: context.world.nearest_station.clone(),
-            home_poi: context.bot.player.home_poi.clone(),
-            home_base: context.bot.player.home_base.clone(),
-            docked: context.bot.location.docked_at.is_some(),
-            in_transit: context.bot.location.in_transit.unwrap_or(false),
-            transit_type: context.bot.location.transit_type.clone(),
-            transit_dest_system: context.bot.location.transit_dest_system_id.clone(),
-            transit_dest_poi: context.bot.location.transit_dest_poi_id.clone(),
-            tank_capacity: context.bot.max_fuel,
-            tank: context.bot.fuel,
-            jump_burn: crate::navigation::fuel::estimated_burn(context.bot, &context.world.catalog),
-            fuel_pct: context.bot.fuel_pct,
-            cargo_pct: context.bot.cargo_pct,
-            cargo_used: context.bot.cargo_used,
-            cargo_capacity: context.bot.cargo_capacity,
-            cargo: Arc::clone(&context.bot.cargo),
-            storage: Arc::clone(&context.world.storage),
-            faction_storage: context.world.faction_storage.clone().unwrap_or_default(),
-            catalog: Arc::clone(&context.world.catalog),
-            galaxy: Arc::clone(&context.world.galaxy),
-            market: Arc::clone(&context.world.market),
-            own_buy_orders: Arc::clone(&context.bot.own_buy_orders),
-            own_sell_orders: Arc::clone(&context.bot.own_sell_orders),
-            passengers: PassengerState {
-                aboard_count: context.bot.passengers.aboard_count,
-                economy_berths: context.bot.passengers.economy_berths,
-                economy_berths_raw: context.bot.passengers.economy_berths_raw.clone(),
-                business_berths: context.bot.passengers.business_berths,
-                business_berths_raw: context.bot.passengers.business_berths_raw.clone(),
-                first_berths: context.bot.passengers.first_berths,
-                first_berths_raw: context.bot.passengers.first_berths_raw.clone(),
-                aboard: Arc::clone(&context.bot.passengers.aboard),
-                station: context.world.station_passengers.station.clone(),
-                waiting_count: context.world.station_passengers.waiting_count,
-                waiting: Arc::clone(&context.world.station_passengers.waiting),
-            },
-            salvage: Arc::clone(&context.world.salvage),
+            system: c.bot.location.system_id.clone(),
+            current_poi: c.bot.location.poi_id.clone(),
+            nearest_station: c.world.nearest_station.clone(),
+            home_poi: c.bot.player.home_poi.clone(),
+            home_base: c.bot.player.home_base.clone(),
+            docked: c.bot.location.docked_at.is_some(),
+            in_transit: c.bot.location.in_transit.unwrap_or(false),
+            transit_type: c.bot.location.transit_type.clone(),
+            transit_dest_system: c.bot.location.transit_dest_system_id.clone(),
+            transit_dest_poi: c.bot.location.transit_dest_poi_id.clone(),
+            tank_capacity: c.bot.max_fuel,
+            tank: c.bot.fuel,
+            jump_burn: crate::navigation::fuel::estimated_burn(c.bot, &c.world.catalog),
+            fuel_pct: c.bot.fuel_pct,
+            cargo_pct: c.bot.cargo_pct,
+            cargo_used: c.bot.cargo_used,
+            cargo_capacity: c.bot.cargo_capacity,
+            cargo: Arc::clone(&c.bot.cargo),
+            storage: Arc::clone(&c.world.storage),
+            faction_storage: c.world.faction_storage.clone().unwrap_or_default(),
+            catalog: Arc::clone(&c.world.catalog),
+            galaxy: Arc::clone(&c.world.galaxy),
+            market: Arc::clone(&c.world.market),
+            own_buy_orders: Arc::clone(&c.bot.own_buy_orders),
+            own_sell_orders: Arc::clone(&c.bot.own_sell_orders),
+            passengers: merge_passengers(&c.bot.passengers, &c.world.station_passengers),
+            salvage: Arc::clone(&c.world.salvage),
         }
     }
 
     pub(crate) fn item_cargo_size(&self, item_id: &str) -> i64 {
-        self.catalog
-            .items
-            .get(item_id)
-            .and_then(spacemolt_lib_rs::schema::CatalogDumpItemsItem::cargo_size)
-            .filter(|size| *size > 0)
-            .unwrap_or(1)
+        self.catalog.items.get(item_id).and_then(spacemolt_lib_rs::schema::CatalogDumpItemsItem::cargo_size).filter(|s| *s > 0).unwrap_or(1)
     }
+
     pub(crate) fn storage_at_current_location(&self) -> Option<&HashMap<String, i64>> {
-        self.current_poi
-            .as_deref()
-            .and_then(|poi| self.storage.get(poi))
+        self.current_poi.as_deref().and_then(|poi| self.storage.get(poi))
     }
 }
 
 impl RuntimeReadContext {
     pub fn from_execution(context: ExecutionReadContext<'_>, action: &str) -> Self {
-        let capabilities = capabilities_for_action(action).into_iter().collect();
-        Self {
-            state: PlanningState::from_context(context),
-            capabilities,
-        }
+        Self { state: PlanningState::from_context(context), capabilities: capabilities_for_action(action).into_iter().collect() }
     }
 
     #[cfg(test)]
     pub(crate) fn for_command(state: &PlanningState, action: &str) -> Self {
-        let capabilities = capabilities_for_action(action).into_iter().collect();
-        Self {
-            state: state.clone(),
-            capabilities,
-        }
+        Self { state: state.clone(), capabilities: capabilities_for_action(action).into_iter().collect() }
     }
 
-    pub fn capabilities(&self) -> &BTreeSet<RuntimeCapability> {
-        &self.capabilities
-    }
-
-    pub(crate) fn planning_state(&self) -> &PlanningState {
-        &self.state
-    }
+    pub fn capabilities(&self) -> &BTreeSet<RuntimeCapability> { &self.capabilities }
+    pub(crate) fn planning_state(&self) -> &PlanningState { &self.state }
 }
 
 pub fn capabilities_for_action(action: &str) -> Vec<RuntimeCapability> {
@@ -208,17 +168,7 @@ mod tests {
 
     #[test]
     fn commands_declare_focused_capabilities() {
-        assert_eq!(
-            capabilities_for_action("buy"),
-            vec![
-                RuntimeCapability::Actor,
-                RuntimeCapability::Inventory,
-                RuntimeCapability::Market
-            ]
-        );
-        assert_eq!(
-            capabilities_for_action("go"),
-            vec![RuntimeCapability::Actor, RuntimeCapability::Navigation]
-        );
+        assert_eq!(capabilities_for_action("buy"), vec![RuntimeCapability::Actor, RuntimeCapability::Inventory, RuntimeCapability::Market]);
+        assert_eq!(capabilities_for_action("go"), vec![RuntimeCapability::Actor, RuntimeCapability::Navigation]);
     }
 }

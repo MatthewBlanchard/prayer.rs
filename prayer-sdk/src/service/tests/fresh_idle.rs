@@ -1,9 +1,10 @@
 use super::*;
 use crate::FreshError;
-use serde_json::json;
+
 fn sample() -> Value {
     serde_json::from_str(include_str!("idle-status.json")).unwrap()
 }
+
 async fn setup() -> (Arc<RuntimeService>, Uuid, TestSocket) {
     let s = Arc::new(RuntimeService::new());
     let id = s.create_session();
@@ -20,58 +21,34 @@ async fn setup() -> (Arc<RuntimeService>, Uuid, TestSocket) {
     }
     (s, id, socket)
 }
+
 async fn answer(socket: &TestSocket, reply: Value) {
-    let request = socket.wait_for_action("get_status").await;
-    socket.server_send(RawFrame {
-        kind: "result".into(),
-        request_id: request.request_id,
-        payload: Some(json!({"result":"ok","structuredContent":reply})),
-    });
+    let req = socket.wait_for_action("get_status").await;
+    socket.send_ok(req.request_id, reply);
 }
+
 #[tokio::test]
 async fn fresh_idle_merges_waiters_and_publishes_exact_version() {
     let (s, id, socket) = setup().await;
     let mut value = sample();
     value["ship"]["fuel"] = 12.into();
     value["player"]["credits"] = 77.into();
-    let (a, b, ()) = tokio::join!(
-        s.fresh_idle(id, "pilot"),
-        s.fresh_idle(id, "pilot"),
-        answer(&socket, value)
-    );
-    let a = a.unwrap();
-    let b = b.unwrap();
+    let (a, b, ()) = tokio::join!(s.fresh_idle(id, "pilot"), s.fresh_idle(id, "pilot"), answer(&socket, value));
+    let (a, b) = (a.unwrap(), b.unwrap());
     assert_eq!(a.state_version, b.state_version);
     let snapshot = s.state_snapshot().await;
     let pilot = &snapshot.fleet.bots[&prayer_state::BotId::from("pilot")];
-    assert_eq!(pilot.version, a.state_version);
-    assert_eq!(pilot.observed_at, Some(a.observed_at));
-    assert_eq!(pilot.state.fuel, 12);
-    assert_eq!(pilot.state.player.credits, Some(77));
-    assert_eq!(
-        pilot.projection.sections["cargo"].observed_at,
-        pilot.observed_at
-    );
-    assert_eq!(
-        s.fresh_idle(id, "pilot").await.unwrap_err(),
-        FreshError::Throttled
-    );
+    assert_eq!((pilot.version, pilot.observed_at, pilot.state.fuel, pilot.state.player.credits), (a.state_version, Some(a.observed_at), 12, Some(77)));
+    assert_eq!(pilot.projection.sections["cargo"].observed_at, pilot.observed_at);
+    assert_eq!(s.fresh_idle(id, "pilot").await.unwrap_err(), FreshError::Throttled);
     assert_eq!(socket.sent().len(), 1);
 }
+
 #[tokio::test]
 async fn fresh_idle_rejects_races_and_incomplete_status_without_stamp() {
     for case in [
-        "pilot",
-        "ship",
-        "queue",
-        "movement",
-        "missing",
-        "delta",
-        "replacement",
-        "version",
-        "wrong_balance",
-        "malformed_tick",
-        "expired_tick",
+        "pilot", "ship", "queue", "movement", "missing", "delta",
+        "replacement", "version", "wrong_balance", "malformed_tick", "expired_tick",
     ] {
         let (s, id, socket) = setup().await;
         let session = s.get_session(id).await.unwrap();
@@ -87,24 +64,13 @@ async fn fresh_idle_rejects_races_and_incomplete_status_without_stamp() {
                 "ship" => v["ship"]["id"] = "x".into(),
                 "queue" => v["queue"]["has_pending"] = true.into(),
                 "movement" => v["location"]["in_transit"] = true.into(),
-                "missing" => {
-                    v.as_object_mut().unwrap().remove("cargo");
-                }
+                "missing" => { v.as_object_mut().unwrap().remove("cargo"); }
                 "version" => session.lock().await.touch_state(),
                 "wrong_balance" => v["credits"] = json!(99),
                 "malformed_tick" => v["tick"] = json!("late"),
                 "expired_tick" => v["tick"] = json!(3),
-                "replacement" => {
-                    session.lock().await.spacemolt_account =
-                        Some(seeded_test_account(sample()).await)
-                }
-                _ => socket.server_send(RawFrame {
-                    kind: "action_result".into(),
-                    request_id: None,
-                    payload: Some(
-                        json!({"command":"travel","result":{"ship":{"fuel":37,"id":"ship"}}}),
-                    ),
-                }),
+                "replacement" => session.lock().await.spacemolt_account = Some(seeded_test_account(sample()).await),
+                _ => socket.send_action_result(None, json!({"command": "travel", "result": {"ship": {"fuel": 37, "id": "ship"}}})),
             }
             answer(&socket, v).await;
         };
@@ -120,16 +86,14 @@ async fn fresh_idle_rejects_races_and_incomplete_status_without_stamp() {
         }
     }
 }
+
 #[tokio::test]
 async fn fresh_idle_timeout_throttles_even_after_late_reply() {
     let (s, id, socket) = setup().await;
     let before = s.bot_snapshot(id).await.unwrap();
     assert!(s.fresh_idle(id, "pilot").await.is_err());
     answer(&socket, sample()).await;
-    assert_eq!(
-        s.fresh_idle(id, "pilot").await.unwrap_err(),
-        FreshError::Throttled
-    );
+    assert_eq!(s.fresh_idle(id, "pilot").await.unwrap_err(), FreshError::Throttled);
     assert_eq!(s.bot_snapshot(id).await.unwrap().version, before.version);
     assert_eq!(socket.sent().len(), 1);
 }

@@ -4,32 +4,26 @@ export class PrayerApiError extends Error {
   disposition?: ErrorEnvelope["error"]["disposition"];
   readonly retryAfterMs?: number;
   constructor(public readonly status: number, public readonly code: string, message: string, public readonly retryable: boolean, public readonly details?: unknown, public readonly requestId?: string, options?: ErrorOptions) {
-    super(message, options); this.name = "PrayerApiError";
-    this.retryAfterMs = retryAfter(details);
+    super(message, options); this.name = new.target.name; this.retryAfterMs = retryAfter(details);
   }
   static from(status: number, body: ErrorEnvelope): PrayerApiError {
-    const error = this.classify(status, body);
-    error.disposition = body.error.disposition;
-    return error;
+    const error = this.classify(status, body); error.disposition = body.error.disposition; return error;
   }
   private static classify(status: number, body: ErrorEnvelope): PrayerApiError {
-    if (body.error.code === "lane_busy") return new LaneBusyError(status, body);
-    if (status === 400 || body.error.code === "validation" || body.error.code === "bad_request") return new PrayerValidationError(status, body);
+    const { code } = body.error;
+    if (code === "lane_busy") return new LaneBusyError(status, body);
+    if (status === 400 || code === "validation" || code === "bad_request") return new PrayerValidationError(status, body);
     if (status === 401 || status === 403) return new PrayerAuthenticationError(status, body);
-    if (status === 404 || body.error.code === "not_found") return new PrayerNotFoundError(status, body);
-    return new PrayerApiError(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId);
+    if (status === 404 || code === "not_found") return new PrayerNotFoundError(status, body);
+    return new PrayerApiError(status, code, body.error.message, body.error.retryable, body.error.details, body.requestId);
   }
 }
-export class LaneBusyError extends PrayerApiError {
-  constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); this.name = "LaneBusyError"; }
-}
-export class PrayerValidationError extends PrayerApiError { constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); this.name = "PrayerValidationError"; } }
-export class PrayerAuthenticationError extends PrayerApiError { constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); this.name = "PrayerAuthenticationError"; } }
-export class PrayerNotFoundError extends PrayerApiError { constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); this.name = "PrayerNotFoundError"; } }
-export class PrayerConnectionError extends Error { constructor(message: string, public readonly cause?: unknown) { super(message, { cause }); this.name = "PrayerConnectionError"; } }
-export class PrayerTimeoutError extends PrayerConnectionError {
-  constructor(public readonly timeoutMs: number, cause?: unknown) { super(`Prayer API request timed out after ${timeoutMs}ms`, cause); this.name = "PrayerTimeoutError"; }
-}
+export class LaneBusyError extends PrayerApiError { constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); } }
+export class PrayerValidationError extends PrayerApiError { constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); } }
+export class PrayerAuthenticationError extends PrayerApiError { constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); } }
+export class PrayerNotFoundError extends PrayerApiError { constructor(status: number, body: ErrorEnvelope) { super(status, body.error.code, body.error.message, body.error.retryable, body.error.details, body.requestId); } }
+export class PrayerConnectionError extends Error { constructor(message: string, public readonly cause?: unknown) { super(message, { cause }); this.name = new.target.name; } }
+export class PrayerTimeoutError extends PrayerConnectionError { constructor(public readonly timeoutMs: number, cause?: unknown) { super(`Prayer API request timed out after ${timeoutMs}ms`, cause); } }
 export class PrayerAbortError extends Error { constructor(public readonly cause?: unknown) { super("Prayer API request was aborted by the caller", { cause }); this.name = "PrayerAbortError"; } }
 export class PrayerCompatibilityError extends Error { constructor(message: string) { super(message); this.name = "PrayerCompatibilityError"; } }
 

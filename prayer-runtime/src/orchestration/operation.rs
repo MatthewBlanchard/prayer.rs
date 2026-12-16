@@ -1,9 +1,7 @@
 //! Public operation contract between the pure planner and its runtime host.
 
 use std::time::Duration;
-
 use serde_json::Value;
-
 use crate::engine::EngineExecutionResult;
 use crate::operation_failure::OperationFailure;
 
@@ -15,22 +13,10 @@ pub const TICK_PAUSE: Duration = Duration::from_secs(10);
 #[derive(Debug)]
 pub enum RuntimeOperation {
     FacilityJobAdd(prayer_actions::FacilityJobAddRequest),
-    SpaceMoltAction {
-        /// Generated SpaceMolt action key in `tool/action` form.
-        action: String,
-        payload: Option<Value>,
-    },
-    WaitTick {
-        message: String,
-        resume_after: Duration,
-    },
-    CompleteAfterWait {
-        message: String,
-        resume_after: Duration,
-    },
-    Complete {
-        result: EngineExecutionResult,
-    },
+    SpaceMoltAction { action: String, payload: Option<Value> },
+    WaitTick { message: String, resume_after: Duration },
+    CompleteAfterWait { message: String, resume_after: Duration },
+    Complete { result: EngineExecutionResult },
     RefreshState,
 }
 

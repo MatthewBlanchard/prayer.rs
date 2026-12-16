@@ -3,11 +3,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::PoiFacilitiesSnapshot;
 use crate::{
-    AgentSightingData, CatalogData, FactionGarageInfo, GalaxyData, SalvageData, StationMarketData,
+    AgentSightingData, CatalogData, ChatMessageData, FactionGarageInfo, FactionSnapshotData,
+    GalaxyData, PassengerState, PoiFacilitiesSnapshot, SalvageData, StationMarketData,
+    WildlifePoiSnapshotData,
 };
-use crate::{ChatMessageData, FactionSnapshotData, PassengerState, WildlifePoiSnapshotData};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FactionTreasuryInfo {
@@ -18,7 +18,7 @@ pub struct FactionTreasuryInfo {
 }
 
 /// Canonical shared state for the fleet.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorldState {
     #[serde(default)]
     pub knowledge_version: u64,
@@ -42,15 +42,12 @@ pub struct WorldState {
     pub faction_treasury_by_faction: HashMap<String, FactionTreasuryInfo>,
     #[serde(default)]
     pub facilities_by_poi: HashMap<String, PoiFacilitiesSnapshot>,
-    /// Last observed personally-owned facility response keyed by player id.
     #[serde(default)]
     pub owned_facilities_by_player: HashMap<String, spacemolt_lib_rs::schema::FacilityResponse>,
-    /// Last observed faction-owned facility response keyed by faction id.
     #[serde(default)]
     pub owned_facilities_by_faction: HashMap<String, spacemolt_lib_rs::schema::FacilityResponse>,
     #[serde(default)]
     pub agent_sightings: HashMap<String, AgentSightingData>,
-    /// Recent public chat history keyed by managed session id.
     #[serde(skip, default)]
     pub chat_messages_by_session: HashMap<String, Vec<ChatMessageData>>,
     #[serde(default)]
@@ -82,48 +79,10 @@ pub struct WorldLens<'a> {
 }
 
 impl<'a> WorldLens<'a> {
-    pub fn new(knowledge: &'a WorldState) -> Self {
-        Self { knowledge }
-    }
-
-    pub fn galaxy(&self) -> &'a GalaxyData {
-        &self.knowledge.galaxy
-    }
-
-    pub fn catalog(&self) -> &'a CatalogData {
-        &self.knowledge.catalog
-    }
-
-    pub fn knowledge(&self) -> &'a WorldState {
-        self.knowledge
-    }
-}
-
-impl Default for WorldState {
-    fn default() -> Self {
-        Self {
-            knowledge_version: 0,
-            catalog: Arc::default(),
-            galaxy: Arc::default(),
-            shipyard_listing_ids: Vec::new(),
-            station_markets: HashMap::new(),
-            station_passengers: HashMap::new(),
-            salvage_by_poi: HashMap::new(),
-            storage_by_player: HashMap::new(),
-            faction_storage_by_faction_poi: HashMap::new(),
-            faction_garage_by_faction: HashMap::new(),
-            faction_treasury_by_faction: HashMap::new(),
-            facilities_by_poi: HashMap::new(),
-            owned_facilities_by_player: HashMap::new(),
-            owned_facilities_by_faction: HashMap::new(),
-            agent_sightings: HashMap::new(),
-            chat_messages_by_session: HashMap::new(),
-            faction_by_session: HashMap::new(),
-            system_agents_by_system: HashMap::new(),
-            wildlife_by_poi: HashMap::new(),
-            managed_players: Vec::new(),
-        }
-    }
+    pub fn new(knowledge: &'a WorldState) -> Self { Self { knowledge } }
+    pub fn galaxy(&self) -> &'a GalaxyData { &self.knowledge.galaxy }
+    pub fn catalog(&self) -> &'a CatalogData { &self.knowledge.catalog }
+    pub fn knowledge(&self) -> &'a WorldState { self.knowledge }
 }
 
 #[cfg(test)]
@@ -133,8 +92,8 @@ mod tests {
     #[test]
     fn world_state_skips_ephemeral_fields_when_serialized() {
         let value = serde_json::to_value(WorldState::default()).expect("serialize knowledge");
-        assert!(value.get("craft_jobs").is_none());
-        assert!(value.get("station_markets").is_none());
-        assert!(value.get("map_fetched_at").is_none());
+        for key in ["craft_jobs", "station_markets", "map_fetched_at"] {
+            assert!(value.get(key).is_none(), "unexpected field {key}");
+        }
     }
 }
