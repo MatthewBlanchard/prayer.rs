@@ -374,6 +374,16 @@ struct CreateSession { label: Option<String> }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationResult { pub player_id: String, pub password: String }
 
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct HostBotSummary {
+    pub id: BotId,
+    pub username: Option<String>,
+    pub connection: prayer_state::BotConnectionState,
+    pub version: u64,
+    pub observed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[derive(Clone)]
 struct SdkSessionHandle { id: SessionId, service: Arc<RuntimeService> }
 
@@ -579,7 +589,7 @@ impl PrayerSdk {
 
     async fn bot_for_session(&self, id: SessionId) -> Result<BotHandle, SdkError> {
         let inner = SdkSessionHandle { id, service: Arc::clone(&self.service) };
-        Ok(BotHandle { bot_id: inner.state().await?.id, inner })
+        Ok(BotHandle { bot_id: self.service.bot_id_for_session(id.into_uuid()).await?, inner })
     }
 
     /// Lists all bots currently represented in the maintained fleet cache.
@@ -601,6 +611,13 @@ impl PrayerSdk {
         bots
     }
 
+    #[doc(hidden)]
+    pub async fn host_bot_summaries(&self) -> Vec<HostBotSummary> {
+        let mut bots = self.service.roster_summaries().await;
+        bots.sort_by(|a, b| a.id.cmp(&b.id));
+        bots
+    }
+
     /// Waits for active execution steps and pauses new steps until the guard drops.
     pub async fn pause_execution_steps(&self) -> impl Drop + '_ { self.service.step_gate.write().await }
 
@@ -612,6 +629,7 @@ impl PrayerSdk {
         let saved = self.service.persist_sessions("SDK shutdown").await;
         self.client.close_all();
         self.service.stop_background_workers().await;
+        self.service.flush_knowledge_persistence();
         saved?;
         self.shutdown_complete.store(true, Ordering::Release);
         Ok(())
@@ -647,6 +665,7 @@ impl PrayerSdk {
             let h = self.service.get_session(id).await?;
             let mut s = h.lock().await;
             s.bot_id = Some(bot_id.clone());
+            self.service.index_bot_id(id, &bot_id);
             s.has_state = true;
             s.bot_state_mut().player.username = Some(username.into());
         }
@@ -694,6 +713,10 @@ impl BotHandle {
     /// Returns the latest canonical cached bot snapshot without upstream I/O.
     pub async fn state(&self) -> Result<BotStateEntry, SdkError> { self.inner.state().await }
     #[doc(hidden)] pub async fn host_state(&self) -> Result<prayer_state::FleetEntry, SdkError> { self.inner.state().await }
+    #[doc(hidden)]
+    pub async fn host_summary(&self) -> Result<HostBotSummary, SdkError> {
+        self.inner.service.bot_summary_for_session(self.inner.id.into_uuid()).await
+    }
     pub async fn halt(&self, reason: Option<String>) -> Result<(), SdkError> { self.inner.halt(reason).await }
 
     pub async fn start_actions(&self, actions: impl IntoIterator<Item = Action>) -> Result<ActionRunHandle, SdkError> {

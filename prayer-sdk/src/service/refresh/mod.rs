@@ -129,29 +129,36 @@ impl RuntimeService {
             return;
         }
 
-        let changed = {
-            let mut knowledge = self.knowledge_state.write();
-            let mut changed = false;
-            for (station_id, snapshot) in updates {
-                if !knowledge
+        let needs_write = {
+            let knowledge = self.knowledge_state.read();
+            updates.iter().any(|(station_id, snapshot)| {
+                !knowledge
                     .station_markets
-                    .get(&station_id)
+                    .get(station_id)
                     .is_some_and(|known| {
-                        prayer_runtime::knowledge::station_market_snapshot_eq(known, &snapshot)
+                        prayer_runtime::knowledge::station_market_snapshot_eq(known, snapshot)
                     })
-                {
-                    knowledge.station_markets.insert(station_id, snapshot);
-                    changed = true;
-                }
-            }
-            if changed {
-                knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-            }
-            changed
+            })
         };
+        if !needs_write {
+            return;
+        }
+        let mut knowledge = self.knowledge_state.write();
+        let mut changed = false;
+        for (station_id, snapshot) in updates {
+            if !knowledge
+                .station_markets
+                .get(&station_id)
+                .is_some_and(|known| {
+                    prayer_runtime::knowledge::station_market_snapshot_eq(known, &snapshot)
+                })
+            {
+                knowledge.station_markets.insert(station_id, snapshot);
+                changed = true;
+            }
+        }
         if changed {
-            self.knowledge_persistence
-                .publish_shared(self.knowledge_state.snapshot(), "market update batch");
+            knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
         }
     }
 
@@ -288,12 +295,14 @@ impl RuntimeService {
                                     .is_some_and(|name| name.eq_ignore_ascii_case("runner"))
                         })
                         .count();
-                    let (changed, snapshot) = {
+                    self.knowledge_metadata
+                        .write()
+                        .faction_garage_fetched_at_by_key
+                        .insert(faction_key.clone(), Instant::now());
+                    let changed = if self.knowledge_state.read().faction_garage_by_faction.get(&faction_key)
+                        != Some(&garage)
+                    {
                         let mut knowledge = self.knowledge_state.write();
-                        self.knowledge_metadata
-                            .write()
-                            .faction_garage_fetched_at_by_key
-                            .insert(faction_key.clone(), Instant::now());
                         let changed =
                             knowledge.faction_garage_by_faction.get(&faction_key) != Some(&garage);
                         if changed {
@@ -303,12 +312,13 @@ impl RuntimeService {
                             knowledge.knowledge_version =
                                 knowledge.knowledge_version.saturating_add(1);
                         }
-                        let snapshot = changed.then(|| knowledge.clone());
-                        (changed, snapshot)
+                        changed
+                    } else {
+                        false
                     };
-                    if let Some(snapshot) = snapshot {
+                    if changed {
                         self.knowledge_persistence
-                            .publish(snapshot, "after faction garage global refresh");
+                            .publish_shared(self.knowledge_state.snapshot(), "after faction garage global refresh");
                     }
                     info!(
                         %id,
@@ -347,22 +357,27 @@ impl RuntimeService {
             ));
         }
 
-        let (changed, snapshot) = {
+        let changed = if mobile_capital_needs_update(&self.knowledge_state.read().galaxy, system) {
             let mut knowledge = self.knowledge_state.write();
-            let mut galaxy = knowledge.galaxy.as_ref().clone();
-            let changed = apply_mobile_capital_location(&mut galaxy, system);
-            if changed {
-                galaxy.precompute_routes();
-                knowledge.galaxy = Arc::new(galaxy);
-                knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
+            if mobile_capital_needs_update(&knowledge.galaxy, system) {
+                let mut galaxy = knowledge.galaxy.as_ref().clone();
+                let changed = apply_mobile_capital_location(&mut galaxy, system);
+                if changed {
+                    galaxy.precompute_routes();
+                    knowledge.galaxy = Arc::new(galaxy);
+                    knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
+                }
+                changed
+            } else {
+                false
             }
-            let snapshot = changed.then(|| knowledge.clone());
-            (changed, snapshot)
+        } else {
+            false
         };
 
-        if let Some(snapshot) = snapshot {
+        if changed {
             self.knowledge_persistence
-                .publish(snapshot, "after mobile base refresh");
+                .publish_shared(self.knowledge_state.snapshot(), "after mobile base refresh");
         }
         if changed {
             info!(system, "mobile base location updated");
@@ -384,12 +399,12 @@ impl RuntimeService {
         for (id, session) in sessions {
             let session = session.lock().await;
             if let Some(account) = session.spacemolt_account.as_ref() {
-                let projected =
-                    crate::spacemolt_projection::project_account_state(&account.state());
-                if let Some(poi_id) = projected
-                    .bot
-                    .location
-                    .poi_id
+                if let Some(poi_id) = account
+                    .state()
+                    .location()
+                    .ok()
+                    .flatten()
+                    .and_then(|loc| loc.poi_id)
                     .as_deref()
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
@@ -453,38 +468,36 @@ impl RuntimeService {
             reconcile_watchers_for_key(&mut watchers, faction_garage_by_key);
         }
 
-        let snapshot = {
+        self.knowledge_metadata
+            .write()
+            .station_passengers_fetched_at_by_station
+            .retain(|station_id, _| occupied_stations.contains(station_id));
+        let needs_prune = {
+            let knowledge = self.knowledge_state.read();
+            knowledge.station_markets.keys().any(|station_id| !occupied_stations.contains(station_id))
+                || knowledge.station_passengers.keys().any(|station_id| !occupied_stations.contains(station_id))
+        };
+        if needs_prune {
             let mut knowledge = self.knowledge_state.write();
             let before = knowledge.station_markets.len();
-            let market_stations_before = knowledge
-                .station_markets
-                .keys()
-                .cloned()
-                .collect::<BTreeSet<_>>();
-            knowledge
-                .station_markets
-                .retain(|station_id, _| occupied_stations.contains(station_id));
-            let market_stations_after = knowledge
-                .station_markets
-                .keys()
-                .cloned()
-                .collect::<BTreeSet<_>>();
-            let pruned_market_stations = market_stations_before
-                .difference(&market_stations_after)
-                .cloned()
-                .collect::<Vec<_>>();
+            let mut pruned_market_stations = Vec::new();
+            knowledge.station_markets.retain(|station_id, _| {
+                if occupied_stations.contains(station_id) {
+                    true
+                } else {
+                    pruned_market_stations.push(station_id.clone());
+                    false
+                }
+            });
             let before_passengers = knowledge.station_passengers.len();
             knowledge
                 .station_passengers
-                .retain(|station_id, _| occupied_stations.contains(station_id));
-            self.knowledge_metadata
-                .write()
-                .station_passengers_fetched_at_by_station
                 .retain(|station_id, _| occupied_stations.contains(station_id));
             if knowledge.station_markets.len() != before
                 || knowledge.station_passengers.len() != before_passengers
             {
                 if !pruned_market_stations.is_empty() {
+                    pruned_market_stations.sort();
                     warn!(
                         ?pruned_market_stations,
                         ?occupied_stations,
@@ -494,14 +507,7 @@ impl RuntimeService {
                     );
                 }
                 knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-                Some(knowledge.clone())
-            } else {
-                None
             }
-        };
-        if let Some(snapshot) = snapshot {
-            self.knowledge_persistence
-                .publish(snapshot, "after refresh watcher reconciliation");
         }
     }
 

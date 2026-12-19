@@ -21,13 +21,31 @@ impl RuntimeService {
         self.knowledge_state.snapshot()
     }
 
-    /// Merge an observation into the shared knowledge store and publish for persistence when it changes.
+    /// Merge an observation into the shared knowledge store and publish for persistence when persisted facts change.
     pub fn merge_observation_into_knowledge(&self, observation: &StateObservation, save_context: &'static str) -> Arc<WorldState> {
         let incoming_markets: BTreeSet<_> = observation.world.market.station_markets.keys().cloned().collect();
-        let changed = {
+        let needs_write = {
+            let knowledge = self.knowledge_state.read();
+            if observation_mutates_world(&knowledge, observation) {
+                true
+            } else {
+                if observation_has_metadata_updates(observation) {
+                    let mut metadata = self.knowledge_metadata.write();
+                    apply_observation_metadata(&knowledge, &mut metadata, observation);
+                }
+                false
+            }
+        };
+        let outcome = if needs_write {
             let mut knowledge = self.knowledge_state.write();
             let mut metadata = self.knowledge_metadata.write();
-            merge_knowledge_state_if_changed_with_metadata(&mut knowledge, &mut metadata, observation)
+            let outcome = merge_knowledge_state_changes_with_metadata(&mut knowledge, &mut metadata, observation);
+            if outcome.world_changed {
+                knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
+            }
+            outcome
+        } else {
+            MergeOutcome::default()
         };
         let knowledge = self.knowledge_state.snapshot();
         if !incoming_markets.is_empty() {
@@ -36,7 +54,9 @@ impl RuntimeService {
             info!(save_context, incoming = incoming_markets.len(), retained = retained.len(), knowledge_version = knowledge.knowledge_version, "market lineage after knowledge merge");
             if !missing.is_empty() { warn!(?missing, "fresh market books disappeared during knowledge merge"); }
         }
-        if changed { self.knowledge_persistence.publish_shared(Arc::clone(&knowledge), save_context); }
+        if outcome.persisted_changed {
+            self.knowledge_persistence.publish_shared(Arc::clone(&knowledge), save_context);
+        }
         knowledge
     }
 
@@ -60,6 +80,9 @@ impl RuntimeService {
             session.bot_id = session.actor.observed.player.id.as_deref()
                 .or(session.actor.observed.player.username.as_deref())
                 .map(str::trim).filter(|v| !v.is_empty()).map(BotId::from);
+        }
+        if let Some(bot_id) = session.bot_id.as_ref() {
+            self.index_bot_id(id, bot_id);
         }
         if is_halted { session.last_halted_state_refresh = Some(Instant::now()); }
         session.last_state_refresh_completed_at = Some(Instant::now());

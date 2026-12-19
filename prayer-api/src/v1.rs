@@ -29,13 +29,18 @@ struct V1State {
     world_domains: Arc<Mutex<WorldDomainCache>>,
 }
 
+const WORLD_HISTORY_LIMIT: usize = 32;
+const JS_SAFE_INT_MASK: u64 = (1_u64 << 53) - 1;
+
 #[derive(Default)]
 struct WorldDomainCache {
     observed_world_version: Option<u64>,
     state: Option<Arc<prayer_state::WorldState>>,
-    map_json: Vec<u8>,
-    resources_json: Vec<u8>,
-    wildlife_json: Vec<u8>,
+    map: Option<Arc<prayer_state::RuntimeGalaxyMapSnapshotDto>>,
+    resources: Option<Arc<prayer_state::RuntimeGalaxyResourcesDto>>,
+    wildlife: Option<Arc<prayer_state::RuntimeGalaxyWildlifeDto>>,
+    catalog: Option<Arc<prayer_state::RuntimeGalaxyCatalogDto>>,
+    updated_at_utc: chrono::DateTime<chrono::Utc>,
     versions: WorldDomainVersions,
 }
 
@@ -89,11 +94,11 @@ pub(crate) struct V1StateVersions {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
-    map: Option<prayer_state::RuntimeGalaxyMapSnapshotDto>,
+    map: Option<Arc<prayer_state::RuntimeGalaxyMapSnapshotDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    resources: Option<prayer_state::RuntimeGalaxyResourcesDto>,
+    resources: Option<Arc<prayer_state::RuntimeGalaxyResourcesDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    wildlife: Option<prayer_state::RuntimeGalaxyWildlifeDto>,
+    wildlife: Option<Arc<prayer_state::RuntimeGalaxyWildlifeDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     station_markets: Option<HashMap<String, prayer_state::StationMarketData>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,7 +140,7 @@ pub(crate) struct V1StateResponse {
     versions: V1StateVersions,
     fleet: Option<prayer_state::FleetSnapshot>,
     world: Option<V1WorldState>,
-    catalog: Option<prayer_state::RuntimeGalaxyCatalogDto>,
+    catalog: Option<Arc<prayer_state::RuntimeGalaxyCatalogDto>>,
 }
 
 fn station_market_delta(
@@ -167,7 +172,7 @@ fn fleet_version_for<'a>(bots: impl IntoIterator<Item = (&'a str, u64)>) -> u64 
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
     }
-    hash
+    hash & JS_SAFE_INT_MASK
 }
 
 #[derive(Debug)]
@@ -352,18 +357,11 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
     let fleet_version = fleet_version(&snapshot.fleet);
     let world_version = snapshot.world.version;
 
-    let mut projected = None;
-    let (dv, market_changed) = {
+    let (dv, market_changed, cached_map, cached_resources, cached_wildlife, cached_catalog, updated_at_utc) = {
         let mut guard = state.world_domains.lock().await;
         let d = &mut *guard;
         let mut market_changed = false;
         if d.observed_world_version != Some(world_version) {
-            let next = prayer_sdk::state_mapping::map_shared_runtime_world_state(
-                ws.catalog.as_ref(), ws.galaxy.as_ref(), &ws.wildlife_by_poi,
-            )?;
-            let map_json = serde_json::to_vec(&next.map).map_err(|e| V1Error::Internal(e.to_string()))?;
-            let resources_json = serde_json::to_vec(&next.resources).map_err(|e| V1Error::Internal(e.to_string()))?;
-            let wildlife_json = serde_json::to_vec(&next.wildlife).map_err(|e| V1Error::Internal(e.to_string()))?;
             let prev = d.state.as_deref();
             let diff = |f: fn(&prayer_state::WorldState, &prayer_state::WorldState) -> bool| {
                 prev.is_none_or(|p| f(p, ws))
@@ -371,9 +369,33 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
             macro_rules! bump {
                 ($field:ident, $changed:expr) => { if $changed { d.versions.$field = world_version; } };
             }
-            bump!(map, prev.is_none() || d.map_json != map_json);
-            bump!(resources, prev.is_none() || d.resources_json != resources_json);
-            bump!(wildlife, prev.is_none() || d.wildlife_json != wildlife_json);
+            let galaxy_changed = prev.is_none_or(|p| !Arc::ptr_eq(&p.galaxy, &ws.galaxy));
+            if galaxy_changed || d.map.is_none() || d.resources.is_none() {
+                let next_map = prayer_sdk::state_mapping::map_shared_galaxy_map(ws.galaxy.as_ref())?;
+                let map_changed = d.map.as_deref() != Some(&next_map);
+                bump!(map, prev.is_none() || map_changed);
+                if map_changed || d.map.is_none() {
+                    d.map = Some(Arc::new(next_map));
+                }
+                let next_resources = prayer_sdk::state_mapping::map_galaxy_resources(ws.galaxy.as_ref(), None, &HashMap::new())?;
+                let res_changed = d.resources.as_deref() != Some(&next_resources);
+                bump!(resources, prev.is_none() || res_changed);
+                if res_changed || d.resources.is_none() {
+                    d.resources = Some(Arc::new(next_resources));
+                }
+            }
+            let wildlife_changed = diff(|p, c| p.wildlife_by_poi != c.wildlife_by_poi);
+            if wildlife_changed || d.wildlife.is_none() {
+                let next_wildlife = prayer_sdk::state_mapping::map_shared_galaxy_wildlife(&ws.wildlife_by_poi);
+                let wild_dto_changed = d.wildlife.as_deref() != Some(&next_wildlife);
+                bump!(wildlife, prev.is_none() || wild_dto_changed);
+                if wild_dto_changed || d.wildlife.is_none() {
+                    d.wildlife = Some(Arc::new(next_wildlife));
+                }
+            }
+            if prev.is_none_or(|p| !Arc::ptr_eq(&p.catalog, &ws.catalog)) || d.catalog.is_none() {
+                d.catalog = Some(Arc::new(prayer_sdk::state_mapping::map_galaxy_catalog(ws.catalog.as_ref())));
+            }
             market_changed = diff(|p, c| p.station_markets != c.station_markets);
             bump!(markets, market_changed);
             bump!(storage, diff(|p, c| p.storage_by_player != c.storage_by_player || p.faction_storage_by_faction_poi != c.faction_storage_by_faction_poi));
@@ -383,19 +405,24 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
             bump!(factions, diff(|p, c| p.faction_by_session != c.faction_by_session));
             d.observed_world_version = Some(world_version);
             d.state = Some(Arc::clone(ws));
-            d.map_json = map_json;
-            d.resources_json = resources_json;
-            d.wildlife_json = wildlife_json;
-            projected = Some(next);
+            d.updated_at_utc = chrono::Utc::now();
         }
-        (d.versions, market_changed)
+        (
+            d.versions,
+            market_changed,
+            d.map.clone().expect("map cache populated"),
+            d.resources.clone().expect("resources cache populated"),
+            d.wildlife.clone().expect("wildlife cache populated"),
+            d.catalog.clone().expect("catalog cache populated"),
+            d.updated_at_utc,
+        )
     };
 
     if market_changed {
         let mut history = state.world_history.lock().await;
         if history.back().map(|e| e.0) != Some(dv.markets) {
             history.push_back((dv.markets, Arc::clone(ws)));
-            while history.len() > 2 { history.pop_front(); }
+            while history.len() > WORLD_HISTORY_LIMIT { history.pop_front(); }
         }
     }
 
@@ -407,10 +434,6 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
     let include_world = inc_map || inc_res || inc_wild || inc_mkt || inc_sto || inc_fac || inc_obs || inc_com || inc_factions;
 
     let world = if include_world {
-        let proj = match projected {
-            Some(p) => p,
-            None => prayer_sdk::state_mapping::map_shared_runtime_world_state(ws.catalog.as_ref(), ws.galaxy.as_ref(), &ws.wildlife_by_poi)?,
-        };
         let (station_markets, station_market_delta) = if inc_mkt {
             let base = {
                 let history = state.world_history.lock().await;
@@ -424,9 +447,9 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
             (None, None)
         };
         Some(V1WorldState {
-            map: inc_map.then_some(proj.map),
-            resources: inc_res.then_some(proj.resources),
-            wildlife: inc_wild.then_some(proj.wildlife),
+            map: inc_map.then_some(cached_map),
+            resources: inc_res.then_some(cached_resources),
+            wildlife: inc_wild.then_some(cached_wildlife),
             station_markets,
             station_market_delta,
             storage_by_player: inc_sto.then(|| ws.storage_by_player.clone()),
@@ -439,7 +462,7 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
             agent_sightings: inc_obs.then(|| ws.agent_sightings.clone()),
             chat_messages_by_session: inc_com.then(|| ws.chat_messages_by_session.clone()),
             faction_by_session: inc_factions.then(|| ws.faction_by_session.clone()),
-            updated_at_utc: proj.updated_at_utc,
+            updated_at_utc,
         })
     } else {
         None
@@ -454,8 +477,7 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
         },
         fleet: (query.fleet_version != Some(fleet_version)).then(|| snapshot.fleet.clone()),
         world,
-        catalog: (query.catalog_version.as_deref() != Some(catalog_version.as_str()))
-            .then(|| prayer_sdk::state_mapping::map_galaxy_catalog(ws.catalog.as_ref())),
+        catalog: (query.catalog_version.as_deref() != Some(catalog_version.as_str())).then_some(cached_catalog),
     };
 
     let (world_mode, market_mode, market_upserts, market_removes) = match &response.world {
@@ -525,7 +547,7 @@ async fn select_routes(
 }
 
 async fn list_bots(State(state): State<V1State>) -> Result<Json<Vec<V1BotSummary>>, V1Error> {
-    Ok(Json(state.sdk.host_bot_snapshots().await.into_iter().map(|s| bot_summary(s.id.to_string(), s)).collect()))
+    Ok(Json(state.sdk.host_bot_summaries().await.into_iter().map(bot_summary_from_host).collect()))
 }
 
 async fn register_bot(
@@ -541,7 +563,7 @@ async fn register_bot(
     }
     let (bot, reg) = state.sdk.register_bot(user, empire, code).await?;
     Ok(Json(RegisterBotResponse {
-        bot: bot_summary(bot.id().to_string(), bot.host_state().await?),
+        bot: bot_summary_from_host(bot.host_summary().await?),
         player_id: reg.player_id,
         password: reg.password,
     }))
@@ -549,7 +571,7 @@ async fn register_bot(
 
 async fn get_bot(State(state): State<V1State>, Path(bot_id): Path<String>) -> Result<Json<V1BotSummary>, V1Error> {
     let bot = state.sdk.bot(bot_id).await?;
-    Ok(Json(bot_summary(bot.id().to_string(), bot.host_state().await?)))
+    Ok(Json(bot_summary_from_host(bot.host_summary().await?)))
 }
 
 async fn fresh_state(State(state): State<V1State>, Path(id): Path<String>, method: Method) -> Response {
@@ -571,8 +593,8 @@ async fn fresh_state(State(state): State<V1State>, Path(id): Path<String>, metho
     response
 }
 
-fn bot_summary(bot_id: String, s: prayer_state::FleetEntry) -> V1BotSummary {
-    V1BotSummary { bot_id, name: s.username, connection: s.connection.into(), state_version: s.version, observed_at: s.observed_at }
+fn bot_summary_from_host(s: prayer_sdk::HostBotSummary) -> V1BotSummary {
+    V1BotSummary { bot_id: s.id.to_string(), name: s.username, connection: s.connection.into(), state_version: s.version, observed_at: s.observed_at }
 }
 
 async fn get_queue(State(state): State<V1State>, Path(bot_id): Path<String>) -> Result<Json<V1QueueResponse>, V1Error> {
@@ -860,5 +882,32 @@ mod tests {
             let r = Request::builder().uri("/api/v1/example").header("authorization", header).body(Body::empty()).unwrap();
             assert_eq!(routes.clone().oneshot(r).await.unwrap().status(), status);
         }
+    }
+
+    #[test]
+    fn fleet_version_stays_within_js_safe_integer_range() {
+        const JS_MAX_SAFE_INT: u64 = (1_u64 << 53) - 1;
+        for i in 0_u64..128 {
+            let v = fleet_version_for([
+                ("pilot-alpha", i.wrapping_mul(97)),
+                ("pilot-beta", i.wrapping_mul(31) ^ 0xdead_beef),
+            ]);
+            assert!(v <= JS_MAX_SAFE_INT, "fleet_version {v} exceeds JS MAX_SAFE_INTEGER");
+        }
+    }
+
+    #[tokio::test]
+    async fn bots_and_bot_endpoints_use_fast_summaries() {
+        let app = build_v1_router(test_sdk().await);
+        let list = req(&app, "GET", "/api/v1/bots", None).await;
+        assert_eq!(list.status(), StatusCode::OK);
+        let bots = json(list).await;
+        assert_eq!(bots.as_array().unwrap().len(), 1);
+        assert_eq!(bots[0]["botId"], "bot-1");
+        assert_eq!(bots[0]["name"], "Miner");
+
+        let single = req(&app, "GET", "/api/v1/bots/bot-1", None).await;
+        assert_eq!(single.status(), StatusCode::OK);
+        assert_eq!(json(single).await["botId"], "bot-1");
     }
 }

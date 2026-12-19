@@ -150,16 +150,56 @@ impl RuntimeService {
         }
     }
 
+    fn host_summary_for(session: &SessionHandle, bot_id: BotId) -> crate::HostBotSummary {
+        crate::HostBotSummary {
+            id: bot_id,
+            username: Self::fleet_username(session),
+            connection: if session.spacemolt_account.as_ref().is_some_and(Account::ready) {
+                prayer_state::BotConnectionState::Connected
+            } else {
+                prayer_state::BotConnectionState::Disconnected
+            },
+            version: session.state_version,
+            observed_at: session.actor.observation.observed_at_utc,
+        }
+    }
+
+    pub async fn bot_id_for_session(&self, id: Uuid) -> Result<BotId, SdkError> {
+        let session = self.get_session(id).await?;
+        let session = session.lock().await;
+        session.bot_id.clone().ok_or_else(|| SdkError::InvalidRuntimeState(format!("session {id} has no stable bot identity")))
+    }
+
+    pub async fn bot_summary_for_session(&self, id: Uuid) -> Result<crate::HostBotSummary, SdkError> {
+        let session = self.get_session(id).await?;
+        let session = session.lock().await;
+        let bot_id = session.bot_id.clone().ok_or_else(|| SdkError::InvalidRuntimeState(format!("session {id} has no stable bot identity")))?;
+        Ok(Self::host_summary_for(&session, bot_id))
+    }
+
+    pub async fn roster_summaries(&self) -> Vec<crate::HostBotSummary> {
+        let entries: Vec<_> = self.sessions.read().values().cloned().collect();
+        let mut bots = Vec::with_capacity(entries.len());
+        for handle in entries {
+            let s = handle.lock().await;
+            let Some(bot_id) = s.bot_id.clone() else { continue };
+            if !s.has_state && s.spacemolt_account.is_none() { continue; }
+            bots.push(Self::host_summary_for(&s, bot_id));
+        }
+        bots
+    }
+
     // Stable identities must be visible for claim restoration even while
     // the first projection for an attached account is still warming up.
     pub async fn roster_snapshots(&self) -> Vec<prayer_state::FleetEntry> {
-        let entries: Vec<_> = self.sessions.read().iter().map(|(id, h)| (*id, h.clone())).collect();
-        let mut bots = Vec::new();
-        for (id, handle) in entries {
+        let entries: Vec<_> = self.sessions.read().values().cloned().collect();
+        let galaxy = Arc::clone(&self.knowledge_state.read().galaxy);
+        let mut bots = Vec::with_capacity(entries.len());
+        for handle in entries {
             let s = handle.lock().await;
-            if s.bot_id.is_none() || (!s.has_state && s.spacemolt_account.is_none()) { continue; }
-            drop(s);
-            if let Ok(bot) = self.bot_snapshot(id).await { bots.push(bot); }
+            let Some(bot_id) = s.bot_id.clone() else { continue };
+            if !s.has_state && s.spacemolt_account.is_none() { continue; }
+            bots.push(Self::fleet_entry(&s, bot_id, Arc::clone(&galaxy)));
         }
         bots
     }
@@ -211,13 +251,26 @@ impl RuntimeService {
 
     pub async fn session_for_bot_selector(&self, selector: &str) -> Result<Uuid, SdkError> {
         let selector = selector.trim();
+        let indexed_id = self.bot_id_index.read().get(selector).copied();
+        if let Some(indexed_id) = indexed_id {
+            if let Ok(handle) = self.get_session(indexed_id).await {
+                if handle.lock().await.bot_id.as_ref().is_some_and(|b| b.as_str() == selector) {
+                    return Ok(indexed_id);
+                }
+            }
+        }
         let sessions: Vec<_> = self.sessions.read().iter().map(|(id, s)| (*id, Arc::clone(s))).collect();
         let (mut exact, mut named) = (Vec::new(), Vec::new());
         for (id, handle) in sessions {
             let s = handle.lock().await;
-            if s.bot_id.as_ref().is_some_and(|b| b.as_str() == selector) {
-                exact.push(id);
-            } else if s.label.eq_ignore_ascii_case(selector)
+            if let Some(bot_id) = s.bot_id.as_ref() {
+                self.index_bot_id(id, bot_id);
+                if bot_id.as_str() == selector {
+                    exact.push(id);
+                    continue;
+                }
+            }
+            if s.label.eq_ignore_ascii_case(selector)
                 || s.actor.observed.player.username.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(selector))
             {
                 named.push(id);
@@ -250,7 +303,11 @@ impl RuntimeService {
             warn!(%record.id, label = %s.label, "skipping restored runtime session with duplicate label");
             return Ok(None);
         }
+        let indexed_bot_id = s.bot_id.clone();
         self.sessions.write().insert(record.id, Arc::new(Mutex::new(s)));
+        if let Some(bot_id) = indexed_bot_id.as_ref() {
+            self.index_bot_id(record.id, bot_id);
+        }
         self.note_roster_changed(record.id);
         info!(id = %record.id, "startup session hydration: session inserted");
         Ok(Some(record.id))
@@ -322,6 +379,9 @@ impl RuntimeService {
                 }
                 self.wire_spacemolt_account_events(id, &account);
                 Self::install_spacemolt_account(&mut session, account, selector, base_url.clone());
+                if let Some(bot_id) = session.bot_id.as_ref() {
+                    self.index_bot_id(id, bot_id);
+                }
                 installed.push(id);
                 continue;
             }
@@ -330,7 +390,11 @@ impl RuntimeService {
             let mut session = SessionHandle::new(label);
             self.wire_spacemolt_account_events(id, &account);
             Self::install_spacemolt_account(&mut session, account, selector, base_url.clone());
+            let indexed_bot_id = session.bot_id.clone();
             self.sessions.write().insert(id, Arc::new(Mutex::new(session)));
+            if let Some(bot_id) = indexed_bot_id.as_ref() {
+                self.index_bot_id(id, bot_id);
+            }
             self.note_roster_changed(id);
             created += 1;
             installed.push(id);

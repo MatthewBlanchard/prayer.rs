@@ -40,7 +40,7 @@ fn map_poi_resource(r: &PoiResourceData) -> RuntimePoiResourceInfoDto {
     map_fields!(RuntimePoiResourceInfoDto, r, move: [richness, remaining], clone: [resource_id, name, richness_text, remaining_display])
 }
 
-fn map_shared_galaxy_wildlife(wildlife_by_poi: &HashMap<String, WildlifePoiSnapshotData>) -> RuntimeGalaxyWildlifeDto {
+pub fn map_shared_galaxy_wildlife(wildlife_by_poi: &HashMap<String, WildlifePoiSnapshotData>) -> RuntimeGalaxyWildlifeDto {
     let mut pois: Vec<_> = wildlife_by_poi.values().map(|s| RuntimeWildlifePoiDto {
         system_id: s.system_id.clone(), poi_id: s.poi_id.clone(),
         creature_count: s.creatures.len() as i64, observed_at_unix: s.observed_at_unix,
@@ -106,21 +106,26 @@ pub fn map_shared_galaxy_map(galaxy: &GalaxyData) -> Result<RuntimeGalaxyMapSnap
     }).collect();
     known_pois.sort_by(|a, b| a.id.cmp(&b.id));
 
+    let mut pois_by_system: HashMap<&str, Vec<&prayer_state::PoiKnowledge>> =
+        HashMap::with_capacity(galaxy.system_records.len());
+    for poi in galaxy.poi_records.values() {
+        pois_by_system.entry(poi.system_id.as_str()).or_default().push(poi);
+    }
     let mut systems: Vec<_> = galaxy.system_records.values().map(|sys| {
         let (x, y) = sys.coordinates.map(|(x, y)| (Some(x), Some(y))).unwrap_or((None, None));
-        let mut poi_ids: Vec<_> = galaxy.poi_records.values()
-            .filter_map(|p| (p.system_id == sys.id).then_some(p.id.clone()))
-            .collect();
-        sort_dedup_strings(&mut poi_ids);
+        let mut sys_pois = pois_by_system.remove(sys.id.as_str()).unwrap_or_default();
+        sys_pois.sort_by(|a, b| a.id.cmp(&b.id));
+        sys_pois.dedup_by(|a, b| a.id == b.id);
         map_fields!(
             RuntimeGalaxySystemInfoDto, sys,
             move: [is_stronghold, poi_count, pois_complete, first_entered_unix, last_entered_unix,
                    last_scanned_unix, last_surveyed_unix, bloom_intensity],
             clone: [id, name, connections, bloom_status, faint_signatures, wildlife],
             empire: sys.empire.clone().unwrap_or_default(),
-            pois: poi_ids.into_iter().map(|id| {
-                let info = galaxy.poi_records.get(&id).map(|p| &p.info);
-                RuntimeGalaxyPoiInfoDto { x: info.and_then(|v| v.x), y: info.and_then(|v| v.y), id }
+            pois: sys_pois.into_iter().map(|p| RuntimeGalaxyPoiInfoDto {
+                x: p.info.x,
+                y: p.info.y,
+                id: p.id.clone(),
             }).collect(),
             x: x, y: y,
         )
@@ -137,13 +142,20 @@ pub fn map_galaxy_resources(
     let (mut systems_by_resource, mut pois_by_resource) = (HashMap::<String, Vec<String>>::new(), HashMap::<String, Vec<String>>::new());
     for poi in galaxy.poi_records.values() {
         for r in &poi.resources {
-            push_unique_string(systems_by_resource.entry(r.resource_id.clone()).or_default(), &poi.system_id);
-            push_unique_string(pois_by_resource.entry(r.resource_id.clone()).or_default(), &poi.id);
+            if !poi.system_id.is_empty() {
+                systems_by_resource.entry(r.resource_id.clone()).or_default().push(poi.system_id.clone());
+            }
+            if !poi.id.is_empty() {
+                pois_by_resource.entry(r.resource_id.clone()).or_default().push(poi.id.clone());
+            }
         }
     }
+    for v in systems_by_resource.values_mut() { sort_dedup_strings(v); }
+    for v in pois_by_resource.values_mut() { sort_dedup_strings(v); }
     if systems_by_resource.is_empty() {
         let mut known_systems: Vec<_> = galaxy.system_records.keys().cloned().collect();
-        if let Some(system) = actor_system { push_unique_string(&mut known_systems, system); }
+        if let Some(system) = actor_system.filter(|s| !s.is_empty()) { known_systems.push(system.to_string()); }
+        sort_dedup_strings(&mut known_systems);
         for item in actor_cargo.keys() { systems_by_resource.insert(item.clone(), known_systems.clone()); }
     }
     Ok(RuntimeGalaxyResourcesDto { systems_by_resource, pois_by_resource })
@@ -155,10 +167,6 @@ pub fn map_galaxy_catalog(catalog: &CatalogData) -> RuntimeGalaxyCatalogDto {
         recipes_by_id: catalog.recipes.clone(), facilities_by_id: catalog.facilities.clone(),
         skills_by_id: catalog.skills.clone(),
     }
-}
-
-fn push_unique_string(values: &mut Vec<String>, candidate: &str) {
-    if !candidate.is_empty() && !values.iter().any(|v| v == candidate) { values.push(candidate.to_string()); }
 }
 
 fn sort_dedup_strings(values: &mut Vec<String>) {
