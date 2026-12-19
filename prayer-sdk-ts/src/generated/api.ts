@@ -50,7 +50,7 @@ export class PrayerApi {
   quoteFuelRoutes(body: FuelQuoteRequest, options?: RequestOptions): Promise<FuelQuoteList> {
     return this.transport.request(`api/v1/routes/fuel`, { method: "POST", body: JSON.stringify(body) }, options);
   }
-  getState(query: { fleetVersion?: number; worldVersion?: number; mapVersion?: number; resourcesVersion?: number; wildlifeVersion?: number; marketsVersion?: number; storageVersion?: number; facilitiesVersion?: number; observationsVersion?: number; communicationsVersion?: number; factionsVersion?: number; catalogVersion?: string } = {}, options?: RequestOptions): Promise<StateResponse> {
+  getState(query: { fleetVersion?: number; worldVersion?: number; mapVersion?: number; resourcesVersion?: number; wildlifeVersion?: number; marketsVersion?: number; storageVersion?: number; facilitiesVersion?: number; observationsVersion?: number; communicationsVersion?: number; factionsVersion?: number; catalogVersion?: string; fleetDelta?: boolean; chatDelta?: boolean } = {}, options?: RequestOptions): Promise<StateResponse> {
     const search = new URLSearchParams();
     if (query.fleetVersion !== undefined) search.set("fleet_version", String(query.fleetVersion));
     if (query.worldVersion !== undefined) search.set("world_version", String(query.worldVersion));
@@ -64,6 +64,8 @@ export class PrayerApi {
     if (query.communicationsVersion !== undefined) search.set("communications_version", String(query.communicationsVersion));
     if (query.factionsVersion !== undefined) search.set("factions_version", String(query.factionsVersion));
     if (query.catalogVersion !== undefined) search.set("catalog_version", String(query.catalogVersion));
+    if (query.fleetDelta !== undefined) search.set("fleet_delta", String(query.fleetDelta));
+    if (query.chatDelta !== undefined) search.set("chat_delta", String(query.chatDelta));
     return this.transport.request(`api/v1/state` + (search.size ? `?${search}` : ""), {}, options);
   }
 }

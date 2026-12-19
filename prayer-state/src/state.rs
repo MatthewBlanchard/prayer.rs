@@ -388,7 +388,7 @@ pub struct MarketData {
     pub buy_orders: HashMap<String, Vec<MarketOrder>>,
     pub sell_orders: HashMap<String, Vec<MarketOrder>>,
     #[serde(default)]
-    pub station_markets: HashMap<String, StationMarketData>,
+    pub station_markets: Arc<HashMap<String, Arc<StationMarketData>>>,
 }
 
 /// One visible lootable object at a POI: wreck, pirate wreck, jettison
@@ -837,7 +837,7 @@ mod tests {
 
     fn agg(stations: &[(&str, &[(i64, i64)], &[(i64, i64)])]) -> GlobalPriceAggregates {
         MarketData {
-            station_markets: stations.iter().map(|&(id, b, s)| (id.into(), station(b, s))).collect(),
+            station_markets: Arc::new(stations.iter().map(|&(id, b, s)| (id.into(), Arc::new(station(b, s)))).collect()),
             ..Default::default()
         }.global_price_aggregates()
     }

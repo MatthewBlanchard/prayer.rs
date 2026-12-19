@@ -137,17 +137,16 @@ impl RuntimeService {
     }
 
     pub fn remember_facility_snapshot(&self, poi: &str, snapshot: PoiFacilitiesSnapshot) {
-        if self.knowledge_state.read().facilities_by_poi.get(poi) == Some(&snapshot) {
+        if self.knowledge_state.read().facilities_by_poi.get(poi).map(Arc::as_ref) == Some(&snapshot) {
             return;
         }
         let changed = {
             let mut knowledge = self.knowledge_state.write();
-            if knowledge.facilities_by_poi.get(poi) == Some(&snapshot) {
+            if knowledge.facilities_by_poi.get(poi).map(Arc::as_ref) == Some(&snapshot) {
                 return;
             }
-            knowledge
-                .facilities_by_poi
-                .insert(poi.to_string(), snapshot.clone());
+            Arc::make_mut(&mut knowledge.facilities_by_poi)
+                .insert(poi.to_string(), Arc::new(snapshot.clone()));
             Arc::make_mut(&mut knowledge.galaxy)
                 .facilities_by_poi
                 .insert(poi.to_string(), snapshot);
@@ -169,7 +168,7 @@ impl RuntimeService {
         }
         let changed = {
             let mut knowledge = self.knowledge_state.write();
-            if knowledge.facilities_by_poi.remove(poi).is_none() {
+            if Arc::make_mut(&mut knowledge.facilities_by_poi).remove(poi).is_none() {
                 return;
             }
             Arc::make_mut(&mut knowledge.galaxy)

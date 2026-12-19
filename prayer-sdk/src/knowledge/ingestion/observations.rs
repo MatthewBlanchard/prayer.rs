@@ -76,7 +76,7 @@ pub fn observation_mutates_world(knowledge: &WorldState, observation: &StateObse
         return true;
     }
     if world.market.station_markets.iter().any(|(station_id, snap)| {
-        knowledge.station_markets.get(station_id) != Some(snap)
+        knowledge.station_markets.get(station_id).map(Arc::as_ref) != Some(snap.as_ref())
     }) {
         return true;
     }
@@ -183,13 +183,13 @@ pub fn merge_knowledge_state_changes_with_metadata(
         persisted_changed = true;
     }
     merge_unique_strings(&mut knowledge.shipyard_listing_ids, &world.market.shipyard_listings);
-    for (station_id, snap) in &world.market.station_markets {
+    for (station_id, snap) in world.market.station_markets.iter() {
         let existing = knowledge.station_markets.get(station_id);
-        if !existing.is_some_and(|k| prayer_runtime::knowledge::station_market_snapshot_eq(k, snap)) {
+        if !existing.is_some_and(|k| Arc::ptr_eq(k, snap) || prayer_runtime::knowledge::station_market_snapshot_eq(k, snap)) {
             world_changed = true;
         }
-        if existing != Some(snap) {
-            knowledge.station_markets.insert(station_id.clone(), snap.clone());
+        if existing.map(Arc::as_ref) != Some(snap.as_ref()) {
+            Arc::make_mut(&mut knowledge.station_markets).insert(station_id.clone(), Arc::clone(snap));
         }
     }
     if observation.docked_passengers_fetched {

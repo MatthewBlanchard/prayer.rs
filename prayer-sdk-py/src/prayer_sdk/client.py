@@ -111,7 +111,8 @@ class Prayer:
             try:
                 snapshot = _merge_state(self._state_cache, response)
             except PrayerCompatibilityError:
-                if not response.get("world", {}).get("stationMarketDelta"): raise
+                world_resp = response.get("world") or {}
+                if not (response.get("fleetDelta") or world_resp.get("stationMarketDelta") or world_resp.get("chatMessagesDelta")): raise
                 snapshot = _merge_state(None, await self.advanced.api.get_state(options=options))
             self._state_cache = _freeze(snapshot)
             return self._state_cache
@@ -213,19 +214,35 @@ def _freeze(value: Any) -> Any:
 
 
 def _version_query(versions: Mapping[str, Any]) -> dict[str, Any]:
-    return {f"{n}_version": versions[n] for n in (
+    query: dict[str, Any] = {f"{n}_version": versions[n] for n in (
         "fleet", "world", "map", "resources", "wildlife", "markets", "storage",
         "facilities", "observations", "communications", "factions", "catalog",
     ) if n in versions}
+    if query:
+        query["fleet_delta"] = True
+        query["chat_delta"] = True
+    return query
 
 
 def _merge_state(previous: Mapping[str, Any] | None, response: Mapping[str, Any]) -> dict[str, Any]:
-    fleet = response.get("fleet") or (previous and previous.get("fleet"))
+    fleet = response.get("fleet")
+    if fleet is None:
+        fleet_delta = response.get("fleetDelta")
+        if fleet_delta:
+            if not previous or not previous.get("fleet"):
+                raise PrayerCompatibilityError("Prayer API returned a fleet delta without a cached base snapshot")
+            if fleet_delta["baseVersion"] != previous["versions"].get("fleet"):
+                raise PrayerCompatibilityError("Prayer API fleet delta base does not match cached fleet")
+            bots = {**previous["fleet"]["bots"], **fleet_delta.get("upsert", {})}
+            for bot_id in fleet_delta.get("remove", ()): bots.pop(bot_id, None)
+            fleet = {"bots": bots}
+        else:
+            fleet = previous and previous.get("fleet")
     catalog = response.get("catalog") or (previous and previous.get("catalog"))
     update, prior_world = response.get("world"), (previous.get("world") if previous else None)
     world = dict(prior_world or {})
     if update:
-        world.update({k: v for k, v in update.items() if k != "stationMarketDelta" and v is not None})
+        world.update({k: v for k, v in update.items() if k not in ("stationMarketDelta", "chatMessagesDelta") and v is not None})
         delta = update.get("stationMarketDelta")
         if delta and update.get("stationMarkets") is None:
             if not prior_world:
@@ -235,6 +252,15 @@ def _merge_state(previous: Mapping[str, Any] | None, response: Mapping[str, Any]
             markets = {**prior_world["stationMarkets"], **delta.get("upsert", {})}
             for station in delta.get("remove", ()): markets.pop(station, None)
             world["stationMarkets"] = markets
+        chat_delta = update.get("chatMessagesDelta")
+        if chat_delta and update.get("chatMessagesBySession") is None:
+            if not prior_world:
+                raise PrayerCompatibilityError("Prayer API returned a chat delta without a cached base snapshot")
+            if chat_delta["baseVersion"] != previous["versions"].get("communications"):
+                raise PrayerCompatibilityError("Prayer API chat delta base does not match cached communications")
+            chats = {**prior_world["chatMessagesBySession"], **chat_delta.get("upsert", {})}
+            for session_id in chat_delta.get("remove", ()): chats.pop(session_id, None)
+            world["chatMessagesBySession"] = chats
     if fleet is None or not world or catalog is None:
         raise PrayerCompatibilityError("Prayer API returned an incomplete initial state snapshot")
     return {"versions": response["versions"], "fleet": fleet, "world": world, "catalog": catalog}

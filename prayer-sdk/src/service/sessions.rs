@@ -228,6 +228,61 @@ impl RuntimeService {
         readings
     }
 
+    pub async fn host_fleet_versions(&self) -> crate::HostFleetVersions {
+        let sessions: Vec<_> = self.sessions.read().values().cloned().collect();
+        let world = self.knowledge_state.snapshot();
+        let mut bots = Vec::with_capacity(sessions.len());
+        for handle in sessions {
+            let s = handle.lock().await;
+            let Some(bot_id) = s.bot_id.as_ref().filter(|_| s.has_state) else { continue };
+            bots.push((
+                bot_id.to_string(),
+                s.state_version,
+                s.spacemolt_account.as_ref().is_some_and(Account::ready),
+            ));
+        }
+        crate::HostFleetVersions {
+            world: prayer_state::WorldSnapshot { version: world.knowledge_version, state: world },
+            bots,
+        }
+    }
+
+    pub async fn host_fleet_entries_for(
+        &self,
+        bot_ids: &std::collections::HashSet<String>,
+        galaxy: Arc<GalaxyData>,
+    ) -> HashMap<String, prayer_state::FleetEntry> {
+        if bot_ids.is_empty() {
+            return HashMap::new();
+        }
+        let mut out = HashMap::with_capacity(bot_ids.len());
+        let mut missing = false;
+        for bot_id in bot_ids {
+            let indexed = self.bot_id_index.read().get(bot_id.as_str()).copied();
+            if let Some(session_id) = indexed {
+                if let Ok(handle) = self.get_session(session_id).await {
+                    let s = handle.lock().await;
+                    if let Some(id) = s.bot_id.as_ref().filter(|id| id.as_str() == bot_id.as_str() && s.has_state) {
+                        out.insert(bot_id.clone(), Self::fleet_entry(&s, id.clone(), Arc::clone(&galaxy)));
+                        continue;
+                    }
+                }
+            }
+            missing = true;
+        }
+        if missing {
+            let sessions: Vec<_> = self.sessions.read().values().cloned().collect();
+            for handle in sessions {
+                let s = handle.lock().await;
+                let Some(id) = s.bot_id.as_ref().filter(|_| s.has_state) else { continue };
+                if bot_ids.contains(id.as_str()) && !out.contains_key(id.as_str()) {
+                    out.insert(id.to_string(), Self::fleet_entry(&s, id.clone(), Arc::clone(&galaxy)));
+                }
+            }
+        }
+        out
+    }
+
     pub async fn state_snapshot(&self) -> prayer_state::StateSnapshot {
         let sessions: Vec<_> = self.sessions.read().values().cloned().collect();
         let world = self.knowledge_state.snapshot();
