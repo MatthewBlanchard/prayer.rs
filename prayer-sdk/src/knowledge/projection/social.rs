@@ -28,10 +28,10 @@ impl RuntimeService {
             roles: r.roles.into_iter().map(|r| FactionRoleData { name: r.name, priority: r.priority }).collect(),
         };
         self.knowledge_metadata.write().faction_fetched_at_by_session.insert(key.clone(), Instant::now());
-        let changed = if self.knowledge_state.read().faction_by_session.get(&key) != Some(&faction) {
+        let changed = if self.knowledge_state.read().faction_by_session.get(&key).map(Arc::as_ref) != Some(&faction) {
             let mut k = self.knowledge_state.write();
-            if k.faction_by_session.get(&key) != Some(&faction) {
-                k.faction_by_session.insert(key, faction);
+            if k.faction_by_session.get(&key).map(Arc::as_ref) != Some(&faction) {
+                Arc::make_mut(&mut k.faction_by_session).insert(key, Arc::new(faction));
                 k.knowledge_version = k.knowledge_version.saturating_add(1);
                 true
             } else {
@@ -75,10 +75,10 @@ impl RuntimeService {
         messages.sort_by(|a, b| b.timestamp_utc.cmp(&a.timestamp_utc).then_with(|| b.id.cmp(&a.id)));
         messages.truncate(MAX_CHAT_MESSAGES_PER_SESSION);
         self.knowledge_metadata.write().chat_fetched_at_by_session.insert(key.clone(), Instant::now());
-        if self.knowledge_state.read().chat_messages_by_session.get(&key) != Some(&messages) {
+        if self.knowledge_state.read().chat_messages_by_session.get(&key).map(Arc::as_ref) != Some(&messages) {
             let mut k = self.knowledge_state.write();
-            if k.chat_messages_by_session.get(&key) != Some(&messages) {
-                k.chat_messages_by_session.insert(key, messages);
+            if k.chat_messages_by_session.get(&key).map(Arc::as_ref) != Some(&messages) {
+                Arc::make_mut(&mut k.chat_messages_by_session).insert(key, Arc::new(messages));
                 k.knowledge_version = k.knowledge_version.saturating_add(1);
             }
         }

@@ -27,7 +27,7 @@ pub fn world_read_state_with_metadata(
     if let Some(g) = faction_garage_key_for_actor(actor).and_then(|fk| knowledge.faction_garage_by_faction.get(fk)) {
         world.faction_garage = g.clone();
     }
-    let mut market = MarketData { shipyard_listings: knowledge.shipyard_listing_ids.clone(), station_markets: knowledge.station_markets.clone(), ..Default::default() };
+    let mut market = MarketData { shipyard_listings: knowledge.shipyard_listing_ids.clone(), station_markets: Arc::clone(&knowledge.station_markets), ..Default::default() };
     lift_current_station_orders(actor.location.docked_at.is_some(), actor.location.poi_id.as_deref(), &mut market);
     world.market = Arc::new(market);
     if let Some(poi) = actor.location.poi_id.as_deref() {

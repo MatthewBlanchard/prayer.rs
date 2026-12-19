@@ -37,6 +37,7 @@ pub fn openapi_v1() -> Value {
         ("resources_version", "integer"), ("wildlife_version", "integer"), ("markets_version", "integer"),
         ("storage_version", "integer"), ("facilities_version", "integer"), ("observations_version", "integer"),
         ("communications_version", "integer"), ("factions_version", "integer"), ("catalog_version", "string"),
+        ("fleet_delta", "boolean"), ("chat_delta", "boolean"),
     ].into_iter().map(|(n, t)| json!({"name": n, "in": "query", "schema": {"type": t}})).collect();
 
     let mut fresh = get_op("getFreshState", "Publish an idle account status by exact bot ID", "FreshState");

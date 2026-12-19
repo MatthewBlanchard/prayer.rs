@@ -7,6 +7,7 @@
 //! The normal path is [`PrayerSdk::connect`] → [`PrayerSdk::bot`] → typed
 //! action runs. Common imports are collected in [`prelude`].
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -376,6 +377,11 @@ pub struct RegistrationResult { pub player_id: String, pub password: String }
 
 #[doc(hidden)]
 #[derive(Debug, Clone)]
+pub struct HostFleetVersions {
+    pub world: prayer_state::WorldSnapshot,
+    pub bots: Vec<(String, u64, bool)>,
+}
+
 pub struct HostBotSummary {
     pub id: BotId,
     pub username: Option<String>,
@@ -409,7 +415,7 @@ impl PrayerState {
     }
     /// Returns the remembered market book for a station/POI id.
     pub fn market(&self, station_id: &str) -> Option<&StationMarket> {
-        self.inner.world.state.station_markets.get(station_id)
+        self.inner.world.state.station_markets.get(station_id).map(Arc::as_ref)
     }
 }
 impl std::ops::Deref for PrayerState {
@@ -576,6 +582,18 @@ impl PrayerSdk {
     /// Raw host projection input. Application code should use [`Self::state`].
     #[doc(hidden)]
     pub async fn host_state(&self) -> prayer_state::StateSnapshot { self.service.state_snapshot().await }
+    /// Lightweight bot revisions + world snapshot for incremental host serving.
+    #[doc(hidden)]
+    pub async fn host_fleet_versions(&self) -> HostFleetVersions { self.service.host_fleet_versions().await }
+    /// Materializes `FleetEntry` records only for the requested bot ids.
+    #[doc(hidden)]
+    pub async fn host_fleet_entries_for(
+        &self,
+        bot_ids: &std::collections::HashSet<String>,
+        galaxy: Arc<prayer_state::GalaxyData>,
+    ) -> HashMap<String, prayer_state::FleetEntry> {
+        self.service.host_fleet_entries_for(bot_ids, galaxy).await
+    }
 
     /// Resolves a stable bot id, username, or session label to its execution handle.
     pub async fn bot(&self, selector: impl Into<BotSelector>) -> Result<BotHandle, SdkError> {

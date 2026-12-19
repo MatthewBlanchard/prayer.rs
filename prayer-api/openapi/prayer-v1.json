@@ -13942,6 +13942,16 @@
               }
             ]
           },
+          "fleetDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/V1FleetDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "versions": {
             "$ref": "#/components/schemas/StateVersions"
           },
@@ -14974,6 +14984,36 @@
         ],
         "type": "object"
       },
+      "V1ChatMessagesDelta": {
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upsert": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ChatMessageData"
+              },
+              "type": "array"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "remove",
+          "upsert"
+        ],
+        "type": "object"
+      },
       "V1ErrorDetail": {
         "properties": {
           "code": {
@@ -14995,6 +15035,33 @@
           "disposition",
           "message",
           "retryable"
+        ],
+        "type": "object"
+      },
+      "V1FleetDelta": {
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "remove": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "upsert": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FleetEntry"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "remove",
+          "upsert"
         ],
         "type": "object"
       },
@@ -16553,6 +16620,16 @@
               "null"
             ]
           },
+          "chatMessagesDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/V1ChatMessagesDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "facilitiesByPoi": {
             "additionalProperties": {
               "$ref": "#/components/schemas/PoiFacilitiesSnapshot"
@@ -17563,6 +17640,20 @@
             "name": "catalog_version",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fleet_delta",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "chat_delta",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

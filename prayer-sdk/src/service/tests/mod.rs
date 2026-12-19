@@ -119,7 +119,7 @@ fn market_obs(poi: &str, price: i64, observed_at_unix: i64) -> StateObservation 
         BotState::default(),
         WorldObservation {
             market: Arc::new(MarketData {
-                station_markets: kv(poi, station_snapshot_at(price, observed_at_unix)),
+                station_markets: Arc::new(kv(poi, Arc::new(station_snapshot_at(price, observed_at_unix)))),
                 ..Default::default()
             }),
             ..Default::default()
@@ -672,13 +672,13 @@ fn facility_snapshot_freshness_uses_twenty_four_hour_ttl() {
 #[test]
 fn faction_snapshots_are_persisted_world_knowledge() {
     let mut with_faction = WorldState::default();
-    with_faction.faction_by_session.insert("session_a".into(), prayer_state::FactionSnapshotData {
+    Arc::make_mut(&mut with_faction.faction_by_session).insert("session_a".into(), Arc::new(prayer_state::FactionSnapshotData {
         id: "faction_example".into(), name: "Example Guild".into(), tag: "EXG".into(),
         leader_id: "pilot_1".into(), leader_username: "pilot_one".into(), member_count: 1,
         treasury: Some(42_000), is_member: true, description: String::new(),
         primary_color: "#112233".into(), secondary_color: "#445566".into(),
         members: Vec::new(), roles: Vec::new(),
-    });
+    }));
     assert!(!world_knowledge_persisted_eq(&WorldState::default(), &with_faction));
     let serialized = serde_json::to_vec(&with_faction).expect("serialize world state");
     let restored: WorldState = serde_json::from_slice(&serialized).expect("deserialize world state");
@@ -692,9 +692,9 @@ fn faction_snapshots_are_persisted_world_knowledge() {
 #[test]
 fn facility_snapshots_are_persisted_world_knowledge() {
     let mut with_facilities = WorldState::default();
-    with_facilities.facilities_by_poi.insert(
+    Arc::make_mut(&mut with_facilities.facilities_by_poi).insert(
         "poi_station_a".into(),
-        PoiFacilitiesSnapshot { observed_at_unix: 1_000, current: None, faction_current: None },
+        Arc::new(PoiFacilitiesSnapshot { observed_at_unix: 1_000, current: None, faction_current: None }),
     );
     assert!(!world_knowledge_persisted_eq(&WorldState::default(), &with_facilities));
 }
@@ -929,8 +929,8 @@ async fn market_watcher_reconcile_prunes_unoccupied_station_snapshots() {
     dock_session(&service, sid, "grand_exchange").await;
     {
         let mut k = service.knowledge_state.write();
-        k.station_markets.insert("grand_exchange".into(), station_snapshot_at(10, 1_000));
-        k.station_markets.insert("mobile_capital".into(), station_snapshot_at(20, 1_000));
+        Arc::make_mut(&mut k.station_markets).insert("grand_exchange".into(), Arc::new(station_snapshot_at(10, 1_000)));
+        Arc::make_mut(&mut k.station_markets).insert("mobile_capital".into(), Arc::new(station_snapshot_at(20, 1_000)));
     }
     service.reconcile_refresh_watchers().await;
     let k = service.knowledge_state.read();
@@ -1244,11 +1244,11 @@ fn execution_state_checks_all_player_storage_identities() {
 #[test]
 fn execution_state_overlays_shared_station_markets() {
     let knowledge = WorldState {
-        station_markets: HashMap::from([
-            ("poi_station_a".into(), station_snapshot_at(10, 1_000)),
-            ("poi_station_b".into(), station_snapshot_at(20, 2_000)),
-            ("stale_station".into(), old_station_snapshot(99)),
-        ]),
+        station_markets: Arc::new(HashMap::from([
+            ("poi_station_a".into(), Arc::new(station_snapshot_at(10, 1_000))),
+            ("poi_station_b".into(), Arc::new(station_snapshot_at(20, 2_000))),
+            ("stale_station".into(), Arc::new(old_station_snapshot(99))),
+        ])),
         ..Default::default()
     };
     let markets = &execution_state(&knowledge, &BotState::default()).world.market.station_markets;
@@ -1292,7 +1292,7 @@ fn execution_state_rebuilds_market_and_salvage_from_knowledge() {
     let lootable = loot("wreck_a", "poi_station_a");
     let knowledge = WorldState {
         shipyard_listing_ids: vec!["ship_listing_a".into()],
-        station_markets: kv("poi_station_a", station_snapshot_at(10, 1_000)),
+        station_markets: Arc::new(kv("poi_station_a", Arc::new(station_snapshot_at(10, 1_000)))),
         salvage_by_poi: kv("poi_station_a", salvage_snapshot(lootable.clone(), 1_000)),
         ..Default::default()
     };
@@ -1323,7 +1323,7 @@ fn execution_state_drops_stale_salvage_after_ttl() {
 
 #[test]
 fn execution_state_uses_remembered_current_station_books() {
-    let knowledge = WorldState { station_markets: kv("poi_station_a", old_station_snapshot(99)), ..Default::default() };
+    let knowledge = WorldState { station_markets: Arc::new(kv("poi_station_a", Arc::new(old_station_snapshot(99)))), ..Default::default() };
     let market = &execution_state(&knowledge, &bot_at(None, Some("poi_station_a"), Some("docked"))).world.market;
     assert_eq!(market.station_markets["poi_station_a"].buy_orders["iron"][0].price_each, 99);
     assert_eq!(market.buy_orders["iron"][0].price_each, 99);
@@ -1334,7 +1334,7 @@ fn bot_state_cannot_retain_shared_market_and_salvage() {
     let mut session = SessionHandle::new("test".into());
     let knowledge = WorldState {
         shipyard_listing_ids: vec!["ship_listing_a".into()],
-        station_markets: kv("poi_station_a", station_snapshot_at(10, 1_000)),
+        station_markets: Arc::new(kv("poi_station_a", Arc::new(station_snapshot_at(10, 1_000)))),
         salvage_by_poi: kv("poi_station_a", salvage_snapshot(loot("wreck_a", "poi_station_a"), 1_000)),
         ..Default::default()
     };
@@ -1355,7 +1355,7 @@ fn bot_state_cannot_retain_shared_market_and_salvage() {
 #[test]
 fn actor_snapshot_is_at_least_half_smaller_than_shared_world_input() {
     let world = WorldState {
-        station_markets: (0..100).map(|i| (format!("station-{i}"), station_snapshot_at(i + 1, 1_000 + i))).collect(),
+        station_markets: Arc::new((0..100).map(|i| (format!("station-{i}"), Arc::new(station_snapshot_at(i + 1, 1_000 + i)))).collect()),
         wildlife_by_poi: (0..100).map(|i| (format!("poi-{i}"), prayer_state::WildlifePoiSnapshotData::default())).collect(),
         managed_players: (0..100).map(|i| format!("bot-{i}")).collect(),
         ..Default::default()
@@ -1371,7 +1371,7 @@ fn actor_snapshot_is_at_least_half_smaller_than_shared_world_input() {
 #[ignore = "memory scaling benchmark; run explicitly with --ignored --nocapture"]
 fn benchmark_shared_world_at_1_10_50_100_sessions() {
     let knowledge = WorldState {
-        station_markets: (0..500).map(|i| (format!("station-{i}"), station_snapshot_at(i + 1, 10_000 + i))).collect(),
+        station_markets: Arc::new((0..500).map(|i| (format!("station-{i}"), Arc::new(station_snapshot_at(i + 1, 10_000 + i)))).collect()),
         ..Default::default()
     };
     let shared_bytes = serde_json::to_vec(&knowledge.station_markets).expect("knowledge json").len();
@@ -1508,7 +1508,7 @@ async fn state_snapshot_omits_shared_market_memory() {
         apply_live_state(&mut s, bot_at(Some("sol"), Some("poi_station_a"), Some("docked")), &WorldState::default());
         s.touch_state();
     }
-    service.knowledge_state.write().station_markets.insert("poi_station_a".into(), station_snapshot_at(10, 2_000));
+    Arc::make_mut(&mut service.knowledge_state.write().station_markets).insert("poi_station_a".into(), Arc::new(station_snapshot_at(10, 2_000)));
     let k = service.knowledge_state.snapshot();
     let world = crate::state_mapping::map_shared_runtime_world_state(&k.catalog, &k.galaxy, &k.wildlife_by_poi).expect("world");
     assert!(serde_json::to_value(&world).expect("serialize world").get("market").is_none());

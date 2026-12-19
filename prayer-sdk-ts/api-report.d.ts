@@ -373,8 +373,9 @@ export declare class ActionRun extends Run<ActionRunResponse> {
 export {};
 
 // conveniences.d.ts
-import type { FleetSnapshot, GalaxyCatalog, StationMarketData, StateVersions, StationMarketDelta, WorldState } from "./generated/types.js";
+import type { ChatMessageData, FleetSnapshot, GalaxyCatalog, StationMarketData, StateVersions, StationMarketDelta, V1ChatMessagesDelta, WorldState } from "./generated/types.js";
 type StationMarkets = Record<string, StationMarketData>;
+type ChatMessagesBySession = Record<string, Array<ChatMessageData>>;
 /** A fully resolved state response after conditional updates have been merged. */
 export interface StateSnapshot {
     versions: StateVersions;
@@ -386,6 +387,8 @@ export interface StateSnapshot {
 export type WorldStateUpdate = Partial<WorldState> & {
     stationMarkets?: StationMarkets | null;
     stationMarketDelta?: StationMarketDelta | null;
+    chatMessagesBySession?: ChatMessagesBySession | null;
+    chatMessagesDelta?: V1ChatMessagesDelta | null;
 };
 export {};
 
@@ -475,6 +478,6 @@ export { Transport } from "./transport.js";
 /** Generated HTTP wire contracts for advanced integrations. */
 export type * from "./generated/types.js";
 
-// generated/api.d.ts sha256:24f706847b3522d0a72aa72bae625f9594fe0621c4fb7d4424cde5e40df4acb7
+// generated/api.d.ts sha256:5f437e4753073031eafda66fc73ff3b8e227bb745ff5eb6d44c9fe6219b4e757
 
-// generated/types.d.ts sha256:45972e9f353fb63364079161743b0802b21b7740b937ba2ae11e351eb29b54cc
+// generated/types.d.ts sha256:85bc872028515e2fda7886446a93197074b1a64ffb52eced5264c0961f0dc11d

@@ -308,7 +308,11 @@ impl RuntimeService {
                         if let Ok(value) = &api_result {
                             let poi = current_state.bot.location.poi_id.as_deref();
                             if market_related_api_action(tool, api_action) {
-                                if let Some(s) = poi { self.knowledge_state.write().station_markets.remove(s); }
+                                if let Some(s) = poi {
+                                    if self.knowledge_state.read().station_markets.contains_key(s) {
+                                        Arc::make_mut(&mut self.knowledge_state.write().station_markets).remove(s);
+                                    }
+                                }
                             }
                             if crafting_queue_related_api_action(tool, api_action) {
                                 if let Some(msg) = craft_enqueue_response_text(value) { craft_enqueue_message = Some(msg); }

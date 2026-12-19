@@ -123,7 +123,9 @@ impl RuntimeService {
                 continue;
             };
             crate::spacemolt_projection::project_market_book_from_client(&mut projected, &book);
-            updates.extend(projected.world.market.station_markets.clone());
+            for (k, v) in projected.world.market.station_markets.iter() {
+                updates.insert(k.clone(), Arc::clone(v));
+            }
         }
         if updates.is_empty() {
             return;
@@ -153,7 +155,7 @@ impl RuntimeService {
                     prayer_runtime::knowledge::station_market_snapshot_eq(known, &snapshot)
                 })
             {
-                knowledge.station_markets.insert(station_id, snapshot);
+                Arc::make_mut(&mut knowledge.station_markets).insert(station_id, snapshot);
                 changed = true;
             }
         }
@@ -481,7 +483,7 @@ impl RuntimeService {
             let mut knowledge = self.knowledge_state.write();
             let before = knowledge.station_markets.len();
             let mut pruned_market_stations = Vec::new();
-            knowledge.station_markets.retain(|station_id, _| {
+            Arc::make_mut(&mut knowledge.station_markets).retain(|station_id, _| {
                 if occupied_stations.contains(station_id) {
                     true
                 } else {

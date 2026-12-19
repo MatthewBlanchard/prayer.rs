@@ -424,7 +424,7 @@ pub fn project_market_book_from_client(state: &mut ProjectedState, book: &spacem
     for item in book.items.values() { project_market_item(&mut station, item); }
     let station_key = state.bot.location.poi_id.clone().unwrap_or_else(|| book.base_id.clone());
     let mut market = state.world.market.as_ref().clone();
-    market.station_markets.insert(station_key, station.clone());
+    Arc::make_mut(&mut market.station_markets).insert(station_key, Arc::new(station.clone()));
     if state.market_base_id.as_deref() == Some(book.base_id.as_str()) {
         market.buy_orders = station.buy_orders;
         market.sell_orders = station.sell_orders;

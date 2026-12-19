@@ -27,7 +27,7 @@ pub struct WorldState {
     pub galaxy: Arc<GalaxyData>,
     pub shipyard_listing_ids: Vec<String>,
     #[serde(skip, default)]
-    pub station_markets: HashMap<String, StationMarketData>,
+    pub station_markets: Arc<HashMap<String, Arc<StationMarketData>>>,
     #[serde(skip, default)]
     pub station_passengers: HashMap<String, PassengerState>,
     #[serde(skip, default)]
@@ -41,7 +41,7 @@ pub struct WorldState {
     #[serde(skip, default)]
     pub faction_treasury_by_faction: HashMap<String, FactionTreasuryInfo>,
     #[serde(default)]
-    pub facilities_by_poi: HashMap<String, PoiFacilitiesSnapshot>,
+    pub facilities_by_poi: Arc<HashMap<String, Arc<PoiFacilitiesSnapshot>>>,
     #[serde(default)]
     pub owned_facilities_by_player: HashMap<String, spacemolt_lib_rs::schema::FacilityResponse>,
     #[serde(default)]
@@ -49,9 +49,9 @@ pub struct WorldState {
     #[serde(default)]
     pub agent_sightings: HashMap<String, AgentSightingData>,
     #[serde(skip, default)]
-    pub chat_messages_by_session: HashMap<String, Vec<ChatMessageData>>,
+    pub chat_messages_by_session: Arc<HashMap<String, Arc<Vec<ChatMessageData>>>>,
     #[serde(default)]
-    pub faction_by_session: HashMap<String, FactionSnapshotData>,
+    pub faction_by_session: Arc<HashMap<String, Arc<FactionSnapshotData>>>,
     #[serde(default)]
     pub system_agents_by_system: HashMap<String, Vec<AgentSightingData>>,
     #[serde(default)]

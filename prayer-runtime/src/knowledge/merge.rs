@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use crate::engine::{AgentSightingData, StationMarketData};
 use crate::snapshot::WRECKS_REFRESH_TTL;
 use crate::WildlifePoiSnapshotData;
@@ -32,8 +33,8 @@ pub fn world_knowledge_runtime_eq(a: &WorldState, b: &WorldState) -> bool {
         && a.chat_messages_by_session == b.chat_messages_by_session
 }
 
-pub fn station_market_snapshots_eq(a: &HashMap<String, StationMarketData>, b: &HashMap<String, StationMarketData>) -> bool {
-    map_eq(a, b, station_market_snapshot_eq)
+pub fn station_market_snapshots_eq(a: &HashMap<String, Arc<StationMarketData>>, b: &HashMap<String, Arc<StationMarketData>>) -> bool {
+    map_eq(a, b, |l, r| Arc::ptr_eq(l, r) || station_market_snapshot_eq(l, r))
 }
 
 pub fn station_market_snapshot_eq(l: &StationMarketData, r: &StationMarketData) -> bool {

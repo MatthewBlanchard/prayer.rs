@@ -86,6 +86,46 @@ test("state recovers from a mismatched market delta with a full snapshot", async
   assert.equal(stateCalls, 3); assert.equal(recovered.versions.world, 2);
 });
 
+test("state applies keyed fleet and chat deltas with structural sharing", async () => {
+  const urls = []; let stateCalls = 0;
+  const botA = { id: "a", username: "alpha", state: {}, version: 1, observed_at: null, connection: "Connected" };
+  const botB = { id: "b", username: "beta", state: {}, version: 1, observed_at: null, connection: "Connected" };
+  const botA2 = { ...botA, version: 2 };
+  const chatA = [{ channel: "system", content: "hi" }];
+  const chatB = [{ channel: "system", content: "updated" }];
+  const prayer = await connect((url) => {
+    urls.push(url);
+    return response(++stateCalls === 1
+      ? { versions: stateVersions(10, 1, "1"), fleet: { bots: { a: botA, b: botB, removed: botB } }, world: makeWorld({ chatMessagesBySession: { s1: chatA, s2: chatA } }), catalog: CATALOG }
+      : { versions: stateVersions(11, 2, "1"), fleet: null, fleetDelta: { baseVersion: 10, upsert: { a: botA2, c: botB }, remove: ["removed"] }, world: { chatMessagesBySession: null, chatMessagesDelta: { baseVersion: 1, upsert: { s1: chatB }, remove: ["s2"] }, updatedAtUtc: "2026-01-01T00:00:01Z" }, catalog: null });
+  });
+  const first = await prayer.state(); const second = await prayer.state();
+  assert.match(urls.at(-1), /fleet_delta=true/);
+  assert.match(urls.at(-1), /chat_delta=true/);
+  assert.equal(second.fleet.bots.b, first.fleet.bots.b);
+  assert.deepEqual(second.fleet.bots.a, botA2);
+  assert.deepEqual(second.fleet.bots.c, botB);
+  assert.equal(second.fleet.bots.removed, undefined);
+  assert.deepEqual(second.world.chatMessagesBySession.s1, chatB);
+  assert.equal(second.world.chatMessagesBySession.s2, undefined);
+});
+
+test("state recovers from a mismatched fleet delta with a full snapshot", async () => {
+  let stateCalls = 0;
+  const botA = { id: "a", username: "alpha", state: {}, version: 1, observed_at: null, connection: "Connected" };
+  const prayer = await connect(() => {
+    stateCalls += 1;
+    if (stateCalls === 1) return response({ versions: stateVersions(10, 1, "1"), fleet: { bots: { a: botA } }, world: makeWorld(), catalog: CATALOG });
+    if (stateCalls === 2) return response({ versions: stateVersions(11, 1, "1"), fleet: null, fleetDelta: { baseVersion: 99, upsert: {}, remove: [] }, world: null, catalog: null });
+    return response({ versions: stateVersions(11, 1, "1"), fleet: { bots: { a: { ...botA, version: 2 } } }, world: makeWorld(), catalog: CATALOG });
+  });
+  await prayer.state();
+  const recovered = await prayer.state();
+  assert.equal(stateCalls, 3);
+  assert.equal(recovered.versions.fleet, 11);
+  assert.equal(recovered.fleet.bots.a.version, 2);
+});
+
 test("consumer mutation cannot corrupt the internal state cache", async () => {
   let stateCalls = 0;
   const market = { buy_orders: {}, sell_orders: {}, observed_at_unix: 1 };
