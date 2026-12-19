@@ -1662,3 +1662,43 @@ async fn delayed_wallet_refresh_projects_late_payment() {
     pending.await.unwrap().unwrap();
     assert_eq!(session.lock().await.actor.observed.player.credits, Some(89));
 }
+
+#[test]
+fn knowledge_persistence_debounces_burst_and_flushes_latest_snapshot() {
+    let dir = std::env::temp_dir().join(format!("prayer-debounce-{}", Uuid::new_v4()));
+    let path = dir.join("knowledge-state.json");
+    let telemetry = Arc::new(PersistenceTelemetry::default());
+    let worker = KnowledgePersistence::start_with_debounce(
+        path.clone(),
+        Arc::clone(&telemetry),
+        None,
+        Duration::from_secs(60),
+    );
+    for v in 1..=5 {
+        let mut ws = WorldState::default();
+        ws.knowledge_version = v;
+        worker.publish(ws, "burst");
+    }
+    // Debounce window has not elapsed yet; flush forces immediate persistence of latest version.
+    assert!(!path.exists());
+    worker.flush();
+    let saved = std::fs::read_to_string(&path).expect("flushed knowledge file");
+    let parsed: serde_json::Value = serde_json::from_str(&saved).expect("valid json");
+    assert_eq!(parsed["state"]["knowledge_version"], 5);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn process_local_observations_do_not_flag_persisted_change() {
+    let (mut knowledge, mut metadata) = (WorldState::default(), WorldRuntimeMetadata::default());
+    let outcome = crate::service::host::merge_knowledge_state_changes_with_metadata(
+        &mut knowledge,
+        &mut metadata,
+        &market_obs("poi_station_a", 12, 1_000),
+    );
+    assert!(outcome.world_changed);
+    assert!(!outcome.persisted_changed);
+
+    // Repeating identical market snapshot is a no-op for observation_mutates_world.
+    assert!(!crate::service::host::observation_mutates_world(&knowledge, &market_obs("poi_station_a", 12, 1_000)));
+}

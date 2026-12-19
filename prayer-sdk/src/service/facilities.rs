@@ -50,33 +50,44 @@ impl RuntimeService {
         faction_id: Option<&str>,
         faction_owned: Option<&spacemolt_lib_rs::schema::FacilityResponse>,
     ) {
-        let mut knowledge = self.knowledge_state.write();
-        let mut changed = false;
-        if let (Some(id), Some(response)) = (player_id.filter(|id| !id.is_empty()), owned) {
-            if knowledge.owned_facilities_by_player.get(id) != Some(response) {
-                knowledge
-                    .owned_facilities_by_player
-                    .insert(id.to_string(), response.clone());
-                changed = true;
-            }
-        }
-        if let (Some(id), Some(response)) = (faction_id.filter(|id| !id.is_empty()), faction_owned)
-        {
-            if knowledge.owned_facilities_by_faction.get(id) != Some(response) {
-                knowledge
-                    .owned_facilities_by_faction
-                    .insert(id.to_string(), response.clone());
-                changed = true;
-            }
-        }
-        if !changed {
+        let player_id = player_id.filter(|id| !id.is_empty());
+        let faction_id = faction_id.filter(|id| !id.is_empty());
+        let needs_write = {
+            let knowledge = self.knowledge_state.read();
+            player_id.zip(owned).is_some_and(|(id, r)| knowledge.owned_facilities_by_player.get(id) != Some(r))
+                || faction_id.zip(faction_owned).is_some_and(|(id, r)| knowledge.owned_facilities_by_faction.get(id) != Some(r))
+        };
+        if !needs_write {
             return;
         }
-        knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-        let snapshot = knowledge.clone();
-        drop(knowledge);
-        self.knowledge_persistence
-            .publish(snapshot, "after owned facility snapshot");
+        let changed = {
+            let mut knowledge = self.knowledge_state.write();
+            let mut changed = false;
+            if let (Some(id), Some(response)) = (player_id, owned) {
+                if knowledge.owned_facilities_by_player.get(id) != Some(response) {
+                    knowledge
+                        .owned_facilities_by_player
+                        .insert(id.to_string(), response.clone());
+                    changed = true;
+                }
+            }
+            if let (Some(id), Some(response)) = (faction_id, faction_owned) {
+                if knowledge.owned_facilities_by_faction.get(id) != Some(response) {
+                    knowledge
+                        .owned_facilities_by_faction
+                        .insert(id.to_string(), response.clone());
+                    changed = true;
+                }
+            }
+            if changed {
+                knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
+            }
+            changed
+        };
+        if changed {
+            self.knowledge_persistence
+                .publish_shared(self.knowledge_state.snapshot(), "after owned facility snapshot");
+        }
     }
 
     pub async fn facility_query(
@@ -126,10 +137,12 @@ impl RuntimeService {
     }
 
     pub fn remember_facility_snapshot(&self, poi: &str, snapshot: PoiFacilitiesSnapshot) {
-        let knowledge = {
+        if self.knowledge_state.read().facilities_by_poi.get(poi) == Some(&snapshot) {
+            return;
+        }
+        let changed = {
             let mut knowledge = self.knowledge_state.write();
-            let before = knowledge.facilities_by_poi.get(poi).cloned();
-            if before.as_ref() == Some(&snapshot) {
+            if knowledge.facilities_by_poi.get(poi) == Some(&snapshot) {
                 return;
             }
             knowledge
@@ -139,17 +152,22 @@ impl RuntimeService {
                 .facilities_by_poi
                 .insert(poi.to_string(), snapshot);
             knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-            knowledge.clone()
+            true
         };
-        self.knowledge_persistence
-            .publish(knowledge, "after facility snapshot");
+        if changed {
+            self.knowledge_persistence
+                .publish_shared(self.knowledge_state.snapshot(), "after facility snapshot");
+        }
     }
 
     pub fn invalidate_facility_snapshot_for_poi(&self, poi: Option<&str>) {
         let Some(poi) = poi.filter(|poi| !poi.trim().is_empty()) else {
             return;
         };
-        let knowledge = {
+        if !self.knowledge_state.read().facilities_by_poi.contains_key(poi) {
+            return;
+        }
+        let changed = {
             let mut knowledge = self.knowledge_state.write();
             if knowledge.facilities_by_poi.remove(poi).is_none() {
                 return;
@@ -158,10 +176,12 @@ impl RuntimeService {
                 .facilities_by_poi
                 .remove(poi);
             knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-            knowledge.clone()
+            true
         };
-        self.knowledge_persistence
-            .publish(knowledge, "after facility invalidation");
+        if changed {
+            self.knowledge_persistence
+                .publish_shared(self.knowledge_state.snapshot(), "after facility invalidation");
+        }
     }
 
     pub fn invalidate_owned_facility_snapshots(
@@ -169,7 +189,15 @@ impl RuntimeService {
         player_id: Option<&str>,
         faction_id: Option<&str>,
     ) {
-        let snapshot = {
+        let has_any = {
+            let knowledge = self.knowledge_state.read();
+            player_id.is_some_and(|id| knowledge.owned_facilities_by_player.contains_key(id))
+                || faction_id.is_some_and(|id| knowledge.owned_facilities_by_faction.contains_key(id))
+        };
+        if !has_any {
+            return;
+        }
+        let changed = {
             let mut knowledge = self.knowledge_state.write();
             let player_removed = player_id
                 .is_some_and(|id| knowledge.owned_facilities_by_player.remove(id).is_some());
@@ -179,35 +207,32 @@ impl RuntimeService {
                 return;
             }
             knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-            knowledge.clone()
+            true
         };
-        self.knowledge_persistence
-            .publish(snapshot, "after owned facility invalidation");
+        if changed {
+            self.knowledge_persistence
+                .publish_shared(self.knowledge_state.snapshot(), "after owned facility invalidation");
+        }
     }
 
     pub fn invalidate_station_passengers_for_poi(&self, poi: Option<&str>) {
         let Some(poi) = poi.map(str::trim).filter(|poi| !poi.is_empty()) else {
             return;
         };
-        let snapshot = {
-            let mut knowledge = self.knowledge_state.write();
-            let removed_board = knowledge.station_passengers.remove(poi).is_some();
-            let removed_freshness = self
-                .knowledge_metadata
-                .write()
-                .station_passengers_fetched_at_by_station
-                .remove(poi)
-                .is_some();
-            if removed_board || removed_freshness {
-                knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
-                Some(knowledge.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(snapshot) = snapshot {
-            self.knowledge_persistence
-                .publish(snapshot, "after station passenger invalidation");
+        let removed_freshness = self
+            .knowledge_metadata
+            .write()
+            .station_passengers_fetched_at_by_station
+            .remove(poi)
+            .is_some();
+        let has_board = self.knowledge_state.read().station_passengers.contains_key(poi);
+        if !has_board && !removed_freshness {
+            return;
+        }
+        let mut knowledge = self.knowledge_state.write();
+        let removed_board = knowledge.station_passengers.remove(poi).is_some();
+        if removed_board || removed_freshness {
+            knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
         }
     }
 }

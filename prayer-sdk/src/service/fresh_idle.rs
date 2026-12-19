@@ -178,6 +178,9 @@ impl RuntimeService {
         if s.bot_id.is_none() {
             s.bot_id = bot.player.id.as_deref().map(BotId::from);
         }
+        if let Some(bot_id) = s.bot_id.as_ref() {
+            self.index_bot_id(id, bot_id);
+        }
         knowledge::apply_live_state_inner(
             s,
             bot,

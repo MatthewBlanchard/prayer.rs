@@ -170,6 +170,7 @@ pub struct RuntimeService {
     session_store: Arc<SessionStore>,
     roster_sequence: AtomicU64,
     session_labels: RwLock<HashMap<String, Uuid>>,
+    bot_id_index: RwLock<HashMap<String, Uuid>>,
     active_script_runs: Arc<ParkingMutex<HashMap<Uuid, ScriptRunInfo>>>,
     spacemolt_client: Arc<SpacemoltClient>,
     spacemolt_base_url: String,
@@ -220,6 +221,7 @@ impl RuntimeService {
             session_store: Arc::new(SessionStore::new(Arc::clone(&sessions), session_state_path.clone(), Arc::clone(&persistence_telemetry))),
             sessions, roster_sequence: AtomicU64::new(1),
             session_labels: Default::default(),
+            bot_id_index: Default::default(),
             active_script_runs: Default::default(), spacemolt_client, spacemolt_base_url,
             canonical_catalog_gate: Mutex::new(()), canonical_catalog_loaded: AtomicBool::new(false),
             canonical_map_gate: Mutex::new(()), canonical_map_loaded: AtomicBool::new(false),
@@ -279,10 +281,10 @@ impl RuntimeService {
         }
         match fetch_faction_treasury_snapshot(self, id, faction_id).await {
             Ok(Some(snap)) => {
-                self.knowledge_state.write().faction_treasury_by_faction.insert(
-                    faction_id.into(),
-                    FactionTreasuryInfo { faction_name: snap.faction_name, treasury: snap.treasury },
-                );
+                let next = FactionTreasuryInfo { faction_name: snap.faction_name, treasury: snap.treasury };
+                if self.knowledge_state.read().faction_treasury_by_faction.get(faction_id) != Some(&next) {
+                    self.knowledge_state.write().faction_treasury_by_faction.insert(faction_id.into(), next);
+                }
                 self.knowledge_metadata.write().faction_treasury_fetched_at_by_key.insert(faction_id.into(), Instant::now());
             }
             Ok(None) => {}
@@ -291,6 +293,16 @@ impl RuntimeService {
     }
 
     pub fn knowledge_version(&self) -> u64 { self.knowledge_state.read().knowledge_version }
+
+    pub fn flush_knowledge_persistence(&self) { self.knowledge_persistence.flush(); }
+
+    pub(crate) fn index_bot_id(&self, id: Uuid, bot_id: &BotId) {
+        let key = bot_id.as_str();
+        if self.bot_id_index.read().get(key) == Some(&id) {
+            return;
+        }
+        self.bot_id_index.write().insert(key.to_string(), id);
+    }
 
     pub fn note_session_changed(&self, _id: Uuid) -> u64 {
         self.roster_sequence.load(Ordering::Acquire)

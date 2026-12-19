@@ -13,20 +13,40 @@ pub struct KnowledgePersistenceRequest {
     pub context: &'static str,
 }
 
+const DEFAULT_KNOWLEDGE_PERSIST_DEBOUNCE: Duration = Duration::from_secs(15);
+
+fn default_knowledge_persist_debounce() -> Duration {
+    if cfg!(test) { Duration::ZERO } else { DEFAULT_KNOWLEDGE_PERSIST_DEBOUNCE }
+}
+
+enum KnowledgePersistSignal {
+    Wake,
+    Flush(mpsc::SyncSender<()>),
+}
+
 pub struct KnowledgePersistence {
     pending: Arc<ParkingMutex<Option<KnowledgePersistenceRequest>>>,
-    wake_tx: mpsc::SyncSender<()>,
+    wake_tx: mpsc::SyncSender<KnowledgePersistSignal>,
     path: PathBuf,
     telemetry: Arc<PersistenceTelemetry>,
 }
 
 impl KnowledgePersistence {
     pub fn start(path: PathBuf, telemetry: Arc<PersistenceTelemetry>, persisted_version: Option<u64>) -> Self {
+        Self::start_with_debounce(path, telemetry, persisted_version, default_knowledge_persist_debounce())
+    }
+
+    pub fn start_with_debounce(
+        path: PathBuf,
+        telemetry: Arc<PersistenceTelemetry>,
+        persisted_version: Option<u64>,
+        debounce: Duration,
+    ) -> Self {
         let pending = Arc::new(ParkingMutex::new(None));
-        let (wake_tx, wake_rx) = mpsc::sync_channel(1);
+        let (wake_tx, wake_rx) = mpsc::sync_channel(4);
         let (wp, wpath, wt) = (Arc::clone(&pending), path.clone(), Arc::clone(&telemetry));
         if let Err(err) = thread::Builder::new().name("knowledge-persistence".into())
-            .spawn(move || run_knowledge_persistence_worker(wpath, wt, wp, wake_rx, persisted_version))
+            .spawn(move || run_knowledge_persistence_worker(wpath, wt, wp, wake_rx, persisted_version, debounce))
         {
             let failures = telemetry.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
             warn!(path = %path.display(), failures, error = %err, "failed to start knowledge persistence worker");
@@ -41,9 +61,16 @@ impl KnowledgePersistence {
     pub fn publish_shared(&self, snapshot: Arc<WorldState>, context: &'static str) {
         let request = KnowledgePersistenceRequest { snapshot, context };
         if !replace_pending_knowledge_snapshot(&mut self.pending.lock(), request) { return; }
-        if let Err(TrySendError::Disconnected(())) = self.wake_tx.try_send(()) {
+        if let Err(TrySendError::Disconnected(_)) = self.wake_tx.try_send(KnowledgePersistSignal::Wake) {
             let failures = self.telemetry.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
             warn!(path = %self.path.display(), failures, context, "knowledge persistence worker is unavailable");
+        }
+    }
+
+    pub fn flush(&self) {
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        if self.wake_tx.send(KnowledgePersistSignal::Flush(done_tx)).is_ok() {
+            let _ = done_rx.recv_timeout(Duration::from_secs(10));
         }
     }
 }
@@ -59,42 +86,62 @@ pub fn replace_pending_knowledge_snapshot(
     true
 }
 
-pub fn run_knowledge_persistence_worker(
+fn persist_pending_knowledge(
+    path: &Path,
+    telemetry: &PersistenceTelemetry,
+    pending: &ParkingMutex<Option<KnowledgePersistenceRequest>>,
+    latest_attempted_version: &mut Option<u64>,
+) {
+    let Some(request) = pending.lock().take() else { return };
+    let version = request.snapshot.knowledge_version;
+    if latest_attempted_version.is_some_and(|latest| version <= latest) { return; }
+    *latest_attempted_version = Some(version);
+    match save_knowledge_state(path, &request.snapshot) {
+        Ok(()) => debug!(path = %path.display(), knowledge_version = version, context = request.context, "knowledge cache persisted"),
+        Err(err) => {
+            let failures = telemetry.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
+            warn!(path = %path.display(), knowledge_version = version, failures, error = %err, context = request.context, "knowledge cache save failed");
+        }
+    }
+}
+
+fn run_knowledge_persistence_worker(
     path: PathBuf,
     telemetry: Arc<PersistenceTelemetry>,
     pending: Arc<ParkingMutex<Option<KnowledgePersistenceRequest>>>,
-    wake_rx: mpsc::Receiver<()>,
+    wake_rx: mpsc::Receiver<KnowledgePersistSignal>,
     mut latest_attempted_version: Option<u64>,
+    debounce: Duration,
 ) {
-    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(rt) => rt,
-        Err(err) => {
-            let failures = telemetry.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
-            warn!(path = %path.display(), failures, error = %err, "failed to initialize knowledge persistence worker runtime");
-            return;
+    while let Ok(signal) = wake_rx.recv() {
+        let mut flush_waiters = Vec::new();
+        let immediate = match signal {
+            KnowledgePersistSignal::Wake => false,
+            KnowledgePersistSignal::Flush(tx) => {
+                flush_waiters.push(tx);
+                true
+            }
+        };
+        if !immediate && !debounce.is_zero() {
+            let deadline = Instant::now() + debounce;
+            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                if remaining.is_zero() { break; }
+                match wake_rx.recv_timeout(remaining) {
+                    Ok(KnowledgePersistSignal::Wake) => continue,
+                    Ok(KnowledgePersistSignal::Flush(tx)) => {
+                        flush_waiters.push(tx);
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
         }
-    };
-    while wake_rx.recv().is_ok() {
-        let Some(request) = pending.lock().take() else { continue };
-        let version = request.snapshot.knowledge_version;
-        if latest_attempted_version.is_some_and(|latest| version <= latest) { continue; }
-        latest_attempted_version = Some(version);
-        let (write_path, snapshot) = (path.clone(), Arc::clone(&request.snapshot));
-        let res = runtime.block_on(async move {
-            tokio::task::spawn_blocking(move || save_knowledge_state(&write_path, &snapshot)).await
-        });
-        match res {
-            Ok(Ok(())) => debug!(path = %path.display(), knowledge_version = version, context = request.context, "knowledge cache persisted"),
-            Ok(Err(err)) => {
-                let failures = telemetry.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
-                warn!(path = %path.display(), knowledge_version = version, failures, error = %err, context = request.context, "knowledge cache save failed");
-            }
-            Err(err) => {
-                let failures = telemetry.save_failures.fetch_add(1, Ordering::Relaxed) + 1;
-                warn!(path = %path.display(), knowledge_version = version, failures, error = %err, context = request.context, "knowledge cache save task failed");
-            }
+        persist_pending_knowledge(&path, &telemetry, &pending, &mut latest_attempted_version);
+        for tx in flush_waiters {
+            let _ = tx.try_send(());
         }
     }
+    persist_pending_knowledge(&path, &telemetry, &pending, &mut latest_attempted_version);
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

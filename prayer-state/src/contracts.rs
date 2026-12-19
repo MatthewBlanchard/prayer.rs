@@ -20,7 +20,7 @@ macro_rules! camel_dtos {
 macro_rules! schema_dtos {
     ($($(#[$sa:meta])* pub struct $name:ident { $($(#[$fa:meta])* pub $f:ident : $t:ty),* $(,)? })*) => {$(
         $(#[$sa])*
-        #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+        #[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
         #[serde(rename_all = "camelCase")]
         pub struct $name { $($(#[$fa])* pub $f: $t,)* }
     )*};

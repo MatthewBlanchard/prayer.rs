@@ -85,11 +85,11 @@ export class Prayer {
       if (!(error instanceof PrayerCompatibilityError) || !response.world?.stationMarketDelta) throw error;
       const r = await this.api.getState({}, options);
       if (!r.fleet || !r.world || !r.catalog) throw error;
-      return this.stateCache = deepFreeze({ versions: r.versions, fleet: r.fleet, world: applyWorldUpdate(undefined, undefined, r.world), catalog: r.catalog });
+      return this.stateCache = freezeSnapshot({ versions: r.versions, fleet: r.fleet, world: applyWorldUpdate(undefined, undefined, r.world), catalog: r.catalog });
     }
     const catalog = response.catalog ?? this.stateCache?.catalog;
     if (!fleet || !world || !catalog) throw new PrayerCompatibilityError("Prayer API returned an incomplete initial state snapshot");
-    return this.stateCache = deepFreeze({ versions: response.versions, fleet, world, catalog });
+    return this.stateCache = freezeSnapshot({ versions: response.versions, fleet, world, catalog });
   }
   async bot(selector: string, options?: RequestOptions): Promise<Bot> {
     return new Bot(this.api, await recover(() => this.api.getBot(selector, options), options), (o) => this.state(o));
@@ -119,10 +119,31 @@ function applyWorldUpdate(previous: WorldState | undefined, previousMarketVersio
   return merged as WorldState;
 }
 
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
-  for (const child of Object.values(value)) deepFreeze(child);
-  return Object.freeze(value);
+function freezeIfObject(value: unknown): void {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) Object.freeze(value);
+}
+
+function freezeSnapshot(snapshot: StateSnapshot): StateSnapshot {
+  freezeIfObject(snapshot.versions);
+  freezeIfObject(snapshot.fleet);
+  freezeIfObject(snapshot.fleet.bots);
+  freezeIfObject(snapshot.world);
+  freezeIfObject(snapshot.world.map);
+  freezeIfObject(snapshot.world.resources);
+  freezeIfObject(snapshot.world.wildlife);
+  freezeIfObject(snapshot.world.stationMarkets);
+  freezeIfObject(snapshot.world.storageByPlayer);
+  freezeIfObject(snapshot.world.factionStorageByFactionPoi);
+  freezeIfObject(snapshot.world.facilitiesByPoi);
+  freezeIfObject(snapshot.world.ownedFacilitiesByPlayer);
+  freezeIfObject(snapshot.world.ownedFacilitiesByFaction);
+  freezeIfObject(snapshot.world.stationPassengers);
+  freezeIfObject(snapshot.world.salvageByPoi);
+  freezeIfObject(snapshot.world.agentSightings);
+  freezeIfObject(snapshot.world.chatMessagesBySession);
+  freezeIfObject(snapshot.world.factionBySession);
+  freezeIfObject(snapshot.catalog);
+  return Object.freeze(snapshot);
 }
 
 export class Bot {

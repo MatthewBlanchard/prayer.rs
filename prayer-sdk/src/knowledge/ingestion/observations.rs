@@ -4,45 +4,18 @@ use super::super::*;
 
 fn trimmed_non_empty(v: Option<&str>) -> Option<&str> { v.map(str::trim).filter(|s| !s.is_empty()) }
 
-pub fn merge_knowledge_state_with_metadata(
-    knowledge: &mut WorldState,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MergeOutcome {
+    pub world_changed: bool,
+    pub persisted_changed: bool,
+}
+
+pub fn apply_observation_metadata(
+    knowledge: &WorldState,
     metadata: &mut prayer_runtime::knowledge::WorldRuntimeMetadata,
     observation: &StateObservation,
-) -> bool {
+) {
     let (fetched, world) = (&observation.bot.state, &observation.world);
-    let fetched_galaxy = world.galaxy.as_ref();
-    let mut changed = false;
-
-    if let Some(catalog) = &observation.catalog {
-        if knowledge.catalog.as_ref() != catalog {
-            info!(catalog_version = catalog.version.as_deref().unwrap_or("(none)"), items = catalog.items.len(), ships = catalog.ships.len(), recipes = catalog.recipes.len(), "replacing canonical catalog snapshot");
-            knowledge.catalog = Arc::new(catalog.clone());
-            changed = true;
-        }
-    }
-
-    if galaxy_observation_changes(knowledge.galaxy.as_ref(), observation) {
-        let mut galaxy = knowledge.galaxy.as_ref().clone();
-        for (system_id, incoming) in &fetched_galaxy.system_records {
-            if !incoming.pois_complete { continue; }
-            let cur_stamp = galaxy.system_records.get(system_id).and_then(|s| s.last_scanned_unix).unwrap_or_default();
-            let inc_stamp = incoming.last_scanned_unix.unwrap_or(incoming.observed_at_unix);
-            if inc_stamp >= cur_stamp {
-                let inc_ids: HashSet<&str> = fetched_galaxy.poi_records.values().filter(|p| p.system_id == *system_id).map(|p| p.id.as_str()).collect();
-                galaxy.poi_records.retain(|id, p| p.system_id != *system_id || inc_ids.contains(id.as_str()) || p.last_observed_unix.is_some_and(|t| t > inc_stamp));
-            }
-        }
-        for (id, inc) in &fetched_galaxy.system_records { merge_system_record(galaxy.system_records.entry(id.clone()).or_default(), inc); }
-        for (id, inc) in &fetched_galaxy.poi_records { merge_observed_poi(&mut galaxy, id, inc); }
-        if galaxy != *knowledge.galaxy {
-            let routing_changed = galaxy.system_records.len() != knowledge.galaxy.system_records.len()
-                || galaxy.system_records.iter().any(|(id, s)| knowledge.galaxy.system_records.get(id).is_none_or(|k| k.connections != s.connections || k.is_stronghold != s.is_stronghold));
-            if routing_changed { galaxy.invalidate_routes(); }
-            knowledge.galaxy = Arc::new(galaxy);
-            changed = true;
-        }
-    }
-
     let now = Instant::now();
     if observation.map_fetched { metadata.map_fetched_at = Some(now); }
     if observation.agents_fetched {
@@ -73,14 +46,39 @@ pub fn merge_knowledge_state_with_metadata(
             }
         }
     }
-
-    if world.market.shipyard_listings.iter().any(|id| !knowledge.shipyard_listing_ids.contains(id)) { changed = true; }
-    merge_unique_strings(&mut knowledge.shipyard_listing_ids, &world.market.shipyard_listings);
-    for (station_id, snap) in &world.market.station_markets {
-        if !knowledge.station_markets.get(station_id).is_some_and(|k| prayer_runtime::knowledge::station_market_snapshot_eq(k, snap)) {
-            changed = true;
+    if observation.docked_passengers_fetched {
+        let station_id = trimmed_non_empty(fetched.location.poi_id.as_deref()).unwrap_or(world.passengers.station.as_str()).trim();
+        if !station_id.is_empty() {
+            metadata.station_passengers_fetched_at_by_station.insert(station_id.into(), now);
         }
-        knowledge.station_markets.insert(station_id.clone(), snap.clone());
+    }
+}
+
+pub fn observation_has_metadata_updates(observation: &StateObservation) -> bool {
+    observation.map_fetched
+        || observation.agents_fetched
+        || observation.nearby_fetched
+        || observation.wrecks_fetched
+        || observation.docked_faction_storage_fetched
+        || observation.docked_storage_fetched
+        || observation.docked_passengers_fetched
+}
+
+pub fn observation_mutates_world(knowledge: &WorldState, observation: &StateObservation) -> bool {
+    let (fetched, world) = (&observation.bot.state, &observation.world);
+    if observation.catalog.as_ref().is_some_and(|c| knowledge.catalog.as_ref() != c) {
+        return true;
+    }
+    if galaxy_observation_changes(knowledge.galaxy.as_ref(), observation) {
+        return true;
+    }
+    if world.market.shipyard_listings.iter().any(|id| !knowledge.shipyard_listing_ids.contains(id)) {
+        return true;
+    }
+    if world.market.station_markets.iter().any(|(station_id, snap)| {
+        knowledge.station_markets.get(station_id) != Some(snap)
+    }) {
+        return true;
     }
     if observation.docked_passengers_fetched {
         let station_id = trimmed_non_empty(fetched.location.poi_id.as_deref()).unwrap_or(world.passengers.station.as_str()).trim();
@@ -89,36 +87,158 @@ pub fn merge_knowledge_state_with_metadata(
                 station: station_id.into(), waiting_count: world.passengers.waiting_count,
                 waiting: Arc::clone(&world.passengers.waiting), ..Default::default()
             };
-            knowledge.station_passengers.insert(station_id.into(), sp);
-            metadata.station_passengers_fetched_at_by_station.insert(station_id.into(), now);
-            info!(station_id, waiting_count = world.passengers.waiting_count, waiting_len = world.passengers.waiting.len(), "merged station passenger board into knowledge");
-        } else {
-            info!(current_poi = fetched.location.poi_id.as_deref().unwrap_or("(none)"), passenger_station = %world.passengers.station, "skipped station passenger board merge without station id");
+            if knowledge.station_passengers.get(station_id) != Some(&sp) {
+                return true;
+            }
         }
     }
     if let Some(poi) = trimmed_non_empty(world.salvage.last_seen_poi.as_deref()) {
-        knowledge.salvage_by_poi.insert(poi.into(), world.salvage.as_ref().clone());
+        if knowledge.salvage_by_poi.get(poi) != Some(world.salvage.as_ref()) {
+            return true;
+        }
     }
     if !world.storage.is_empty() {
         if let Some(player) = storage_player_key_for_actor(fetched) {
-            let storage = knowledge.storage_by_player.entry(player.into()).or_default();
-            for (station_id, items) in world.storage.iter() {
-                if storage.get(station_id) != Some(items) { changed = true; }
-                storage.insert(station_id.clone(), items.clone());
+            let existing = knowledge.storage_by_player.get(player);
+            if world.storage.iter().any(|(station_id, items)| existing.and_then(|s| s.get(station_id)) != Some(items)) {
+                return true;
             }
         }
     }
     if observation.docked_faction_storage_fetched {
         if let (Some(fk), Some(poi)) = (faction_storage_key_for_actor(fetched), trimmed_non_empty(fetched.location.poi_id.as_deref())) {
             if knowledge.faction_storage_by_faction_poi.get(fk).and_then(|s| s.get(poi)) != Some(world.faction_storage.as_ref()) {
-                changed = true;
+                return true;
             }
-            knowledge.faction_storage_by_faction_poi.entry(fk.into()).or_default().insert(poi.into(), world.faction_storage.as_ref().clone());
         }
     }
     if !world.faction_garage.ships.is_empty() {
         if let Some(fk) = faction_garage_key_for_actor(fetched) {
-            if faction_garage_has_locations(&world.faction_garage) {
+            if faction_garage_has_locations(&world.faction_garage)
+                && knowledge.faction_garage_by_faction.get(fk) != Some(&world.faction_garage)
+            {
+                return true;
+            }
+        }
+    }
+    if observation.agents.is_some() {
+        return true;
+    }
+    if let Some(w) = &observation.wildlife {
+        if !w.snapshot.poi_id.trim().is_empty()
+            && knowledge.wildlife_by_poi.get(&w.snapshot.poi_id) != Some(&w.snapshot)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn merge_knowledge_state_changes_with_metadata(
+    knowledge: &mut WorldState,
+    metadata: &mut prayer_runtime::knowledge::WorldRuntimeMetadata,
+    observation: &StateObservation,
+) -> MergeOutcome {
+    let (fetched, world) = (&observation.bot.state, &observation.world);
+    let fetched_galaxy = world.galaxy.as_ref();
+    let mut world_changed = false;
+    let mut persisted_changed = false;
+
+    if let Some(catalog) = &observation.catalog {
+        if knowledge.catalog.as_ref() != catalog {
+            info!(catalog_version = catalog.version.as_deref().unwrap_or("(none)"), items = catalog.items.len(), ships = catalog.ships.len(), recipes = catalog.recipes.len(), "replacing canonical catalog snapshot");
+            knowledge.catalog = Arc::new(catalog.clone());
+            world_changed = true;
+            persisted_changed = true;
+        }
+    }
+
+    if galaxy_observation_changes(knowledge.galaxy.as_ref(), observation) {
+        let mut galaxy = knowledge.galaxy.as_ref().clone();
+        for (system_id, incoming) in &fetched_galaxy.system_records {
+            if !incoming.pois_complete { continue; }
+            let cur_stamp = galaxy.system_records.get(system_id).and_then(|s| s.last_scanned_unix).unwrap_or_default();
+            let inc_stamp = incoming.last_scanned_unix.unwrap_or(incoming.observed_at_unix);
+            if inc_stamp >= cur_stamp {
+                let inc_ids: HashSet<&str> = fetched_galaxy.poi_records.values().filter(|p| p.system_id == *system_id).map(|p| p.id.as_str()).collect();
+                galaxy.poi_records.retain(|id, p| p.system_id != *system_id || inc_ids.contains(id.as_str()) || p.last_observed_unix.is_some_and(|t| t > inc_stamp));
+            }
+        }
+        for (id, inc) in &fetched_galaxy.system_records { merge_system_record(galaxy.system_records.entry(id.clone()).or_default(), inc); }
+        for (id, inc) in &fetched_galaxy.poi_records { merge_observed_poi(&mut galaxy, id, inc); }
+        if galaxy != *knowledge.galaxy {
+            let routing_changed = galaxy.system_records.len() != knowledge.galaxy.system_records.len()
+                || galaxy.system_records.iter().any(|(id, s)| knowledge.galaxy.system_records.get(id).is_none_or(|k| k.connections != s.connections || k.is_stronghold != s.is_stronghold));
+            if routing_changed { galaxy.invalidate_routes(); }
+            knowledge.galaxy = Arc::new(galaxy);
+            world_changed = true;
+            persisted_changed = true;
+        }
+    }
+
+    apply_observation_metadata(knowledge, metadata, observation);
+
+    if world.market.shipyard_listings.iter().any(|id| !knowledge.shipyard_listing_ids.contains(id)) {
+        world_changed = true;
+        persisted_changed = true;
+    }
+    merge_unique_strings(&mut knowledge.shipyard_listing_ids, &world.market.shipyard_listings);
+    for (station_id, snap) in &world.market.station_markets {
+        let existing = knowledge.station_markets.get(station_id);
+        if !existing.is_some_and(|k| prayer_runtime::knowledge::station_market_snapshot_eq(k, snap)) {
+            world_changed = true;
+        }
+        if existing != Some(snap) {
+            knowledge.station_markets.insert(station_id.clone(), snap.clone());
+        }
+    }
+    if observation.docked_passengers_fetched {
+        let station_id = trimmed_non_empty(fetched.location.poi_id.as_deref()).unwrap_or(world.passengers.station.as_str()).trim();
+        if !station_id.is_empty() {
+            let sp = prayer_state::PassengerState {
+                station: station_id.into(), waiting_count: world.passengers.waiting_count,
+                waiting: Arc::clone(&world.passengers.waiting), ..Default::default()
+            };
+            if knowledge.station_passengers.get(station_id) != Some(&sp) {
+                knowledge.station_passengers.insert(station_id.into(), sp);
+                info!(station_id, waiting_count = world.passengers.waiting_count, waiting_len = world.passengers.waiting.len(), "merged station passenger board into knowledge");
+            }
+        } else {
+            info!(current_poi = fetched.location.poi_id.as_deref().unwrap_or("(none)"), passenger_station = %world.passengers.station, "skipped station passenger board merge without station id");
+        }
+    }
+    if let Some(poi) = trimmed_non_empty(world.salvage.last_seen_poi.as_deref()) {
+        if knowledge.salvage_by_poi.get(poi) != Some(world.salvage.as_ref()) {
+            knowledge.salvage_by_poi.insert(poi.into(), world.salvage.as_ref().clone());
+        }
+    }
+    if !world.storage.is_empty() {
+        if let Some(player) = storage_player_key_for_actor(fetched) {
+            let storage = knowledge.storage_by_player.entry(player.into()).or_default();
+            for (station_id, items) in world.storage.iter() {
+                if storage.get(station_id) != Some(items) {
+                    world_changed = true;
+                    persisted_changed = true;
+                    storage.insert(station_id.clone(), items.clone());
+                }
+            }
+        }
+    }
+    if observation.docked_faction_storage_fetched {
+        if let (Some(fk), Some(poi)) = (faction_storage_key_for_actor(fetched), trimmed_non_empty(fetched.location.poi_id.as_deref())) {
+            if knowledge.faction_storage_by_faction_poi.get(fk).and_then(|s| s.get(poi)) != Some(world.faction_storage.as_ref()) {
+                world_changed = true;
+                persisted_changed = true;
+                knowledge.faction_storage_by_faction_poi.entry(fk.into()).or_default().insert(poi.into(), world.faction_storage.as_ref().clone());
+            }
+        }
+    }
+    if !world.faction_garage.ships.is_empty() {
+        if let Some(fk) = faction_garage_key_for_actor(fetched) {
+            if faction_garage_has_locations(&world.faction_garage)
+                && knowledge.faction_garage_by_faction.get(fk) != Some(&world.faction_garage)
+            {
+                persisted_changed = true;
                 knowledge.faction_garage_by_faction.insert(fk.into(), world.faction_garage.clone());
             }
         }
@@ -132,44 +252,97 @@ pub fn merge_knowledge_state_with_metadata(
             let key = s.sighting_key().to_string();
             let before = knowledge.agent_sightings.get(&key).cloned();
             merge_agent_sighting(&mut knowledge.agent_sightings, &s);
-            if before.as_ref() != knowledge.agent_sightings.get(&key) { changed = true; }
+            if before.as_ref() != knowledge.agent_sightings.get(&key) {
+                world_changed = true;
+                persisted_changed = true;
+            }
             current_agents.push(s);
         }
         current_agents.sort_by(|a, b| a.sighting_key().cmp(b.sighting_key()).then_with(|| a.contact.username.cmp(&b.contact.username)));
         if !knowledge.system_agents_by_system.get(&sys).is_some_and(|k| {
             k.len() == current_agents.len() && k.iter().zip(&current_agents).all(|(l, r)| prayer_runtime::knowledge::agent_current_snapshot_eq(l, r))
         }) {
-            changed = true;
+            world_changed = true;
+            persisted_changed = true;
+            knowledge.system_agents_by_system.insert(sys, current_agents);
         }
-        knowledge.system_agents_by_system.insert(sys, current_agents);
     }
     if let Some(w) = &observation.wildlife {
-        if !w.snapshot.poi_id.trim().is_empty() {
-            if !knowledge.wildlife_by_poi.get(&w.snapshot.poi_id).is_some_and(|k| prayer_runtime::knowledge::wildlife_snapshot_eq(k, &w.snapshot)) {
-                changed = true;
-            }
+        if !w.snapshot.poi_id.trim().is_empty()
+            && !knowledge.wildlife_by_poi.get(&w.snapshot.poi_id).is_some_and(|k| prayer_runtime::knowledge::wildlife_snapshot_eq(k, &w.snapshot))
+        {
+            world_changed = true;
+            persisted_changed = true;
             knowledge.wildlife_by_poi.insert(w.snapshot.poi_id.clone(), w.snapshot.clone());
         }
     }
-    changed
+    MergeOutcome { world_changed, persisted_changed }
+}
+
+pub fn merge_knowledge_state_with_metadata(
+    knowledge: &mut WorldState,
+    metadata: &mut prayer_runtime::knowledge::WorldRuntimeMetadata,
+    observation: &StateObservation,
+) -> bool {
+    merge_knowledge_state_changes_with_metadata(knowledge, metadata, observation).world_changed
 }
 
 fn galaxy_observation_changes(current: &GalaxyData, observation: &StateObservation) -> bool {
     let incoming = observation.world.galaxy.as_ref();
-    let mut probe = current.clone();
-    for (id, v) in &incoming.system_records { merge_system_record(probe.system_records.entry(id.clone()).or_default(), v); }
-    for (id, v) in &incoming.poi_records { merge_observed_poi(&mut probe, id, v); }
-    if probe.system_records != current.system_records || probe.poi_records != current.poi_records { return true; }
-    incoming.system_records.iter().any(|(sys_id, sys)| {
-        if !sys.pois_complete { return false; }
-        let cur_stamp = current.system_records.get(sys_id).and_then(|k| k.last_scanned_unix).unwrap_or_default();
-        if sys.last_scanned_unix.unwrap_or(sys.observed_at_unix) < cur_stamp { return false; }
-        let cur_ids: HashSet<&str> = current.poi_records.values().filter(|p| p.system_id == *sys_id).map(|p| p.id.as_str()).collect();
-        let inc_ids: HashSet<&str> = incoming.poi_records.values().filter(|p| p.system_id == *sys_id).map(|p| p.id.as_str()).collect();
-        cur_ids != inc_ids
-    })
+    if incoming.system_records.is_empty() && incoming.poi_records.is_empty() {
+        return false;
+    }
+    for (sys_id, inc) in &incoming.system_records {
+        match current.system_records.get(sys_id) {
+            Some(cur) => {
+                let mut probe = cur.clone();
+                merge_system_record(&mut probe, inc);
+                if probe != *cur {
+                    return true;
+                }
+            }
+            None => return true,
+        }
+        if inc.pois_complete {
+            let cur_stamp = current.system_records.get(sys_id).and_then(|k| k.last_scanned_unix).unwrap_or_default();
+            let inc_stamp = inc.last_scanned_unix.unwrap_or(inc.observed_at_unix);
+            if inc_stamp >= cur_stamp {
+                let inc_ids: HashSet<&str> = incoming.poi_records.values()
+                    .filter(|p| p.system_id == *sys_id)
+                    .map(|p| p.id.as_str())
+                    .collect();
+                let would_prune = current.poi_records.iter().any(|(id, p)| {
+                    p.system_id == *sys_id
+                        && !inc_ids.contains(id.as_str())
+                        && !p.last_observed_unix.is_some_and(|t| t > inc_stamp)
+                });
+                if would_prune {
+                    return true;
+                }
+            }
+        }
+    }
+    for (poi_id, inc) in &incoming.poi_records {
+        let eff_scanned = latest(
+            current.system_records.get(&inc.system_id).and_then(|s| s.last_scanned_unix),
+            incoming.system_records.get(&inc.system_id).and_then(|s| s.last_scanned_unix),
+        );
+        if inc.info.poi_type == "wormhole_entrance" && eff_scanned > inc.last_observed_unix {
+            continue;
+        }
+        match current.poi_records.get(poi_id) {
+            Some(cur) => {
+                let mut probe = cur.clone();
+                merge_poi_record(&mut probe, inc);
+                if probe != *cur {
+                    return true;
+                }
+            }
+            None => return true,
+        }
+    }
+    false
 }
-
 fn merge_system_record(cur: &mut prayer_state::SystemKnowledge, inc: &prayer_state::SystemKnowledge) {
     if cur.id.is_empty() { *cur = inc.clone(); return; }
     if cur.id != inc.id { warn!(current_id = %cur.id, incoming_id = %inc.id, "rejected conflicting system observation identity"); return; }
