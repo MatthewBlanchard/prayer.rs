@@ -467,6 +467,9 @@ pub struct RouteSelection {
     pub to: String,
     pub to_system: String,
     pub hops: Vec<String>,
+    /// Zero-based hop index to departure entrance ID. Missing entries are ordinary jumps.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub entrances: std::collections::BTreeMap<usize, String>,
     pub total_jumps: usize,
     pub cost: usize,
     pub safe: bool,
@@ -490,19 +493,36 @@ impl PrayerSdk {
 
     /// Select many routes while sharing one immutable world snapshot and cache.
     pub async fn routes(&self, queries: &[RouteQuery], options: RouteOptions) -> Vec<Option<RouteSelection>> {
+        self.routes_with_passages(queries, options, false).await
+    }
+
+    pub async fn routes_with_passages(&self, queries: &[RouteQuery], options: RouteOptions, wormholes: bool) -> Vec<Option<RouteSelection>> {
         let state = self.state().await;
         let galaxy = &state.world.state.galaxy;
+        let mut passages = wormholes.then(|| prayer_runtime::navigation::passages::Passages::new(galaxy, options.safe));
         let resolve = |id: &String| -> Option<String> {
             if galaxy.system_records.contains_key(id) { Some(id.clone()) }
             else { galaxy.poi_records.get(id).map(|p| p.system_id.clone()) }
         };
         queries.iter().map(|q| {
             let (from_system, to_system) = (resolve(&q.from)?, resolve(&q.to)?);
-            let hops = galaxy.route_hops(&from_system, &to_system, options.safe)?;
-            let cost = if options.safe { galaxy.path_cost(&from_system, &to_system)? } else { galaxy.hop_distance(&from_system, &to_system)? };
+            let mut entrances = std::collections::BTreeMap::new();
+            let (hops, cost) = if let Some(network) = &mut passages {
+                let (_, cost) = network.distance(&from_system, Some(&q.from), &to_system)?;
+                let path = network.path(&from_system, Some(&q.from), &to_system)?;
+                let hops = path.into_iter().enumerate().map(|(i, (system, via))| {
+                    if let Some(id) = via { entrances.insert(i, id.to_owned()); }
+                    system.to_owned()
+                }).collect::<Vec<String>>();
+                (hops, cost)
+            } else {
+                let hops = galaxy.route_hops(&from_system, &to_system, options.safe)?;
+                let cost = if options.safe { galaxy.path_cost(&from_system, &to_system)? } else { galaxy.hop_distance(&from_system, &to_system)? };
+                (hops, cost)
+            };
             Some(RouteSelection {
                 from: q.from.clone(), from_system, to: q.to.clone(), to_system,
-                total_jumps: hops.len(), hops, cost, safe: options.safe,
+                total_jumps: hops.len(), hops, entrances, cost, safe: options.safe,
             })
         }).collect()
     }

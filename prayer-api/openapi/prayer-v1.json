@@ -8542,6 +8542,10 @@
           },
           "pilot": {
             "type": "string"
+          },
+          "wormholes": {
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": [
@@ -11975,6 +11979,10 @@
           "safe": {
             "default": true,
             "type": "boolean"
+          },
+          "wormholes": {
+            "default": false,
+            "type": "boolean"
           }
         },
         "required": [
@@ -12028,6 +12036,13 @@
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "entrances": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Zero-based hop index to departure entrance ID. Missing entries are ordinary jumps.",
+            "type": "object"
           },
           "from": {
             "type": "string"

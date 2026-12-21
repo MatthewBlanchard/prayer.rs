@@ -35,6 +35,7 @@ pub struct FuelLeg {
 
 pub struct FuelNetwork<'a> {
     galaxy: &'a GalaxyData,
+    passages: Option<super::passages::Passages<'a>>,
     stations: Vec<(String, String)>,
     distances: HashMap<(String, String), Option<usize>>,
     burn: i64,
@@ -53,7 +54,11 @@ impl<'a> FuelNetwork<'a> {
             })
             .map(|p| (p.system_id.clone(), p.id.clone())).collect();
         stations.sort();
-        Self { galaxy, stations, distances: HashMap::new(), burn, capacity }
+        Self { galaxy, passages: None, stations, distances: HashMap::new(), burn, capacity }
+    }
+
+    pub fn enable_wormholes(&mut self) {
+        self.passages = Some(super::passages::Passages::new(self.galaxy, false));
     }
 
     fn jumps(&mut self, from: &str, to: &str) -> Option<usize> {
@@ -63,9 +68,14 @@ impl<'a> FuelNetwork<'a> {
     }
 
     fn leg(&mut self, from: &str, poi: Option<&str>, to: &str, dest: Option<&str>) -> Option<(usize, i64)> {
-        let jumps = self.jumps(from, to)?;
+        let (jumps, burns) = if let Some(routes) = &mut self.passages {
+            routes.distance(from, poi, to)?
+        } else {
+            let n = self.jumps(from, to)?;
+            (n, n)
+        };
         let local = dest.is_some() && (from != to || poi != dest);
-        Some((jumps, (jumps as i64 + i64::from(local)).checked_mul(self.burn)?))
+        Some((jumps, (burns as i64 + i64::from(local)).checked_mul(self.burn)?))
     }
 
     pub fn plan(

@@ -9,7 +9,7 @@ export interface ExecuteOptions extends SubmitOptions { pollMs?: number }
 export interface WaitOptions<T> extends RequestOptions { pollMs?: number; onStatus?: (status: T) => void | Promise<void> }
 export type ActionInput = Action | readonly Action[];
 export interface PrayerAdvanced { readonly api: PrayerApi }
-export interface RouteOptions { safe?: boolean }
+export interface RouteOptions { safe?: boolean; wormholes?: boolean }
 export type RouteRequest = RouteQuery;
 export type AuthoritativeRoute = CachedRouteSelection;
 export interface Readiness { ready: boolean; revision: { name: string; generation: number; owner: string; schema: number }; failed: boolean }
@@ -58,11 +58,11 @@ export class Prayer {
     return (await this.routes([{ from, to }], options, requestOptions))[0] ?? null;
   }
   async routes(routes: readonly RouteRequest[], options: RouteOptions = {}, requestOptions?: RequestOptions): Promise<Array<AuthoritativeRoute | null>> {
-    return (await this.api.selectRoutes({ routes: [...routes], safe: options.safe ?? true }, requestOptions)).routes;
+    return (await this.api.selectRoutes({ routes: [...routes], safe: options.safe ?? true, ...(options.wormholes ? { wormholes: true } : {}) }, requestOptions)).routes;
   }
   fleetFuel(options?: RequestOptions): Promise<FleetFuelReadings> { return this.api.getFleetFuel(options); }
-  quoteFuelRoutes(pilot: string, lanes: readonly RouteRequest[], options?: RequestOptions): Promise<FuelQuoteList> {
-    return this.api.quoteFuelRoutes({ pilot, lanes: [...lanes] }, options);
+  quoteFuelRoutes(pilot: string, lanes: readonly RouteRequest[], options?: RequestOptions & { wormholes?: boolean }): Promise<FuelQuoteList> {
+    return this.api.quoteFuelRoutes({ pilot, lanes: [...lanes], ...(options?.wormholes ? { wormholes: true } : {}) }, options);
   }
   private stateTail: Promise<void> = Promise.resolve();
   async state(options?: RequestOptions): Promise<StateSnapshot> {
