@@ -55,6 +55,16 @@ pub fn project_executed_command(command: &ExecutedSpacemoltCommand) -> Result<Ve
     }).into_iter().collect())
 }
 
+// Location snapshots can reveal outbound gates absent from the map. They
+// are partial evidence: never erase other lanes or infer a reverse edge.
+fn observe_gates<'a>(galaxy: &mut GalaxyData, origin: &str, connections: impl Iterator<Item = &'a str>) {
+    for id in connections.map(str::trim).filter(|id| !id.is_empty() && *id != origin) {
+        let Some(system) = galaxy.system_records.get_mut(origin) else { return };
+        if !system.connections.iter().any(|c| c == id) { system.connections.push(id.into()); }
+        galaxy.system_records.entry(id.to_owned()).or_insert_with(|| SystemKnowledge { id: id.into(), ..Default::default() });
+    }
+}
+
 /// Project location-bearing status snapshots and subscription updates through
 /// the same observation shape used by command results.
 pub fn project_location_update(value: &Value, observed_at_unix: i64) -> Option<StateObservation> {
@@ -67,6 +77,9 @@ pub fn project_location_update(value: &Value, observed_at_unix: i64) -> Option<S
         first_entered_unix: Some(observed_at_unix), last_entered_unix: Some(observed_at_unix),
         observed_at_unix, ..Default::default()
     });
+    if !jbool(loc, "in_transit").unwrap_or(false) {
+        observe_gates(&mut galaxy, system_id, jarr(loc, "connections").iter().filter_map(Value::as_str));
+    }
     if let Some(poi_id) = poi_id.filter(|_| !jbool(loc, "in_transit").unwrap_or(false)) {
         galaxy.poi_records.insert(poi_id.to_string(), PoiKnowledge {
             id: poi_id.to_string(), system_id: system_id.to_string(),
@@ -352,6 +365,7 @@ fn project_current_location_into_galaxy(state: &mut ProjectedState) {
     sys.last_entered_unix = max_opt(sys.last_entered_unix);
     sys.observed_at_unix = sys.observed_at_unix.max(observed_at);
     if !state.bot.location.in_transit.unwrap_or(false) {
+        observe_gates(&mut galaxy, system_id, state.bot.location.connections.iter().map(String::as_str));
         if let Some(poi_id) = state.bot.location.poi_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
             let poi = galaxy.poi_records.entry(poi_id.to_string()).or_default();
             if poi.id.is_empty() {
@@ -675,6 +689,24 @@ mod tests {
             let obs = project_location_update(&serde_json::from_str(fixture).unwrap(), 100).unwrap();
             assert_eq!((obs.status_system.as_deref(), obs.world.galaxy.poi_records["earth"].first_visited_unix), (Some("sol"), Some(100)));
         }
+    }
+
+    #[test]
+    fn status_and_subscription_gates_are_directed_partial_observations() {
+        let mut projected = ProjectedState::default();
+        projected.bot.location.system_id = Some("source".into());
+        projected.bot.location.connections = vec!["next".into(), "source".into(), "next".into()];
+        project_current_location_into_galaxy(&mut projected);
+        let mut loc = json!({"system_id":"source","connections":["next"]});
+        let obs = project_location_update(&loc, 100).unwrap();
+        for g in [&projected.world.galaxy, &obs.world.galaxy] {
+            assert_eq!(g.system_records["source"].connections, ["next"]);
+            assert!(!g.system_records["source"].connections_complete);
+            assert_eq!(g.hop_distance("source", "next"), Some(1));
+            assert_eq!(g.hop_distance("next", "source"), None);
+        }
+        loc["in_transit"] = json!(true);
+        assert!(project_location_update(&loc, 101).unwrap().world.galaxy.system_records["source"].connections.is_empty());
     }
 
     #[test]

@@ -500,6 +500,16 @@ fn travel_fails_fast_when_docked_or_cross_system() {
 }
 
 #[test]
+fn jump_accepts_a_live_outbound_lane_missing_from_the_shared_chart() {
+    let mut s = nav_state();
+    s.local_connections = vec!["new_gate".into()];
+    let (action, payload) = step_api(&mut planner(Action::Jump { system: "new_gate".into() }), &s, None);
+    assert_eq!((action.as_str(), &payload["id"]), ("spacemolt/jump", &json!("new_gate")));
+    s.local_connections.clear();
+    assert!(planner(Action::Jump { system: "new_gate".into() }).next(&s, None).is_err());
+}
+
+#[test]
 fn jump_adjacent_system_succeeds_and_non_adjacent_or_docked_or_low_fuel_fails_fast() {
     let mut s = nav_state();
     (s.tank_capacity, s.tank, s.jump_burn) = (20, 10, Some(3));
