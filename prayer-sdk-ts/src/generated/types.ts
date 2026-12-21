@@ -132,7 +132,7 @@ export interface FreshState { "botId": string; "observedAt": string; "stateVersi
 export interface FuelLeg { "arrivalFuel": number; "jumps": number; "stops": Array<string>; }
 export interface FuelQuote { "approach": FuelLeg; "loaded": FuelLeg; }
 export type FuelQuoteList = Array<FuelQuote | null>;
-export interface FuelQuoteRequest { "lanes": Array<RouteQuery>; "pilot": string; }
+export interface FuelQuoteRequest { "lanes": Array<RouteQuery>; "pilot": string; "wormholes"?: boolean; }
 export interface GalaxyCatalog { "facilitiesById": Record<string, FacilityDefinition>; "itemsById": Record<string, CatalogDumpItemsItem>; "recipesById": Record<string, CatalogRecipe>; "shipsById": Record<string, CatalogShip>; "skillsById": Record<string, SkillDefinition>; }
 export interface GalaxyMap { "knownPois": Array<RuntimeGalaxyKnownPoiInfoDto>; "systems": Array<RuntimeGalaxySystemInfoDto>; }
 export interface GalaxyResources { "poisByResource": Record<string, Array<string>>; "systemsByResource": Record<string, Array<string>>; }
@@ -198,10 +198,10 @@ export interface RecycleRequest { "destination"?: string | null; "facility_id"?:
 export interface RegisterBotRequest { "empire": string; "registrationCode": string; "username": string; }
 export interface RegisterBotResponse { "bot": V1BotSummary; "password": string; "playerId": string; }
 export interface RepeaterInfo { "hull": number; "in_battle": boolean; "max_hull": number; "max_shield": number; "name": string; "repeater_id": string; "shield": number; "ship_class": string; }
-export interface RouteBatchRequest { "routes": Array<RouteQuery>; "safe"?: boolean; }
+export interface RouteBatchRequest { "routes": Array<RouteQuery>; "safe"?: boolean; "wormholes"?: boolean; }
 export interface RouteBatchResponse { "routes": Array<RouteSelection | null>; }
 export interface RouteQuery { "from": string; "to": string; }
-export interface RouteSelection { "cost": number; "from": string; "fromSystem": string; "hops": Array<string>; "safe": boolean; "to": string; "toSystem": string; "totalJumps": number; }
+export interface RouteSelection { "cost": number; "entrances"?: Record<string, string>; "from": string; "fromSystem": string; "hops": Array<string>; "safe": boolean; "to": string; "toSystem": string; "totalJumps": number; }
 export interface RunProgress { "actionId"?: string | null; "actionIndex"?: number | null; "disposition": Disposition; "nativeSuccess"?: boolean | null; "operation"?: string | null; "reason": ReceiptReason; "requestId"?: string | null; "shipmentDetails"?: ShipmentReceipt | null; "tick"?: number | null; "transfer"?: TransferRequest | null; "upstreamCode"?: string | null; }
 export interface RuntimeGalaxyKnownPoiInfoDto { "baseId"?: string | null; "baseName"?: string | null; "firstDiscoveredUnix"?: number | null; "firstVisitedUnix"?: number | null; "hasBase": boolean; "id": string; "lastObservedUnix"?: number | null; "lastVisitedUnix"?: number | null; "name": string; "resources": Array<RuntimePoiResourceInfoDto>; "stationFuel"?: RuntimeStationFuelDto | null; "systemId": string; "type": string; "wormholeDestinationId"?: string | null; "x"?: number | null; "y"?: number | null; }
 export interface RuntimeGalaxyPoiInfoDto { "id": string; "x"?: number | null; "y"?: number | null; }

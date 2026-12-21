@@ -15,6 +15,8 @@ use std::collections::HashMap;
 pub struct FuelQuoteRequest {
     pub pilot: String,
     pub lanes: Vec<crate::RouteQuery>,
+    #[serde(default)]
+    pub wormholes: bool,
 }
 #[derive(Clone, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +48,7 @@ pub fn quote(snapshot: &PrayerState, request: FuelQuoteRequest) -> Vec<Option<Fu
         runtime: &runtime,
     };
     let mut network = FuelNetwork::new(&state, burn, bot.max_fuel);
+    if request.wormholes { network.enable_wormholes(); }
     let mut approaches = HashMap::new();
     let targets: HashMap<_, _> = request
         .lanes

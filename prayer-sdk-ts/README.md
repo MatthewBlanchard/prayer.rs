@@ -135,3 +135,16 @@ from incomplete telemetry. A snapshot does not reserve a bot.
 `readHistory` takes a one-based page reader and a completion predicate.
 `historyBetween` uses inclusive Unix millisecond bounds on newest-first ISO
 timestamps. Incomplete evidence returns undefined.
+
+### Directed wormhole routes
+
+Clients that support wormhole travel can pass `{ wormholes: true }` to
+`route`, `routes`, and `quoteFuelRoutes`. The default uses regular jumps only.
+For each zero-based hop index `i`, check `route.entrances?.[i]`. When present,
+travel to that entrance in the departure system, recheck the current chart,
+then use `jumpWormhole(entranceId)` and verify arrival at `route.hops[i]`.
+Replan if the entrance or destination changes. Other hops use normal jumps.
+
+A crossing counts as one jump. Fuel quotes also budget one local move when
+approaching the entrance, unless already there. Use `safe: false` to select
+a route by movement cost without the additional stronghold penalty.

@@ -8,6 +8,8 @@ fn default_safe_route() -> bool { true }
 #[serde(rename_all = "camelCase")]
 pub struct RouteBatchRequest {
     pub routes: Vec<prayer_sdk::RouteQuery>,
+    #[serde(default)]
+    pub wormholes: bool,
     #[serde(default = "default_safe_route")]
     pub safe: bool,
 }

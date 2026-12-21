@@ -1015,7 +1015,7 @@ async fn select_routes(
     if request.routes.len() > 100_000 {
         return Err(V1Error::Validation("route query accepts at most 100000 routes".into()));
     }
-    let routes = state.sdk.routes(&request.routes, prayer_sdk::RouteOptions { safe: request.safe }).await;
+    let routes = state.sdk.routes_with_passages(&request.routes, prayer_sdk::RouteOptions { safe: request.safe }, request.wormholes).await;
     Ok(Json(RouteBatchResponse { routes }))
 }
 

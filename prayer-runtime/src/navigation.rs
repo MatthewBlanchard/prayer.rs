@@ -1,6 +1,7 @@
 //! Shared navigation target selection helpers.
 
 pub mod fuel;
+pub mod passages;
 
 use crate::engine::ActiveCommandState;
 use crate::read_context::{ExecutionReadContext, PlanningState};

@@ -301,6 +301,7 @@ export interface PrayerAdvanced {
 }
 export interface RouteOptions {
     safe?: boolean;
+    wormholes?: boolean;
 }
 export type RouteRequest = RouteQuery;
 export type AuthoritativeRoute = CachedRouteSelection;
@@ -327,7 +328,9 @@ export declare class Prayer {
     route(from: string, to: string, options?: RouteOptions, requestOptions?: RequestOptions): Promise<AuthoritativeRoute | null>;
     routes(routes: readonly RouteRequest[], options?: RouteOptions, requestOptions?: RequestOptions): Promise<Array<AuthoritativeRoute | null>>;
     fleetFuel(options?: RequestOptions): Promise<FleetFuelReadings>;
-    quoteFuelRoutes(pilot: string, lanes: readonly RouteRequest[], options?: RequestOptions): Promise<FuelQuoteList>;
+    quoteFuelRoutes(pilot: string, lanes: readonly RouteRequest[], options?: RequestOptions & {
+        wormholes?: boolean;
+    }): Promise<FuelQuoteList>;
     private stateTail;
     state(options?: RequestOptions): Promise<StateSnapshot>;
     private loadState;
@@ -480,4 +483,4 @@ export type * from "./generated/types.js";
 
 // generated/api.d.ts sha256:5f437e4753073031eafda66fc73ff3b8e227bb745ff5eb6d44c9fe6219b4e757
 
-// generated/types.d.ts sha256:85bc872028515e2fda7886446a93197074b1a64ffb52eced5264c0961f0dc11d
+// generated/types.d.ts sha256:71bfb431aaf8818a47ebaa23112b81173beb7f89bafaf4a6d25cd17e03d9fe69
