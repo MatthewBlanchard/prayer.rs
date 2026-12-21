@@ -320,3 +320,19 @@ starts from the current official SpaceMolt contract.
 ## License
 
 MIT
+
+### Application combat drivers
+
+The Rust SDK accepts an async driver in `BotHandle::configure_combat(config, driver)`.
+This replaces the built-in policy enum. Pass a JSON policy descriptor in
+`CombatConfig` and a closure that maps a `CombatFrame` to a `CombatResponse`.
+The descriptor is visible in status, so keep credentials out of it. The frame
+includes the pilot, battle, weapons and carried ammunition. The SDK retains
+command dispatch, tracing, duplicate suppression and normal action suspension
+during live combat. Shadow mode records decisions without dispatching them.
+
+A driver has five seconds per observation. Timeout records a hold. Applications
+using an external process should impose a shorter deadline and return their
+own fallback decision. Reapplying the same configuration is idempotent. Change
+the descriptor to replace the driver, or set the mode to off to stop watching.
+Configure again after restarting the host.

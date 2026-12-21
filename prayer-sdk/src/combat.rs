@@ -1,4 +1,4 @@
-//! Per-pilot combat policy and observation. Only explicitly configured pilots are watched.
+//! Per-pilot combat drivers and observation. Only explicitly configured pilots are watched.
 use crate::{BotHandle, SdkError};
 use chrono::Utc;
 use schemars::JsonSchema;
@@ -12,17 +12,7 @@ use tokio::sync::Mutex;
 pub enum CombatMode { #[default] Off, Shadow, Live }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CombatPolicy {
-    #[default]
-    HaulerEscape,
-    ArenaFighter,
-    /// Restricted to one freshly selected non-player opponent.
-    PveHunter { target_id: String, minimum_hull_percent: i64 },
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CombatConfig { pub mode: CombatMode, pub policy: CombatPolicy }
+pub struct CombatConfig { pub mode: CombatMode, pub policy: serde_json::Value }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
@@ -55,81 +45,54 @@ pub struct ArenaFightRequest { pub challenge_id: String }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ArenaDuelRequest { pub opponent_id: String }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum WeaponReadiness { Unknown, Ready, Empty, Reload { weapon_id: String, ammo_id: String } }
-
-pub(crate) fn weapon_readiness(bot: &prayer_state::BotState, catalog: &prayer_state::CatalogData) -> WeaponReadiness {
-    let mut weapons = bot.modules.iter().filter(|m| m.slot.as_deref() == Some("weapon")).peekable();
-    if weapons.peek().is_none() { return WeaponReadiness::Unknown; }
-    let mut refill = None;
-    for m in weapons {
-        let (Some(family), Some(0), Some(weapon)) = (&m.ammo_type, m.current_ammo, &m.module_id) else {
-            return WeaponReadiness::Ready;
-        };
-        if let Some(ammo) = bot.cargo.iter().filter(|(_, &q)| q > 0).filter_map(|(id, _)| {
-            let game::CatalogDumpItemsItem::Item(item) = catalog.items.get(id)? else { return None };
-            let eff = item.effect.as_ref()?;
-            (eff.type_ == "ammo" && eff.subtype.as_ref() == Some(family)).then_some(item)
-        }).min_by_key(|i| (i.base_value, &i.id)) {
-            refill.get_or_insert_with(|| WeaponReadiness::Reload { weapon_id: weapon.clone(), ammo_id: ammo.id.clone() });
-        }
-    }
-    refill.unwrap_or(WeaponReadiness::Empty)
+/// Observations only. The application selects a command and supplies its trace reason.
+#[derive(Clone, Debug, Serialize)]
+pub struct CombatFrame {
+    pub pilot_id: String,
+    pub battle: game::GetBattleStatusResponse,
+    pub policy: serde_json::Value,
+    pub weapons: Vec<Weapon>,
+    pub ammunition: Vec<Ammunition>,
 }
 
-/// Priority selector. Each branch either yields a decision or falls through to the next.
-pub fn decide(policy: CombatPolicy, battle: &game::GetBattleStatusResponse, pilot_id: &str, weapons: &WeaponReadiness) -> (CombatDecision, &'static str) {
-    use CombatDecision::*;
-    let Some(me) = battle.participants.iter().find(|p| p.player_id == pilot_id && battle.is_participant) else {
-        return (Hold, "no_own_participant");
-    };
-    if battle.combat_state.as_ref().is_some_and(|s| s.incapacitated) { return (Hold, "incapacitated"); }
-    match policy {
-        CombatPolicy::HaulerEscape => {
-            let Some(state) = &battle.combat_state else { return (Hold, "unknown_escape_state") };
-            match (state.can_escape, me.stance.as_deref()) {
-                (true, Some("flee")) | (false, Some("brace")) => (Hold, "stance_confirmed"),
-                (true, _) => (Flee, "escape_available"),
-                (false, _) => (Brace, "escape_blocked"),
-            }
-        }
-        CombatPolicy::PveHunter { target_id, minimum_hull_percent } => {
-            let mut enemies = battle.participants.iter().filter(|p| p.side_id != me.side_id && p.hull_pct != Some(0));
-            let exact = enemies.next().is_some_and(|p| {
-                !target_id.is_empty() && p.player_id == target_id && p.is_npc == Some(true)
-                    && matches!(p.kind.as_deref(), Some("pirate" | "creature"))
-            }) && enemies.next().is_none();
-            let retreat = if !exact { Some("unexpected_encounter") }
-                else if !me.hull_pct.is_some_and(|v| (minimum_hull_percent..=100).contains(&v)) { Some("hull_reserve") }
-                else if matches!(weapons, WeaponReadiness::Unknown | WeaponReadiness::Empty) { Some("cannot_continue") }
-                else if battle.combat_state.is_none() { Some("unknown_combat_state") }
-                else { None };
-            if let Some(reason) = retreat {
-                let action = if battle.combat_state.is_none() { Brace } else { decide(CombatPolicy::HaulerEscape, battle, pilot_id, weapons).0 };
-                return (action, reason);
-            }
-            decide(CombatPolicy::ArenaFighter, battle, pilot_id, weapons)
-        }
-        CombatPolicy::ArenaFighter => {
-            match weapons {
-                WeaponReadiness::Reload { weapon_id, ammo_id } => return (Reload { weapon_id: weapon_id.clone(), ammo_id: ammo_id.clone() }, "reload_empty_weapon"),
-                WeaponReadiness::Empty => return (if me.stance.as_deref() == Some("brace") { Hold } else { Brace }, "no_compatible_ammunition"),
-                _ => {}
-            }
-            let opponents = battle.participants.iter().filter(|p| p.side_id != me.side_id && p.hull_pct != Some(0) && !p.player_id.is_empty());
-            if !opponents.clone().any(|p| Some(&p.player_id) == me.target_id.as_ref()) {
-                return match opponents.min_by_key(|p| (p.zone_distance.unwrap_or(i64::MAX), &p.player_id)) {
-                    Some(p) => (Target(p.player_id.clone()), "select_opponent"),
-                    None => (Hold, "await_opponent"),
-                };
-            }
-            if let Some(range) = battle.combat_state.as_ref().map(|s| s.max_weapon_reach) {
-                let dist = battle.participants.iter().find(|p| Some(&p.player_id) == me.target_id.as_ref()).and_then(|p| p.zone_distance);
-                if dist.is_some_and(|d| d > range) && me.zone.as_deref() != Some("engaged") { return (Advance, "outside_weapon_reach"); }
-            }
-            if me.stance.as_deref() == Some("fire") { (Hold, "fire_stance_confirmed") } else { (Fire, "engage_target") }
-        }
-    }
+#[derive(Clone, Debug, Serialize)]
+pub struct Weapon {
+    pub id: Option<String>,
+    pub family: Option<String>,
+    pub rounds: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Ammunition {
+    pub id: String,
+    pub family: Option<String>,
+    pub base_value: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CombatResponse {
+    pub decision: CombatDecision,
+    pub reason: String,
+}
+
+pub(crate) fn equipment(bot: &prayer_state::BotState, catalog: &prayer_state::CatalogData) -> (Vec<Weapon>, Vec<Ammunition>) {
+    let weapons = bot.modules.iter().filter(|m| m.slot.as_deref() == Some("weapon"))
+        .map(|m| Weapon { id: m.module_id.clone(), family: m.ammo_type.clone(), rounds: m.current_ammo }).collect();
+    let ammunition = bot.cargo.iter().filter(|(_, &q)| q > 0).filter_map(|(id, _)| {
+        let game::CatalogDumpItemsItem::Item(item) = catalog.items.get(id)? else { return None };
+        let effect = item.effect.as_ref()?;
+        (effect.type_ == "ammo").then(|| Ammunition {
+            id: id.clone(), family: effect.subtype.clone(), base_value: item.base_value,
+        })
+    }).collect();
+    (weapons, ammunition)
+}
+
+async fn ask_driver<F, Fut>(driver: &F, frame: CombatFrame) -> CombatResponse
+where F: Fn(CombatFrame) -> Fut, Fut: std::future::Future<Output = CombatResponse> {
+    tokio::time::timeout(Duration::from_secs(5), driver(frame)).await.unwrap_or_else(|_| CombatResponse {
+        decision: CombatDecision::Hold, reason: "driver_timeout".into(),
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -170,16 +133,21 @@ impl BotHandle {
         Ok(self.inner.service.get_session(self.inner.id.into_uuid()).await?.lock().await.combat.trace.iter().cloned().collect())
     }
 
-    pub async fn configure_combat(&self, config: CombatConfig) -> Result<CombatStatus, SdkError> {
+    /// Bind an application driver to this configuration generation. Repeated identical
+    /// configurations are idempotent. Change the policy descriptor to replace a driver.
+    /// Called once per observed battle tick, including in shadow mode. No session lock
+    /// is held during evaluation. Do not reconfigure from the callback.
+    pub async fn configure_combat<F, Fut>(&self, config: CombatConfig, driver: F) -> Result<CombatStatus, SdkError>
+    where
+        F: Fn(CombatFrame) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = CombatResponse> + Send,
+    {
         if self.inner.service.is_shutting_down() { return Err(SdkError::ShutdownInProgress); }
         let (service, id) = (&self.inner.service, self.inner.id.into_uuid());
         let session = service.get_session(id).await?;
         let gate = session.lock().await.combat.gate.clone();
         let _guard = gate.lock().await;
         let mut s = session.lock().await;
-        if matches!(&config.policy, CombatPolicy::PveHunter { target_id, minimum_hull_percent } if target_id.trim().is_empty() || !(1..=100).contains(minimum_hull_percent)) {
-            return Err(SdkError::BadRequest("PvE requires a target ID".into()));
-        }
         if config == s.combat.status.config { return Ok(s.combat.status.clone()); }
         s.combat.generation += 1;
         let generation = s.combat.generation;
@@ -198,7 +166,7 @@ impl BotHandle {
                 loop {
                     let Some(service) = weak.upgrade() else { break };
                     if service.is_shutting_down() { break; }
-                    match service.combat_tick(id, generation).await {
+                    match service.combat_tick(id, generation, &driver).await {
                         Ok(false) | Err(SdkError::SessionNotFound) => break,
                         Err(e) => if let Ok(sess) = service.get_session(id).await {
                             let mut s = sess.lock().await;
@@ -297,7 +265,8 @@ fn expected_invitation(invite: &game::ArenaChallengeInfo, id: &str, challenger: 
 fn decode(e: serde_json::Error) -> SdkError { SdkError::Command(e.to_string()) }
 
 impl crate::service::RuntimeService {
-    async fn combat_tick(&self, id: uuid::Uuid, generation: u64) -> Result<bool, SdkError> {
+    async fn combat_tick<F, Fut>(&self, id: uuid::Uuid, generation: u64, driver: &F) -> Result<bool, SdkError>
+    where F: Fn(CombatFrame) -> Fut + Sync, Fut: std::future::Future<Output = CombatResponse> + Send {
         let session = self.get_session(id).await?;
         let gate = session.lock().await.combat.gate.clone();
         let _guard = gate.lock().await;
@@ -336,13 +305,19 @@ impl crate::service::RuntimeService {
             }
             return Ok(true);
         };
-        let weapons = self.combat_weapon_readiness(&s.actor.observed);
-        let (decision, reason) = decide(config.policy, &b, &pilot_id, &weapons);
+        let (weapons, ammunition) = self.combat_equipment(&s.actor.observed);
+        drop(s);
+        let frame = CombatFrame {
+            pilot_id: pilot_id.clone(), battle: b.clone(), policy: config.policy, weapons, ammunition,
+        };
+        let CombatResponse { decision, reason } = ask_driver(driver, frame).await;
+        let mut s = session.lock().await;
+        if self.is_shutting_down() || s.combat.generation != generation { return Ok(false); }
         let zone = b.participants.iter().find(|p| p.player_id == pilot_id).and_then(|p| p.zone.clone());
         let key = (b.battle_id.clone(), decision.clone(), zone);
         let entry = CombatTraceEntry {
             at: Utc::now().to_rfc3339(), battle_id: Some(b.battle_id), mode: config.mode,
-            decision: decision.clone(), reason: reason.into(), outcome: String::new(),
+            decision: decision.clone(), reason, outcome: String::new(),
             stance, target, can_escape: b.combat_state.map(|s| s.can_escape),
         };
         if config.mode == CombatMode::Shadow || decision == CombatDecision::Hold || s.combat.last_sent.as_ref() == Some(&key) {
@@ -388,32 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn hunt_stays_on_the_single_npc_and_retreats_from_changes() {
-        let mut b = encounter();
-        b.participants[0].hull_pct = Some(100);
-        b.participants[1].kind = Some("pirate".into());
-        b.participants[1].is_npc = Some(true);
-        let eval = |b: &_| decide(CombatPolicy::PveHunter { target_id: "npc".into(), minimum_hull_percent: 80 }, b, "me", &WeaponReadiness::Ready).0;
-        assert_eq!(eval(&b), CombatDecision::Target("npc".into()));
-        b.participants[1].kind = Some("player".into());
-        assert_eq!(eval(&b), CombatDecision::Brace);
-        b.combat_state.as_mut().unwrap().can_escape = true;
-        b.participants[1].kind = Some("creature".into());
-        b.participants[1].is_npc = None;
-        assert_eq!(eval(&b), CombatDecision::Flee);
-        b.participants[1].is_npc = Some(true);
-        b.participants[0].hull_pct = Some(70);
-        assert_eq!(eval(&b), CombatDecision::Flee);
-        b.participants[0].hull_pct = Some(100);
-        let mut other = b.participants[1].clone();
-        other.player_id = "other".into();
-        b.participants.push(other);
-        assert_eq!(eval(&b), CombatDecision::Flee);
-        b.participants.remove(1);
-        assert_eq!(eval(&b), CombatDecision::Flee);
-    }
-
-    #[test]
     fn only_accept_the_expected_solo_invitation() {
         let mut invite: game::ArenaChallengeInfo = serde_json::from_value(json!({
             "challenge_id":"issued","expires_tick":100,"max_side_size":1,"opponent_id":"ours","opponent_name":"pilot","poi_id":"arena"
@@ -424,42 +373,18 @@ mod tests {
         assert!(!expected_invitation(&invite, "issued", "ours"));
     }
 
-    #[test]
-    fn hauler_replays_disruption_brace_then_escape() {
-        let mut b = encounter();
-        let eval = |b: &_| decide(CombatPolicy::HaulerEscape, b, "me", &WeaponReadiness::Ready).0;
-        assert_eq!(eval(&b), CombatDecision::Brace);
-        b.participants[0].stance = Some("brace".into());
-        assert_eq!(eval(&b), CombatDecision::Hold);
-        let t = b.combat_state.as_mut().unwrap();
-        (t.warp_disrupted, t.can_escape) = (false, true);
-        assert_eq!(eval(&b), CombatDecision::Flee);
-        b.is_participant = false;
-        assert_eq!(eval(&b), CombatDecision::Hold);
-    }
-
-    #[test]
-    fn empty_magazines_choose_compatible_cargo_or_brace() {
-        let mut bot = prayer_state::BotState::default();
-        bot.modules = Arc::new(vec![serde_json::from_value(json!({"slot":"weapon","module_id":"gun","ammo_type":"autocannon","current_ammo":0})).unwrap()]);
-        let mut catalog = prayer_state::CatalogData::default();
-        catalog.items.insert("rounds".into(), serde_json::from_value(json!({"id":"rounds","name":"Rounds","description":"Rounds","category":"ammo","effect":{"type":"ammo","subtype":"autocannon"},"base_value":6,"size":1,"stackable":true,"tradeable":true})).unwrap());
-        let b = encounter();
-        assert_eq!(decide(CombatPolicy::ArenaFighter, &b, "me", &weapon_readiness(&bot, &catalog)).0, CombatDecision::Brace);
-        Arc::make_mut(&mut bot.cargo).insert("rounds".into(), 1);
-        assert_eq!(decide(CombatPolicy::ArenaFighter, &b, "me", &weapon_readiness(&bot, &catalog)).0, CombatDecision::Reload { weapon_id: "gun".into(), ammo_id: "rounds".into() });
-    }
-
-    #[test]
-    fn fighter_selects_opponent_closes_range_and_holds_fire_stance() {
-        let mut b = encounter();
-        let eval = |b: &_| decide(CombatPolicy::ArenaFighter, b, "me", &WeaponReadiness::Ready).0;
-        assert_eq!(eval(&b), CombatDecision::Target("npc".into()));
-        b.participants[0].target_id = Some("npc".into());
-        assert_eq!(eval(&b), CombatDecision::Advance);
-        b.participants[1].zone_distance = Some(1);
-        assert_eq!(eval(&b), CombatDecision::Hold);
-        b.participants[0].stance = Some("brace".into());
-        assert_eq!(eval(&b), CombatDecision::Fire);
+    #[tokio::test]
+    async fn application_receives_observation_and_owns_decision() {
+        let frame = CombatFrame {
+            pilot_id: "me".into(), battle: encounter(), policy: json!({"version": 2}),
+            weapons: vec![], ammunition: vec![],
+        };
+        let result = ask_driver(&|f: CombatFrame| async move {
+            assert_eq!(f.policy["version"], 2);
+            assert_eq!(f.battle.battle_id, "arena-1");
+            CombatResponse { decision: CombatDecision::Brace, reason: "example".into() }
+        }, frame).await;
+        assert_eq!(result.decision, CombatDecision::Brace);
+        assert_eq!(result.reason, "example");
     }
 }
