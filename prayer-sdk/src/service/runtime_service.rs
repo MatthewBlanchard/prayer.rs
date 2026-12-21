@@ -239,8 +239,8 @@ impl RuntimeService {
         self.shutdown_notify.notify_waiters();
     }
 
-    pub(crate) fn combat_weapon_readiness(&self, bot: &prayer_state::BotState) -> crate::combat::WeaponReadiness {
-        crate::combat::weapon_readiness(bot, &self.knowledge_state.read().catalog)
+    pub(crate) fn combat_equipment(&self, bot: &prayer_state::BotState) -> (Vec<crate::combat::Weapon>, Vec<crate::combat::Ammunition>) {
+        crate::combat::equipment(bot, &self.knowledge_state.read().catalog)
     }
 
     pub fn is_shutting_down(&self) -> bool { self.shutting_down.load(Ordering::Acquire) }
