@@ -52,7 +52,8 @@ impl CommandPlanner {
         let Some(current) = state.system.as_deref() else {
             return Err(OperationFailure::InvalidIntent("Cannot jump: current system is unknown.".into()));
         };
-        let adjacent = state.galaxy.system_records.get(current)
+        let adjacent = (!state.in_transit && state.local_connections.contains(&system))
+            || state.galaxy.system_records.get(current)
             .is_some_and(|record| record.connections.iter().any(|c| c == &system));
         if !adjacent {
             return Err(OperationFailure::InvalidIntent(format!("Cannot jump to '{system}': not adjacent to '{current}'.")));

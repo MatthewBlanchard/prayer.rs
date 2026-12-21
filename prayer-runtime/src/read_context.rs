@@ -65,6 +65,7 @@ pub struct RuntimeReadContext {
 
 #[derive(Clone, Default)]
 pub(crate) struct PlanningState {
+    pub local_connections: Vec<String>,
     pub system: Option<String>,
     pub current_poi: Option<String>,
     pub nearest_station: Option<String>,
@@ -98,6 +99,7 @@ impl PlanningState {
     pub(crate) fn from_context(c: ExecutionReadContext<'_>) -> Self {
         Self {
             system: c.bot.location.system_id.clone(),
+            local_connections: c.bot.location.connections.clone(),
             current_poi: c.bot.location.poi_id.clone(),
             nearest_station: c.world.nearest_station.clone(),
             home_poi: c.bot.player.home_poi.clone(),
