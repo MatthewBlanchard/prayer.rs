@@ -50,6 +50,8 @@ export declare const dock: () => Action;
 export declare const wait: (ticks: number) => Action;
 export declare const travel: (poi: string) => Action;
 export declare const jump: (system: string) => Action;
+/** Launch or redirect a drift. Observe location.transit_* for progress. */
+export declare const pathfinder: (degrees: number) => Action;
 export declare const jumpWormhole: (poi: string) => Action;
 type ActionType = Action["type"];
 type RequestFor<T extends ActionType> = Action extends infer A ? A extends {
@@ -73,6 +75,7 @@ export declare const actions: {
     readonly travel: (poi: string) => Action;
     readonly jump: (system: string) => Action;
     readonly jumpWormhole: (poi: string) => Action;
+    readonly pathfinder: (degrees: number) => Action;
     readonly interactPoi: () => Action;
     readonly payBounty: (request: {
         empire_id: string;

@@ -518,6 +518,12 @@ impl RuntimeService {
             return Ok(());
         }
 
+        // A drift has no arrival tick. Refresh its coordinates even when
+        // nothing else has changed in the account cache.
+        let account = self.get_session(id).await?.lock().await.spacemolt_account.clone();
+        if let Some(account) = account.filter(|a| a.location().is_some_and(|l| l.transit_type.as_deref() == Some("pathfinder"))) {
+            account.refresh_sections(&[spacemolt_lib_rs::StateSection::Location]).await?;
+        }
         self.refresh_state_for_host_loop(id, false).await?;
 
         if self.script_run_info(id).await.is_some() {

@@ -49,6 +49,26 @@ impl CommandPlanner {
         if state.docked {
             return Err(OperationFailure::InvalidIntent("Cannot jump while docked; undock first.".into()));
         }
+        // Bearings start an open-ended drift. Complete on acknowledgement so a
+        // subsequent command can redirect without waiting for system arrival.
+        if let Some(value) = system.strip_prefix("bearing:") {
+            let bearing = value.parse::<u16>().ok().filter(|n| *n < 360)
+                .ok_or_else(|| OperationFailure::InvalidIntent("Expected bearing:0 through bearing:359".into()))?;
+            if !state.pathfinder {
+                return Err(OperationFailure::InvalidIntent("Pathfinder Drive required".into()));
+            }
+            let burn = state.jump_burn.filter(|b| *b > 0)
+                .ok_or_else(|| OperationFailure::InvalidIntent("Unknown Pathfinder fuel cost".into()))?;
+            let reserve = burn.saturating_mul(if state.in_transit { 5 } else { 10 });
+            if state.tank < reserve {
+                return Err(OperationFailure::InvalidIntent(format!("Need {reserve} fuel for Pathfinder maneuver including return reserve")));
+            }
+            self.phase = Phase::AwaitFinalCall;
+            return Ok(RuntimeOperation::SpaceMoltAction {
+                action: "spacemolt/jump".into(),
+                payload: Some(serde_json::json!(spacemolt_lib_rs::commands::SpacemoltJumpParams { id: bearing.to_string() })),
+            });
+        }
         let Some(current) = state.system.as_deref() else {
             return Err(OperationFailure::InvalidIntent("Cannot jump: current system is unknown.".into()));
         };

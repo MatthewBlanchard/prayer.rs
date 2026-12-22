@@ -141,7 +141,7 @@ test("consumer mutation cannot corrupt the internal state cache", async () => {
 
 test("complete action helper catalog emits canonical wire actions", () => {
   const expected = [
-    "undock", "dock", "wait", "mine", "travel", "jump", "jumpWormhole", "interactPoi", "payBounty", "halt", "transfer", "setHome", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
+    "undock", "dock", "wait", "mine", "travel", "jump", "jumpWormhole", "pathfinder", "interactPoi", "payBounty", "halt", "transfer", "setHome", "survey", "attack", "scan", "cloak", "hunt", "prepayTax",
     "acceptMission", "abandonMission", "declineMission", "completeMission", "loadPassenger", "unloadPassenger", "buy", "sell", "cancelBuy", "cancelSell",
     "factionCreate", "factionInvite", "factionAcceptInvite", "factionKick", "factionSetRole", "foundStation", "facilityBuild", "factionFacilityBuild", "facilityUpgrade",
     "factionFacilityUpgrade", "facilityDismantle", "factionFacilityDismantle", "facilityRepair", "acceptShipment", "deliverShipment", "facilityJobAdd", "facilitySetAccess", "facilitySetOutputPrice", "facilitySetName", "useItem",
@@ -302,4 +302,10 @@ test("fuel reads preserve positional misses and use the current pilot", async ()
   });
   assert.equal((await client.fleetFuel())[0].fuelPct, 90);
   assert.deepEqual(await client.quoteFuelRoutes("sample", [{ from: "a", to: "b" }]), [null]);
+});
+
+test("Pathfinder bearings are explicit and bounded", () => {
+  assert.deepEqual(actions.pathfinder(0), jump("bearing:0"));
+  assert.deepEqual(actions.pathfinder(359), jump("bearing:359"));
+  for (const value of [-1, 360, NaN, 1.5]) assert.throws(() => actions.pathfinder(value), RangeError);
 });

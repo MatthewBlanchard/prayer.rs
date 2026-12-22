@@ -1348,3 +1348,24 @@ fn routed_buy_keeps_storage_delivery_after_crossing() {
     let (action, payload) = step_api(&mut p, &s, ok(Value::Null));
     assert_eq!((action.as_str(), &payload["deliver_to"]), ("spacemolt_market/create_buy_order", &json!("storage")));
 }
+
+#[test]
+fn drift_reserves_return_and_accepts_redirects_only_in_open_space() {
+    let mut s = nav_state();
+    let drift = |s: &PlanningState, n: &str| planner(Action::Jump { system: format!("bearing:{n}") }).next(s, None);
+    s.jump_burn = Some(3);
+    s.tank = 30;
+    assert!(drift(&s, "12").is_err());
+    s.pathfinder = true;
+    assert!(drift(&s, "360").is_err());
+    assert_eq!(expect_api_call(drift(&s, "12").unwrap()).1.unwrap(), json!({"id":"12"}));
+    s.tank = 15;
+    assert!(drift(&s, "12").is_err());
+    s.in_transit = true;
+    assert!(matches!(drift(&s, "192"), Ok(RuntimeOperation::WaitTick { .. })));
+    s.transit_type = Some("pathfinder".into());
+    s.system = None;
+    assert_eq!(expect_api_call(drift(&s, "192").unwrap()).1.unwrap(), json!({"id":"192"}));
+    s.tank = 14;
+    assert!(drift(&s, "192").is_err());
+}

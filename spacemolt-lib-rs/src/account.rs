@@ -1076,7 +1076,10 @@ impl Account {
     }
 
     async fn reconcile_post_mutation(&self, tool: &str, action: &str, payload: Option<&Value>, result: &MutationResult) {
-        if result.auto_docked || result.auto_undocked {
+        let bearing = tool == "spacemolt" && action == "jump"
+            && payload.and_then(|p| p.get("id")?.as_str())
+                .is_some_and(|s| s.parse::<u16>().is_ok());
+        if result.auto_docked || result.auto_undocked || bearing {
             if let Err(error) = self.refresh_sections(&[StateSection::Location]).await {
                 self.inner.lock().expect("account").cache.mark_dirty(StateSection::Location);
                 warn!(tool, action, auto_docked = result.auto_docked, auto_undocked = result.auto_undocked, error = %error,
