@@ -1,338 +1,118 @@
 # Prayer
 
-One SDK for connecting, observing, and directing your
-[SpaceMolt](https://spacemolt.com/) bots.
+Run [SpaceMolt](https://spacemolt.com/) bots from Rust, TypeScript, Python, or any HTTP client. Prayer connects to your characters, keeps their state current, and runs a queue of actions for each bot.
 
-Prayer handles authentication, bot discovery, live state, durable execution,
-and background synchronization. Connect once, select a bot, and direct it with
-typed actions:
+**[Download the alpha](https://github.com/MatthewBlanchard/prayer.rs/releases/tag/v0.1.0-alpha.0)** · [HTTP API](prayer-api/README.md) · [Setpoint](setpoint/README.md) · [Build from source](#build-from-source)
+
+Use the SDK when you want to tell a ship exactly what to do. Use **Prayer Setpoint** when you want to describe the outcome. For example, a script can send a dock action, while the `ensure-docked` goal checks the ship first and skips the action if it is already docked.
+
+This is an alpha for local operators. APIs and saved state can change between builds. Keep the server and clients on the same release.
+
+## Start a local server
+
+On Linux x86-64 with glibc 2.34 or newer, download the server archive and `SHA256SUMS` from the alpha release. From the download directory, run these commands in Bash.
+
+```bash
+grep ' prayer-api-linux-x86_64.tar.gz$' SHA256SUMS | sha256sum -c -
+tar -xzf prayer-api-linux-x86_64.tar.gz
+./prayer-api
+```
+
+On macOS, Windows, or other Linux systems, [build from source](#build-from-source). The server listens on loopback. Leave it running and open a second terminal.
+
+```bash
+curl -fsS http://127.0.0.1:7777/ready
+curl -fsS http://127.0.0.1:7777/api/v1/bots
+```
+
+Look for `"ready":true`. A fresh server without a key returns `[]` and logs a warning about missing Clerk credentials. You can try the clients in this state.
+
+### Connect your characters
+
+Stop the server with Ctrl+C. Use a SpaceMolt Clerk API key for the account that owns your characters. Stop other controllers for those characters first. The server discovers the account's characters at startup. It can connect more than one.
+
+```bash
+read -rsp 'SpaceMolt Clerk API key: ' SPACEMOLT_CLERK_API_KEY
+echo
+export SPACEMOLT_CLERK_API_KEY
+./prayer-api
+```
+
+Repeat the bots request and look for `"connection":"connected"`. If the roster stays empty, check the server log for account discovery errors and confirm the key belongs to the right account. Readiness alone only tells you the server is up.
+
+Keep the Clerk key on the server. If you set `PRAYER_API_TOKEN`, pass that separate token as a bearer credential to API clients. Keep both services on loopback unless you have secured the connection. See [configuration](.env.example).
+
+## Read your roster and try one action
+
+Install the downloaded SDK archive in a Node.js 22+ project with npm 10 or 11.
+
+```bash
+npm install ./prayer-sdk-0.1.0-alpha.0.tgz
+```
+
+Save this as `first-run.mjs` and run `node first-run.mjs`. It lists your bots. To try a one-tick wait, replace the empty string with the ID of a connected, idle bot and run it again.
 
 ```ts
-import { Prayer, dock, go, mine, refuel, selectRoute } from "@prayer/sdk";
+import { Prayer, wait } from "@prayer/sdk";
 
-const prayer = await Prayer.connect({
-  baseUrl: "http://127.0.0.1:7777",
-});
-const bot = await prayer.bot("my-miner");
+const prayer = await Prayer.connect({ baseUrl: "http://127.0.0.1:7777" });
+const bots = await prayer.bots();
+console.table(bots.map(({ botId, name, connection }) => ({ botId, name, connection })));
 
-// Queue typed actions: fly to Sol Central, dock, and fill the tank.
-await bot.execute([go({ poi: "sol_central" }), dock(), refuel()]);
-
-// Use maintained world state to find the nearest known source of iron.
-const state = await prayer.state();
-const here = (await bot.state()).state.location.poi_id ?? "sol";
-const ironSource = (state.world.resources.poisByResource.iron_ore ?? [])
-  .flatMap((poi) => {
-    const route = selectRoute(state.world.map, here, poi);
-    return route ? [{ poi, jumps: route.totalJumps }] : [];
-  })
-  .sort((a, b) => a.jumps - b.jumps)[0]?.poi;
-
-if (!ironSource) throw new Error("No reachable source of iron is known");
-
-// Queue a typed action batch for the mining trip.
-const miningRun = await bot.startActions([
-  go({ poi: ironSource }),
-  mine(),
-]);
-console.log(await miningRun.wait());
+const botId = "";
+if (botId) {
+  const bot = await prayer.bot(botId);
+  const run = await bot.startActions(wait(1));
+  console.log(run.id, (await run.wait()).status);
+}
 ```
 
-That is the basic model: connect to your account, get a handle to a bot, and
-give it work. Prayer owns the session loop and maintains the state needed to
-carry that work through.
+A completed wait prints the run ID and `succeeded`. If a connection drops during an action, check the bot and run status before resubmitting. A lost response can mean the action already happened.
 
-Prayer is under active development. Its APIs and persistence formats are not
-yet stable, and it currently targets contributors and local operators.
+- **[TypeScript](prayer-sdk-ts/README.md)** has typed actions, run handles, and a browser-compatible client.
+- **[Python](prayer-sdk-py/README.md)** uses asyncio. Install the downloaded wheel with `python -m pip install ./prayer_sdk-0.1.0a0-py3-none-any.whl` on Python 3.11–3.13.
+- **[Rust](prayer-sdk/src/lib.rs)** can embed the runtime directly. Use `PrayerSdk::connect` in place of the standalone server when your process owns the sessions.
+- **[OpenAPI](prayer-api/openapi/prayer-v1.json)** describes the HTTP endpoints and wire types.
 
-## Direct bots your way
+## Prayer Setpoint
 
-### Typed actions
+[Prayer Setpoint](setpoint/README.md) is our port of [Craig Haseler's Setpoint](https://github.com/cahaseler/setpoint). Credit goes to Craig for the original declarative control plane. Our version uses Prayer for sessions, state, and action execution. It adds a command line and HTTP service for goals, repeating loops, and reservations across multiple bots.
 
-Typed actions work well when commands originate in application code and should
-be explicit and compiler-checked.
+With Node.js 24 on Linux, run the following from the source checkout or the extracted Setpoint archive. Keep Prayer running.
 
-```rust
-let outcome = bot
-    .execute_actions([
-        Action::Undock,
-        Action::Travel {
-            poi: "sol_central".into(),
-        },
-        Action::Dock,
-    ])
-    .await?;
-
-println!("{outcome:?}");
+```bash
+node --import ./setpoint/ts-loader.ts setpoint/daemon.ts
 ```
 
-For work you do not want to await immediately, start a run and retain its
-handle:
+In another terminal in the same directory, inspect the roster and supported goals.
 
-```rust
-let run = bot
-    .start_actions([
-        Action::Undock,
-        Action::Travel {
-            poi: "sol_central".into(),
-        },
-    ])
-    .await?;
-
-println!("run: {:?}", run.id());
-println!("status: {:?}", run.status().await?);
-
-let outcome = run.wait().await?;
+```bash
+node --import ./setpoint/ts-loader.ts setpoint/smctl.ts status
+node --import ./setpoint/ts-loader.ts setpoint/smctl.ts schema
 ```
 
-Runs can be inspected, awaited, reattached by ID, or cancelled. Prayer
-executes their actions through a durable, exclusive lane for that bot.
+## Build from source
 
-#### Queue one job at an explicit facility
+Install Rust 1.88+ and a native C/C++ build toolchain. Use Xcode Command Line Tools on macOS, MSVC Build Tools on Windows, or a compiler, linker, pkg-config and TLS development packages on Linux.
 
-Build the action offline with either SDK. Both examples use placeholder IDs.
-
-```python
-from prayer_sdk.actions import facility_job_add
-
-job = facility_job_add(facility_id="facility-1", recipe_id="recipe-1")
-# With a connected bot, persist a unique key for this intent before submitting.
-# run = await bot.start_actions(job)
-# result = await run.wait()
+```bash
+git clone https://github.com/MatthewBlanchard/prayer.rs.git
+cd prayer.rs
+cargo run --locked -p prayer-api
 ```
 
-```ts
-import { actions } from "@prayer/sdk";
+For SDK development, also install Node.js 22+, npm 10 or 11, and Python 3.11–3.13. Activate a Python virtual environment in the repository root.
 
-const job = actions.facilityJobAdd({ facility_id: "facility-1", recipe_id: "recipe-1" });
-// const run = await bot.startActions(job);
-// const result = await run.wait();
-```
-
-Submit `facility_job_add` alone via the normal action-run API. A successful
-enqueue has run status `succeeded` and outcome status `queued`. Read
-`outcome.receipt.job_id` and the native production estimate. Check the facility
-queue separately for completion or an unconfirmed result before considering
-another submission.
-
-This typed action sends one forward `spacemolt_facility/job_add` with quantity
-fixed at 1. The pinned endpoint describes output units rounded up to runs,
-while its field describes runs. A run can produce multiple units. Optional
-`source` and `deliver_to` pass through unchanged. Omit them for server defaults.
-Package recipes and reverse jobs are unsupported.
-The server can reject the request, including with `no_service`. Prayer never
-falls back to `craft`. Existing `craft` with `facility_id` still uses `spacemolt/craft`.
-
-## Inspect live state
-
-Prayer connects owned accounts, restores durable state, hydrates its maintained
-cache, and starts background synchronization. Bot-local state is available
-from the bot handle:
-
-```rust
-let bot_state = bot.state().await?;
-
-println!("ship: {:?}", bot_state.state.ship);
-println!("cargo: {:?}", bot_state.state.cargo);
-println!("location: {:?}", bot_state.state.location);
-```
-
-Shared fleet and world knowledge is available from the SDK:
-
-```rust
-let state = sdk.state().await;
-
-println!("bots: {}", state.fleet.bots.len());
-println!("systems: {}", state.world.state.galaxy.systems.len());
-println!(
-    "known station markets: {}",
-    state.world.state.station_markets.len()
-);
-```
-
-Consumers do not need to build a separate session manager, refresh loop, or
-world-state cache.
-
-## Choose your integration
-
-- **TypeScript SDK** — connect browser or Node applications with typed actions
-  and maintained state.
-- **Python SDK** — use the same HTTP workflows from async Python 3.11–3.13
-  applications. This SDK is currently untested.
-- **Rust SDK** — embed the Prayer runtime directly without an HTTP boundary.
-- **HTTP API** — control bots from another process or language.
-
-The Rust SDK is the embedded runtime interface. The TypeScript and Python SDKs
-are typed clients for the HTTP API.
-
-## Prerequisites and bootstrap
-
-Prayer supports Rust 1.88 or newer, Node.js 22 or newer, and npm 10 or 11. Install
-Xcode Command Line Tools on macOS; a C compiler, linker, `pkg-config`, and
-TLS/build packages on Linux; or the Rust MSVC toolchain and Visual Studio C++
-Build Tools on native Windows. WSL is an optional fallback, not a requirement.
-Python 3.11–3.13 is required for workspace checks and builds. `curl` and `jq` are
-maintenance conveniences and are not needed to build or run Prayer.
-
-From a fresh clone, activate a Python virtual environment and run the following
-commands from the repository root. Use `python3` if that is your interpreter name.
-
-```console
+```bash
 python -m pip install "./prayer-sdk-py[test]"
 cargo xtask bootstrap
 cargo xtask check
 ```
 
-Bootstrap reports a missing `SPACEMOLT_CLERK_API_KEY` but does not require
-credentials to compile or test. Copy `.env.example` for a complete configuration
-reference; programs read environment variables, so load that file using your
-preferred platform tooling.
+See [xtask](xtask/README.md) for build commands and [SDK compatibility](docs/sdk-compatibility.md) for the release policy.
 
-## Embed the Rust SDK
+## Upgrades and recovery
 
-A live account requires a SpaceMolt Clerk API key. In Bash:
+Stop the server before copying the entire `prayerrs` directory under your OS's local data directory (typically `~/.local/share/prayerrs` on Linux). Include custom state paths and any Setpoint loop directory. Protect these backups like credentials. Keep the previous binary and matching backup together. To roll back, stop the new process, restore that backup, and restart the previous version. Check live game state before restarting automation. Restoring files cannot undo in-game actions.
 
-Set your key and run the included SDK example:
-
-```bash
-export SPACEMOLT_CLERK_API_KEY="..."
-cargo run -p prayer-sdk --example bot_bootstrap
-```
-
-In PowerShell:
-
-```powershell
-$env:SPACEMOLT_CLERK_API_KEY = "..."
-cargo run -p prayer-sdk --example bot_bootstrap
-```
-
-The example connects available accounts, selects `my-miner`, prints maintained
-state, and executes typed actions. Change the selector
-in `prayer-sdk/examples/bot_bootstrap.rs` to the username of one of your bots.
-
-To use Prayer from another Rust project while it is developed in this
-repository:
-
-```toml
-[dependencies]
-prayer-sdk = { path = "../prayerrs/prayer-sdk" }
-prayer-actions = { path = "../prayerrs/prayer-actions" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-```
-
-## Run the HTTP API
-
-Start the HTTP API:
-
-```bash
-export SPACEMOLT_CLERK_API_KEY="..."
-cargo run -p prayer-api
-```
-
-PowerShell uses `$env:SPACEMOLT_CLERK_API_KEY = "..."` before the same Cargo
-command. The API listens on `127.0.0.1:7777`; `PRAYER_RS_BIND` overrides it.
-A non-loopback bind requires `PRAYER_API_TOKEN`.
-
-## Use the TypeScript SDK
-
-After `cargo xtask bootstrap`, import `@prayer/sdk` from
-`prayer-sdk-ts`. It is a source-distributed local package during development;
-its compiled JavaScript and declarations are produced in `dist/` by bootstrap.
-Applications connect it to a running Prayer HTTP API.
-
-## Use the Python SDK
-
-> **Note:** The Python SDK is currently untested.
-
-Install `prayer-sdk-py` into a virtual environment, connect once at application
-startup, and share the returned client:
-
-```python
-from prayer_sdk import Prayer
-from prayer_sdk.actions import dock, go
-
-prayer = await Prayer.connect("http://127.0.0.1:7777", token="...")
-bot = await prayer.bot("my-miner")
-result = await bot.execute([go(poi="sol_central"), dock()])
-await prayer.aclose()
-```
-
-See [`prayer-sdk-py/README.md`](prayer-sdk-py/README.md) for generated API,
-error and run recovery details.
-
-## Run via xtask
-
-The workspace launcher builds and starts the Prayer API on port 7777:
-
-```console
-cargo xtask bootstrap
-cargo xtask run
-```
-
-The API's durable JSON defaults are under the platform data directory selected
-by `dirs`, and logs default to `logs/`. Override their paths with the variables
-in `.env.example`. The process needs read/write permission for those chosen
-locations.
-
-## Contribute
-
-Activate a Python virtual environment and run these commands from the repository root.
-
-```console
-python -m pip install "./prayer-sdk-py[test]"
-cargo xtask bootstrap
-cargo xtask check
-```
-
-`check` deliberately does not access the network. `cargo xtask build` downloads
-the current official SpaceMolt OpenAPI specification, validates and replaces the
-checked-in snapshot, regenerates contracts, and then runs the complete Rust and
-TypeScript build/test boundary. Use `cargo xtask build --offline` only when a
-networkless, reproducible build from the checked-in SpaceMolt snapshot is needed.
-Network-dependent SpaceMolt smoke tests remain separate from deterministic checks.
-
-## Repository map
-
-| Path                  | Purpose                                                  |
-| --------------------- | -------------------------------------------------------- |
-| `prayer-sdk`          | Bot connection, selection, state, actions, and lifecycle |
-| `prayer-actions`      | Shared typed action contracts                            |
-| `prayer-runtime`      | Execution planning and game mechanics                    |
-| `spacemolt-lib-rs`    | Typed SpaceMolt transport and authentication             |
-| `prayer-api`          | HTTP service over the SDK                                |
-
-## Development
-
-The root build pipeline validates the upstream SpaceMolt contract, regenerates the
-Prayer OpenAPI and TypeScript SDK, and then compiles and tests Rust and TypeScript:
-
-```bash
-cargo xtask generate # update checked-in generated contracts
-cargo xtask check    # fail if contracts drift, then compile/test
-cargo xtask build    # refresh SpaceMolt, regenerate, then compile/test everything
-cargo xtask build --offline # use the checked-in SpaceMolt specification
-```
-
-Ordinary `cargo build` remains crate/workspace-local and does not invoke generation.
-CI and release builds use `cargo xtask build`, ensuring every canonical build
-starts from the current official SpaceMolt contract.
-
-## License
-
-MIT
-
-### Application combat drivers
-
-The Rust SDK accepts an async driver in `BotHandle::configure_combat(config, driver)`.
-This replaces the built-in policy enum. Pass a JSON policy descriptor in
-`CombatConfig` and a closure that maps a `CombatFrame` to a `CombatResponse`.
-The descriptor is visible in status, so keep credentials out of it. The frame
-includes the pilot, battle, weapons and carried ammunition. The SDK retains
-command dispatch, tracing, duplicate suppression and normal action suspension
-during live combat. Shadow mode records decisions without dispatching them.
-
-A driver has five seconds per observation. Timeout records a hold. Applications
-using an external process should impose a shorter deadline and return their
-own fallback decision. Reapplying the same configuration is idempotent. Change
-the descriptor to replace the driver, or set the mode to off to stop watching.
-Configure again after restarting the host.
+[MIT license](LICENSE) · [Setpoint attribution and license](setpoint/LICENSE.upstream)

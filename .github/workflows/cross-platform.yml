@@ -38,3 +38,12 @@ jobs:
               for line in status.decode("ascii").splitlines():
                   print(line.replace("##[", "%23%23[").replace("::", "%3A%3A"))
               raise SystemExit("repository changed during checks")
+
+  setpoint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --import ./setpoint/ts-loader.ts --test setpoint/tests/*.test.ts

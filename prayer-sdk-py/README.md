@@ -3,13 +3,18 @@
 An asynchronous, typed HTTP client for Prayer API v1. It requires Python 3.11–3.13.
 
 ```python
+import asyncio
 from prayer_sdk import Prayer
-from prayer_sdk.actions import dock, go, refuel
 
-prayer = await Prayer.connect("http://127.0.0.1:7777", token="...")
-bot = await prayer.bot("my-miner")
-result = await bot.execute([go(poi="sol_central"), dock(), refuel()])
-await prayer.aclose()  # once, at application shutdown
+async def main():
+    prayer = await Prayer.connect("http://127.0.0.1:7777")
+    try:
+        for bot in await prayer.bots():
+            print(bot["botId"], bot["connection"])
+    finally:
+        await prayer.aclose()
+
+asyncio.run(main())
 ```
 
 `Prayer`, `Bot`, and `ActionRun` are long-lived async handles. Run-level
