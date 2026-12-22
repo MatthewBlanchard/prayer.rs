@@ -613,6 +613,10 @@ fn router_with_auth(sdk: Arc<PrayerSdk>, auth: AuthState) -> Router {
             .route("/api/v1/fleet/fuel", get(fleet_fuel))
             .route("/api/v1/routes", post(select_routes))
             .route("/api/v1/bots", get(list_bots))
+            .route("/api/v1/bots/:bot_id/forum/list", post(forum_list))
+            .route("/api/v1/bots/:bot_id/forum/get-thread", post(forum_get_thread))
+            .route("/api/v1/bots/:bot_id/forum/create-thread", post(forum_create_thread))
+            .route("/api/v1/bots/:bot_id/forum/reply", post(forum_reply))
             .route("/api/v1/bots/register", post(register_bot))
             .route("/api/v1/bots/:bot_id", get(get_bot))
             .route("/api/v1/bots/:bot_id/fresh-state", get(fresh_state))
@@ -1042,6 +1046,60 @@ async fn register_bot(
     }))
 }
 
+async fn forum_pilot(state: &V1State, id: String) -> Result<prayer_sdk::BotHandle, V1Error> {
+    let pilot = state.sdk.bot(id.clone()).await?;
+    if pilot.id() != id {
+        return Err(SdkError::BotNotFound { selector: id }.into());
+    }
+    Ok(pilot)
+}
+
+async fn forum_list(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<spacemolt_lib_rs::commands::SpacemoltSocialForumListParams>,
+) -> Result<Json<spacemolt_lib_rs::schema::ForumListResponse>, V1Error> {
+    Ok(Json(
+        forum_pilot(&state, bot_id).await?.forum_list(request).await?,
+    ))
+}
+
+async fn forum_get_thread(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<spacemolt_lib_rs::commands::SpacemoltSocialForumGetThreadParams>,
+) -> Result<Json<spacemolt_lib_rs::schema::ForumGetThreadResponse>, V1Error> {
+    Ok(Json(
+        forum_pilot(&state, bot_id)
+            .await?
+            .forum_get_thread(request)
+            .await?,
+    ))
+}
+
+async fn forum_create_thread(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<spacemolt_lib_rs::commands::SpacemoltSocialForumCreateThreadParams>,
+) -> Result<Json<spacemolt_lib_rs::schema::ForumCreateThreadResponse>, V1Error> {
+    Ok(Json(
+        forum_pilot(&state, bot_id)
+            .await?
+            .forum_create_thread(request)
+            .await?,
+    ))
+}
+
+async fn forum_reply(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<spacemolt_lib_rs::commands::SpacemoltSocialForumReplyParams>,
+) -> Result<Json<spacemolt_lib_rs::schema::ForumReplyResponse>, V1Error> {
+    Ok(Json(
+        forum_pilot(&state, bot_id).await?.forum_reply(request).await?,
+    ))
+}
+
 async fn get_bot(State(state): State<V1State>, Path(bot_id): Path<String>) -> Result<Json<V1BotSummary>, V1Error> {
     let bot = state.sdk.bot(bot_id).await?;
     Ok(Json(bot_summary_from_host(bot.host_summary().await?)))
@@ -1178,6 +1236,22 @@ mod tests {
             None => Body::empty(),
         };
         app.clone().oneshot(b.body(body).unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn forum_routes_accept_post_only() {
+        let app = build_v1_router(test_sdk().await);
+        for (operation, payload) in [
+            ("list", json!({})), ("get-thread", json!({"target":"sample"})),
+            ("create-thread", json!({"title":"Sample","content":"Sample","category":"general"})),
+            ("reply", json!({"target":"sample","content":"Sample"})),
+        ] {
+            let path = format!("/api/v1/bots/bot-1/forum/{operation}");
+            assert_eq!(req(&app, "GET", &path, None).await.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let alias = format!("/api/v1/bots/Miner/forum/{operation}");
+            let response = req(&app, "POST", &alias, Some(payload.to_string())).await;
+            assert_eq!(json(response).await["error"]["code"], "bot_not_found");
+        }
     }
 
     #[tokio::test]

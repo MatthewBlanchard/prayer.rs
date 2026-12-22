@@ -33,6 +33,7 @@ use uuid::Uuid;
 #[doc(hidden)] pub mod fuel_routes;
 pub mod administration;
 pub mod combat;
+mod forum;
 pub mod observations;
 pub mod intel;
 #[doc(hidden)] #[allow(dead_code)] mod service;

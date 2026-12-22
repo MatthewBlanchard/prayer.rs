@@ -65,6 +65,10 @@ fn query_command<T: DeserializeOwned + Send + 'static>(
         if (tool, action) == ("spacemolt_battle", "log") {
             normalize_replay_lists(&mut result);
         }
+        if (tool, action) == ("spacemolt_social", "forum_get_thread") {
+            let page = result.structured_content.as_mut().unwrap_or(&mut result.result);
+            normalize_forum_replies(page);
+        }
         if let Some(id) = job_facility {
             let reply = result.structured_content.as_mut().unwrap_or(&mut result.result);
             if reply.get("facility_id").and_then(Value::as_str) == Some(id.as_str())
@@ -75,6 +79,12 @@ fn query_command<T: DeserializeOwned + Send + 'static>(
         }
         typed_query_result(result)
     })
+}
+
+fn normalize_forum_replies(page: &mut Value) {
+    if page.get("total_replies").and_then(Value::as_u64) == Some(0) {
+        empty_lists(page, &["replies"]);
+    }
 }
 
 fn normalize_replay_lists(result: &mut QueryResult) {
@@ -164,6 +174,15 @@ mod replay_tests {
                     "final_damage":1,"shield_damage":0,"hull_damage":1,"damage_type":"energy"}],
                 "personnel_casualties":[{"target_id":"b","casualties_occurred":true,"incapacitated":false}]}]
         })
+    }
+
+    #[test]
+    fn only_empty_forum_threads_normalize_null_replies() {
+        for (total, expected) in [(0, json!([])), (1, Value::Null)] {
+            let mut page = json!({"total_replies": total, "replies": null});
+            normalize_forum_replies(&mut page);
+            assert_eq!(page["replies"], expected);
+        }
     }
 
     #[test]
