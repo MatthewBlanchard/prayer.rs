@@ -148,3 +148,14 @@ Replan if the entrance or destination changes. Other hops use normal jumps.
 A crossing counts as one jump. Fuel quotes also budget one local move when
 approaching the entrance, unless already there. Use `safe: false` to select
 a route by movement cost without the additional stronghold penalty.
+
+### Pathfinder navigation
+
+Use `actions.pathfinder(degrees)` with an integer from 0 through 359.
+This sends a jump with an explicit `bearing:<degrees>` target. Launch
+requires an installed drive and fuel for two maneuvers at five times
+the estimated lane burn each. The action finishes on acknowledgement.
+Monitor the bot location's `transit_type`, `transit_bearing`, `transit_x`
+and `transit_y`. There is no arrival deadline. Issue another bearing
+during drift to redirect. A reversal adds 180 degrees modulo 360.
+Confirm the live heading before retrying a timed-out request.

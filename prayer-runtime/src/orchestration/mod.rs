@@ -107,7 +107,9 @@ impl CommandPlanner {
         if matches!(self.command, Action::Halt) {
             return Ok(complete(halted_with_message("Script halted.")));
         }
-        if state.in_transit && !command_can_run_in_transit(&self.command) {
+        let redirect = state.transit_type.as_deref() == Some("pathfinder")
+            && matches!(&self.command, Action::Jump { system } if system.trim().starts_with("bearing:"));
+        if state.in_transit && !redirect && !command_can_run_in_transit(&self.command) {
             return Ok(RuntimeOperation::WaitTick { message: transit_wait_message(state), resume_after: TICK_PAUSE });
         }
 

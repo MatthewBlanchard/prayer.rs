@@ -5,6 +5,11 @@ export const dock = (): Action => ({ type: "dock" });
 export const wait = (ticks: number): Action => ({ type: "wait", request: { ticks } });
 export const travel = (poi: string): Action => ({ type: "travel", request: { poi } });
 export const jump = (system: string): Action => ({ type: "jump", request: { system } });
+/** Launch or redirect a drift. Observe location.transit_* for progress. */
+export const pathfinder = (degrees: number): Action => {
+  if (!Number.isInteger(degrees) || degrees < 0 || degrees >= 360) throw new RangeError("Invalid Pathfinder bearing");
+  return jump(`bearing:${degrees}`);
+};
 export const jumpWormhole = (poi: string): Action => ({ type: "jump_wormhole", request: { poi } });
 
 type ActionType = Action["type"];
@@ -39,7 +44,7 @@ const unit = <T extends UnitActionType>(type: T) => (): Action => action(type);
 
 /** Complete helper catalog for the canonical prayer-actions wire shape. */
 export const actions = {
-  undock, dock, wait, mine, travel, jump, jumpWormhole,
+  undock, dock, wait, mine, travel, jump, jumpWormhole, pathfinder,
   interactPoi: unit("interact_poi"), payBounty: requested("pay_bounty"), halt: unit("halt"),
   transfer: requested("transfer"), setHome: unit("set_home"), survey: unit("survey"),
   attack: requested("attack"), scan: nullableRequested("scan"), cloak: requested("cloak"), hunt: requested("hunt"), prepayTax: requested("prepay_tax"),
