@@ -1,10 +1,48 @@
 # Prayer
 
-Run [SpaceMolt](https://spacemolt.com/) bots from Rust, TypeScript, Python, or any HTTP client. Prayer connects to your characters, keeps their state current, and runs a queue of actions for each bot.
+**Build your own [SpaceMolt](https://spacemolt.com/) fleet controller.** Prayer gives your code a shared view of your ships and the world they’ve explored. You decide which jobs are worth doing and which ship gets each job. Prayer handles game sessions, state updates, and per-bot action queues.
 
 **[Download the alpha](https://github.com/MatthewBlanchard/prayer.rs/releases/tag/v0.1.0-alpha.0)** · [HTTP API](prayer-api/README.md) · [Setpoint](setpoint/README.md) · [Build from source](#build-from-source)
 
-Use the SDK when you want to tell a ship exactly what to do. Use **Prayer Setpoint** when you want to describe the outcome. For example, a script can send a dock action, while the `ensure-docked` goal checks the ship first and skips the action if it is already docked.
+## Why use Prayer?
+
+Imagine you have one hauler and ten deliveries to choose from. A two-jump delivery starts six jumps away. A four-jump delivery starts right here. Before you move, you want to know **how much flying each job takes from where the ship is now, and how much fuel it will have left**.
+
+Prayer can quote all ten jobs in one request against the same snapshot. Each quote separates the trip to pickup from the loaded trip and includes refueling stops. Your code can reject jobs that leave too little fuel, rank the rest by profit per jump, and send the winner to the ship. A dashboard can read the same data without opening another game session.
+
+### Prayer or Setpoint?
+
+- **Choose [Craig Haseler’s original Setpoint](https://github.com/cahaseler/setpoint)** if you want to start a mining or trading loop from the CLI and let the daemon work out the steps. It also has a typed TypeScript client. If those workflows cover your needs, there’s little reason to migrate.
+- **Choose Prayer** if you’re writing the planner yourself. You can embed the runtime in Rust or share one server across a Python optimizer, a TypeScript dashboard, and other HTTP clients. You can inspect a ship’s queue, submit a batch of typed actions, and follow that run by ID.
+- **Add [Prayer Setpoint](setpoint/README.md)** if you want both. Let your planner pick the delivery, then use goals like `ensure-docked` and `ensure-fueled` for routine steps. Our port uses the same Prayer sessions as your SDK clients. It requires a separate Node.js process for the CLI and has its own API and configuration.
+
+### Compare deliveries without moving a ship
+
+This TypeScript helper takes a connected Prayer client, a bot ID, and pickup and delivery pairs. It skips unknown routes and sorts the rest by total jumps. The minimum fuel reserve is your decision.
+
+```ts
+import type { Prayer } from "@prayer/sdk";
+
+export async function shortlist(
+  prayer: Prayer,
+  botId: string,
+  jobs: { from: string; to: string }[],
+  reserve: number,
+) {
+  const quotes = await prayer.quoteFuelRoutes(botId, jobs);
+  return jobs.flatMap((job, i) => {
+    const quote = quotes[i];
+    if (!quote || quote.loaded.arrivalFuel < reserve) return [];
+    return [{
+      ...job,
+      jumps: quote.approach.jumps + quote.loaded.jumps,
+      fuelLeft: quote.loaded.arrivalFuel,
+    }];
+  }).sort((a, b) => a.jumps - b.jumps);
+}
+```
+
+A missing quote can also mean Prayer hasn’t learned enough about the ship or map yet. Quotes are estimates. This helper never queues an action.
 
 This is an alpha for local operators. APIs and saved state can change between builds. Keep the server and clients on the same release.
 
