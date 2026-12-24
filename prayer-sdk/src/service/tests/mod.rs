@@ -1702,3 +1702,26 @@ fn process_local_observations_do_not_flag_persisted_change() {
     // Repeating identical market snapshot is a no-op for observation_mutates_world.
     assert!(!crate::service::host::observation_mutates_world(&knowledge, &market_obs("poi_station_a", 12, 1_000)));
 }
+
+#[tokio::test]
+async fn renamed_pilot_keeps_session_and_receipts_follow_authenticated_name() {
+    let service = RuntimeService::new();
+    let target = "0123456789abcdef0123456789abcdef";
+    let mut state = scout_state();
+    state["player"]["id"] = json!(target);
+    state["player"]["username"] = json!("New Scout");
+    let account = seeded_test_account_with_id(Some("Scout".into()), state).await;
+    let id = service.create_session_with_label(Some("Scout".into())).unwrap();
+    let handle = service.get_session(id).await.unwrap();
+    {
+        let mut s = handle.lock().await;
+        RuntimeService::install_spacemolt_account(&mut s, account, "Scout".into(), "test".into());
+        service.refresh_pilot_name(id, &mut s, Some("wrong"), Some("Other"));
+        assert_eq!(s.label, "Scout");
+    }
+    service.publish_cached_actor(id).await;
+    assert_eq!(service.session_for_bot_selector(target).await.unwrap(), id);
+    assert_eq!(handle.lock().await.label, "New Scout");
+    assert_eq!(service.session_store.recipient_matches(target, "New Scout").await, Some(()));
+    assert_eq!(service.session_store.recipient_matches(target, "Scout").await, None);
+}

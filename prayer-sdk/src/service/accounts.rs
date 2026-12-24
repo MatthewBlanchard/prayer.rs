@@ -3,6 +3,31 @@
 use super::*;
 
 impl RuntimeService {
+    // The account key can retain the original username until the next login.
+    // Only an authenticated player with the same stable ID may refresh it.
+    pub(super) fn refresh_pilot_name(&self, id: Uuid, session: &mut SessionHandle, player_id: Option<&str>, name: Option<&str>) {
+        let (Some(bot), Some(player), Some(name), Some(old)) = (
+            session.bot_id.as_ref(), player_id, name, session.spacemolt_account_selector.as_deref(),
+        ) else { return };
+        if bot.as_str() != player || player.is_empty() || old == player || name.trim().is_empty() || old == name {
+            return;
+        }
+        // Follow automatic labels only. Preserve custom labels and their index.
+        if session.label == old {
+            let mut labels = self.session_labels.write();
+            if labels.get(old) == Some(&id) && !labels.contains_key(name) {
+                labels.remove(old);
+                labels.insert(name.to_owned(), id);
+                session.label = name.to_owned();
+            }
+        }
+        session.spacemolt_account_selector = Some(name.to_owned());
+        if let Err(error) = self.session_store.commit(id, session) {
+            warn!(%id, %error, "could not persist updated pilot name");
+        }
+        self.note_roster_changed(id);
+    }
+
     pub fn wire_spacemolt_account_events(&self, id: Uuid, account: &Account) {
         let state_tx = self.account_state_tx.clone();
         account.on_state_change(move |_| {
