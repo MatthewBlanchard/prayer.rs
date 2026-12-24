@@ -617,6 +617,8 @@ fn router_with_auth(sdk: Arc<PrayerSdk>, auth: AuthState) -> Router {
             .route("/api/v1/bots/:bot_id/forum/get-thread", post(forum_get_thread))
             .route("/api/v1/bots/:bot_id/forum/create-thread", post(forum_create_thread))
             .route("/api/v1/bots/:bot_id/forum/reply", post(forum_reply))
+            .route("/api/v1/bots/:bot_id/forum/edit-thread", post(forum_edit_thread))
+            .route("/api/v1/bots/:bot_id/forum/edit-reply", post(forum_edit_reply))
             .route("/api/v1/bots/register", post(register_bot))
             .route("/api/v1/bots/:bot_id", get(get_bot))
             .route("/api/v1/bots/:bot_id/fresh-state", get(fresh_state))
@@ -1100,6 +1102,32 @@ async fn forum_reply(
     ))
 }
 
+async fn forum_edit_thread(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<spacemolt_lib_rs::commands::SpacemoltSocialForumEditThreadParams>,
+) -> Result<Json<spacemolt_lib_rs::schema::ForumEditThreadResponse>, V1Error> {
+    Ok(Json(
+        forum_pilot(&state, bot_id)
+            .await?
+            .forum_edit_thread(request)
+            .await?,
+    ))
+}
+
+async fn forum_edit_reply(
+    State(state): State<V1State>,
+    Path(bot_id): Path<String>,
+    Json(request): Json<spacemolt_lib_rs::commands::SpacemoltSocialForumEditReplyParams>,
+) -> Result<Json<spacemolt_lib_rs::schema::ForumEditReplyResponse>, V1Error> {
+    Ok(Json(
+        forum_pilot(&state, bot_id)
+            .await?
+            .forum_edit_reply(request)
+            .await?,
+    ))
+}
+
 async fn get_bot(State(state): State<V1State>, Path(bot_id): Path<String>) -> Result<Json<V1BotSummary>, V1Error> {
     let bot = state.sdk.bot(bot_id).await?;
     Ok(Json(bot_summary_from_host(bot.host_summary().await?)))
@@ -1245,6 +1273,8 @@ mod tests {
             ("list", json!({})), ("get-thread", json!({"target":"sample"})),
             ("create-thread", json!({"title":"Sample","content":"Sample","category":"general"})),
             ("reply", json!({"target":"sample","content":"Sample"})),
+            ("edit-thread", json!({"target":"sample","title":"Edited","content":"Edited"})),
+            ("edit-reply", json!({"target":"sample","content":"Edited"})),
         ] {
             let path = format!("/api/v1/bots/bot-1/forum/{operation}");
             assert_eq!(req(&app, "GET", &path, None).await.status(), StatusCode::METHOD_NOT_ALLOWED);
