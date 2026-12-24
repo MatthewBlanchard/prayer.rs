@@ -79,4 +79,38 @@ impl BotHandle {
             )
         })
     }
+
+    pub async fn forum_edit_thread(
+        &self,
+        request: cmd::SpacemoltSocialForumEditThreadParams,
+    ) -> Result<game::ForumEditThreadResponse, SdkError> {
+        let account = self
+            .inner
+            .service
+            .spacemolt_account(self.inner.id.into_uuid())
+            .await?;
+        let result = account
+            .commands()
+            .spacemolt_social()
+            .forum_edit_thread(request)
+            .await?;
+        Ok(result.into_typed()?)
+    }
+
+    pub async fn forum_edit_reply(
+        &self,
+        request: cmd::SpacemoltSocialForumEditReplyParams,
+    ) -> Result<game::ForumEditReplyResponse, SdkError> {
+        let account = self
+            .inner
+            .service
+            .spacemolt_account(self.inner.id.into_uuid())
+            .await?;
+        let result = account
+            .commands()
+            .spacemolt_social()
+            .forum_edit_reply(request)
+            .await?;
+        Ok(result.into_typed()?)
+    }
 }
