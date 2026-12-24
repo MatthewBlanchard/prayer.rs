@@ -432,6 +432,9 @@ impl RuntimeService {
                     warn!(%id, "reassigned account name cannot inherit a saved queue");
                     continue;
                 }
+                if let Some(player) = account.player() {
+                    self.refresh_pilot_name(id, &mut session, player.id.as_deref(), player.username.as_deref());
+                }
                 self.wire_spacemolt_account_events(id, &account);
                 Self::install_spacemolt_account(&mut session, account, selector, base_url.clone());
                 if let Some(bot_id) = session.bot_id.as_ref() {

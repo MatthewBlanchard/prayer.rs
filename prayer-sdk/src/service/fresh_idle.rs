@@ -160,6 +160,7 @@ impl RuntimeService {
 
     fn publish_cached_core(&self, id: Uuid, s: &mut SessionHandle, core: &StateCache) {
         let mut bot = crate::spacemolt_projection::project_account_state(core).bot;
+        self.refresh_pilot_name(id, s, bot.player.id.as_deref(), bot.player.username.as_deref());
         let previous = &s.actor.observed;
         bot.last_mined = previous.last_mined.clone();
         bot.last_stored = previous.last_stored.clone();

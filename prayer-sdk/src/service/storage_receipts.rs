@@ -10,7 +10,7 @@ impl SessionStore {
     // A gift takes a player ID but returns a username. Never use a session
     // label as a substitute. Cold restoration can precede account login.
     // Callers must drop any session lock before awaiting this check.
-    async fn recipient_matches(&self, target: &str, name: &str) -> Option<()> {
+    pub(super) async fn recipient_matches(&self, target: &str, name: &str) -> Option<()> {
         if target.len() != 32
             || !target.bytes().all(|b| b.is_ascii_hexdigit())
             || name.trim().is_empty()
