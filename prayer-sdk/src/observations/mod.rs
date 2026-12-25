@@ -11,15 +11,88 @@ use crate::{BotHandle, SdkError};
 use serde_json::{json, Value};
 use spacemolt_lib_rs::commands as sm;
 
+/// Query parameters for [`BotHandle::game_action_log_query`].
+///
+/// Pass either `since_id` (recommended for incremental polling: returns entries
+/// with greater IDs in ascending order plus `next_since_id`) or `page`
+/// (newest-first pagination). When both are `None`, defaults to `page = 1`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActionLogQuery {
+    pub page: Option<i64>,
+    pub since_id: Option<i64>,
+    pub page_size: Option<i64>,
+    pub event_type: Option<String>,
+    pub category: Option<String>,
+    pub faction_id: Option<String>,
+}
+
+fn action_log_params(
+    query: ActionLogQuery,
+) -> Result<sm::SpacemoltSocialGetActionLogParams, SdkError> {
+    let (page, since_id) = match (query.page, query.since_id) {
+        (None, None) => (Some(1), None),
+        (Some(p), None) if p >= 1 => (Some(p), None),
+        (None, Some(c)) if c >= 1 => (None, Some(c)),
+        (Some(_), Some(_)) => {
+            return Err(SdkError::BadRequest(
+                "page and since_id are mutually exclusive".into(),
+            ));
+        }
+        (Some(_), None) => {
+            return Err(SdkError::BadRequest("page must be positive".into()));
+        }
+        (None, Some(_)) => {
+            return Err(SdkError::BadRequest("since_id must be positive".into()));
+        }
+    };
+    let page_size = query.page_size.unwrap_or(100);
+    if !(1..=100).contains(&page_size) {
+        return Err(SdkError::BadRequest(
+            "page_size must be between 1 and 100".into(),
+        ));
+    }
+    Ok(sm::SpacemoltSocialGetActionLogParams {
+        page,
+        page_size: Some(page_size),
+        event_type: query.event_type,
+        category: query.category,
+        faction_id: query.faction_id,
+        since_id,
+    })
+}
+
 impl BotHandle {
     pub async fn game_action_log(
         &self,
         page: i64,
         event_type: Option<String>,
     ) -> Result<Value, SdkError> {
-        if page < 1 {
-            return Err(SdkError::BadRequest("page must be positive".into()));
-        }
+        self.game_action_log_query(ActionLogQuery {
+            page: Some(page),
+            event_type,
+            ..Default::default()
+        })
+        .await
+    }
+
+    pub async fn game_action_log_since(
+        &self,
+        since_id: i64,
+        event_type: Option<String>,
+    ) -> Result<Value, SdkError> {
+        self.game_action_log_query(ActionLogQuery {
+            since_id: Some(since_id),
+            event_type,
+            ..Default::default()
+        })
+        .await
+    }
+
+    pub async fn game_action_log_query(
+        &self,
+        query: ActionLogQuery,
+    ) -> Result<Value, SdkError> {
+        let params = action_log_params(query)?;
         let account = self
             .inner
             .service
@@ -28,14 +101,7 @@ impl BotHandle {
         let result = account
             .commands()
             .spacemolt_social()
-            .get_action_log(Some(sm::SpacemoltSocialGetActionLogParams {
-                page: Some(page),
-                page_size: Some(100),
-                event_type,
-                category: None,
-                faction_id: None,
-                since_id: None,
-            }))
+            .get_action_log(Some(params))
             .await?
             .into_typed()?;
         Ok(json!(result))
@@ -170,5 +236,85 @@ impl BotHandle {
             .await?
             .into_typed()?;
         Ok(json!(result))
+    }
+}
+
+#[cfg(test)]
+mod action_log_tests {
+    use super::*;
+
+    #[test]
+    fn action_log_params_supports_page_and_since_id() {
+        let default_params = action_log_params(ActionLogQuery::default()).unwrap();
+        assert_eq!(json!(default_params), json!({"page": 1, "page_size": 100}));
+
+        let page_params = action_log_params(ActionLogQuery {
+            page: Some(2),
+            event_type: Some("trading.exchange_fill".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            json!(page_params),
+            json!({"page": 2, "page_size": 100, "event_type": "trading.exchange_fill"})
+        );
+
+        let since_params = action_log_params(ActionLogQuery {
+            since_id: Some(42),
+            page_size: Some(50),
+            event_type: Some("trading.gift_received".into()),
+            category: Some("trading".into()),
+            faction_id: Some("faction-1".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            json!(since_params),
+            json!({
+                "since_id": 42,
+                "page_size": 50,
+                "event_type": "trading.gift_received",
+                "category": "trading",
+                "faction_id": "faction-1"
+            })
+        );
+    }
+
+    #[test]
+    fn action_log_params_rejects_invalid_bounds_and_conflicts() {
+        for invalid in [
+            ActionLogQuery {
+                page: Some(0),
+                ..Default::default()
+            },
+            ActionLogQuery {
+                since_id: Some(0),
+                ..Default::default()
+            },
+            ActionLogQuery {
+                since_id: Some(-1),
+                ..Default::default()
+            },
+            ActionLogQuery {
+                page: Some(1),
+                since_id: Some(10),
+                ..Default::default()
+            },
+            ActionLogQuery {
+                page: Some(1),
+                page_size: Some(0),
+                ..Default::default()
+            },
+            ActionLogQuery {
+                page: Some(1),
+                page_size: Some(101),
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                matches!(action_log_params(invalid), Err(SdkError::BadRequest(_))),
+                "expected BadRequest"
+            );
+        }
     }
 }
