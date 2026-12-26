@@ -4,7 +4,8 @@ use spacemolt_lib_rs::{
     commands::{SpacemoltFactionTreatyAmendParams, SpacemoltGetNotificationsParams},
     schema::{
         CatalogDumpItemsItem, DeployClaimBeaconResponse, DepositItemsResponse,
-        FactionInfoResponse, MapDataSystem, NotificationMarketUpdate, StorageResponse,
+        FactionInfoResponse, GetChatHistoryResponse, MapDataSystem, NotificationMarketUpdate,
+        StorageResponse,
     },
 };
 
@@ -68,4 +69,96 @@ fn generated_responses_and_union_variants_ignore_additive_fields() {
     let module = json!({"id":"laser","type_id":"laser","type":"weapon","slot":"weapon","name":"Laser","description":"","size":2,"base_value":10,"cpu_usage":1,"power_usage":1,"future_field":1});
     assert!(matches!(from_value::<CatalogDumpItemsItem>(item).unwrap(), CatalogDumpItemsItem::Item(_)));
     assert!(matches!(from_value::<CatalogDumpItemsItem>(module).unwrap(), CatalogDumpItemsItem::Module(_)));
+}
+
+#[test]
+fn chat_history_decodes_tax_statement_with_null_and_progressive_brackets() {
+    let response: GetChatHistoryResponse = serde_json::from_str(
+        r#"{
+            "channel": "private",
+            "total_count": 1,
+            "has_more": false,
+            "messages": [{
+                "id": "msg_tax_1",
+                "channel": "private",
+                "sender_id": "revenue_service",
+                "sender": "Revenue Service",
+                "content": "Weekly personal tax statement.",
+                "timestamp_utc": "2026-01-08T00:00:00Z",
+                "tax_statement": {
+                    "period_started_at": "2026-01-01T00:00:00Z",
+                    "assessed_at": "2026-01-08T00:00:00Z",
+                    "tick": 1000,
+                    "preview": false,
+                    "inactivity_exempt": false,
+                    "income_gross": 12000,
+                    "income_by_category": {"market": 12000},
+                    "market_purchases": 0,
+                    "loss_carryforward_previous": 0,
+                    "market_deduction": 0,
+                    "loss_carryforward_next": 0,
+                    "taxable_income": 12000,
+                    "property_value": 50000,
+                    "ships": [{"ship_id": "ship_1", "value": 50000}],
+                    "income": [
+                        {
+                            "empire": "alpha",
+                            "rate_bps": 500,
+                            "gross": 600,
+                            "credit": 0,
+                            "owed": 600,
+                            "paid": 600,
+                            "unpaid": 0,
+                            "brackets": null
+                        },
+                        {
+                            "empire": "beta",
+                            "rate_bps": 750,
+                            "gross": 900,
+                            "credit": 600,
+                            "owed": 300,
+                            "paid": 300,
+                            "unpaid": 0,
+                            "brackets": [{
+                                "lower_bound": 0,
+                                "upper_bound": 10000,
+                                "rate_bps": 500,
+                                "income_in_bracket": 10000,
+                                "tax_from_bracket": 500
+                            }]
+                        }
+                    ],
+                    "property": [
+                        {
+                            "empire": "alpha",
+                            "rate_bps": 100,
+                            "owed": 500,
+                            "paid": 500,
+                            "unpaid": 0,
+                            "brackets": null
+                        },
+                        {
+                            "empire": "gamma",
+                            "rate_bps": 100,
+                            "owed": 200,
+                            "paid": 200,
+                            "unpaid": 0
+                        }
+                    ],
+                    "paid_from_prepaid": 0,
+                    "paid_from_wallet": 1600,
+                    "refund": 0,
+                    "total_owed": 1600,
+                    "total_paid": 1600,
+                    "total_unpaid": 0
+                }
+            }]
+        }"#,
+    )
+    .unwrap();
+    let statement = response.messages[0].tax_statement.as_ref().unwrap();
+    assert!(statement.income[0].brackets.is_none());
+    assert_eq!(statement.income[1].brackets.as_ref().unwrap().len(), 1);
+    assert!(statement.property[0].brackets.is_none());
+    assert!(statement.property[1].brackets.is_none());
 }
