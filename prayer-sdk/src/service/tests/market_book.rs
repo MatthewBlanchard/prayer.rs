@@ -228,3 +228,59 @@ async fn remote_books_stream_independently_and_clear_empty_levels() {
     assert_ne!(fresh.epoch, second.epoch);
     assert_eq!(fresh.books[0].tick, 0);
 }
+
+#[tokio::test]
+async fn shared_book_replaces_local_stream_preserves_reads_and_falls_back() {
+    let (service, id, local, socket) = setup().await;
+    let scout_id = service.create_session_with_label(Some("Scout".into())).unwrap();
+    let scout_state = json!({"player":{"id":"scout","username":"Scout"},
+        "location":{"system_id":"s","poi_id":"elsewhere","docked_at":"away"}});
+    let (scout, remote) = seeded_test_account_with_socket(None, scout_state.clone()).await;
+    service.get_session(scout_id).await.unwrap().lock().await.spacemolt_account = Some(scout.clone());
+    let bases = vec!["b".to_string()];
+    let snapshot = json!({"action":"subscribe_market","base_id":"b","base_name":"Sample","items":[]});
+    service.reconcile_market_source(id, &local, "p", "b").await;
+    assert!(local.market_subscribed());
+    let (feed, ()) = tokio::join!(scout.market_feed("scout", &bases, "", 0, Duration::ZERO), async {
+        remote.send_ok(remote.wait_for_action("subscribe_market").await.request_id, snapshot.clone());
+    });
+    assert!(feed.unwrap().shared_bases.is_empty());
+    tokio::join!(service.reconcile_market_source(id, &local, "p", "b"), async {
+        let frame = socket.wait_for_action("unsubscribe_market").await;
+        assert_eq!(frame.payload, Some(json!({"base_id":"b"})));
+        socket.send_ok(frame.request_id, json!({"action":"unsubscribe_market","message":"ok"}));
+    });
+    service.reconcile_market_source(id, &local, "p", "b").await;
+    assert!(!local.market_subscribed());
+    assert_eq!(socket.action_count("unsubscribe_market"), 1);
+    assert_eq!(socket.action_count("subscribe_market"), 1);
+    assert_eq!(scout.market_feed("scout", &bases, "", 0, Duration::ZERO).await.unwrap().shared_bases, bases);
+    remote.send_frame("market_update", None, json!({"base_id":"b","tick":88,"items":[]}));
+    service.flush_market_update_batch(std::collections::HashSet::from(["b".into()])).await;
+    assert_eq!(service.knowledge_state.read().station_markets["p"].current_tick, Some(88));
+    let req = request();
+    let (result, ()) = tokio::join!(service.watched_market_book(&req), async {
+        socket.send_ok(socket.wait_for_action("view_market").await.request_id, book());
+    });
+    assert_eq!(result.unwrap().bot_id, "reader");
+    assert_eq!(remote.action_count("view_market"), 0);
+    remote.send_logged_in(scout_state);
+    assert!(local.market("b").is_none());
+    tokio::join!(service.reconcile_market_source(id, &local, "p", "b"), async {
+        while socket.action_count("subscribe_market") < 2 { tokio::task::yield_now().await; }
+        socket.send_ok(socket.sent().pop().unwrap().request_id, snapshot);
+    });
+    assert!(local.market_subscribed());
+}
+
+#[tokio::test]
+async fn observer_reuses_its_own_station_without_unsubscribing() {
+    let (service, id, account, socket) = setup().await;
+    let feed = account.market_feed("reader", &["b".into()], "", 0, Duration::ZERO).await.unwrap();
+    assert_eq!(feed.books.len(), 1);
+    service.reconcile_market_source(id, &account, "p", "b").await;
+    assert!(account.shares_market("b"));
+    assert_eq!(socket.sent().len(), 1);
+    socket.send_frame("market_update", None, json!({"base_id":"b","tick":98,"items":[]}));
+    assert_eq!(account.market("b").unwrap().tick, 98);
+}

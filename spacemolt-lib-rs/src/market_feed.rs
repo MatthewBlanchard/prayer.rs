@@ -11,6 +11,8 @@ pub struct MarketFeed {
     pub epoch: String,
     pub cursor: u64,
     pub pending: usize,
+    /// Requested books currently serving a docked station watcher.
+    pub shared_bases: Vec<String>,
     pub failed: HashMap<String, String>,
     pub books: Vec<PublicBook>,
 }
@@ -25,7 +27,7 @@ pub struct PublicBook {
 
 pub(super) struct Feed {
     epoch: String,
-    cache: MarketCache,
+    cache: HashMap<String, Arc<Mutex<MarketCache>>>,
     changed: HashMap<String, u64>,
     failed: HashMap<String, (Instant, String)>,
     revision: watch::Sender<u64>,
@@ -38,7 +40,7 @@ impl Default for Feed {
     fn default() -> Self {
         Self {
             epoch: Uuid::new_v4().to_string(),
-            cache: MarketCache::default(),
+            cache: HashMap::new(),
             changed: HashMap::new(),
             failed: HashMap::new(),
             revision: watch::channel(0).0,
@@ -65,14 +67,16 @@ impl Feed {
                 *dirty = true;
             }
         }
-        let Some(book) = self.cache.book(&u.base_id) else {
+        let Some(cache) = self.cache.get(&u.base_id) else {
             return;
         };
-        if u.tick < book.tick {
+        let mut cache = cache.lock().expect("market");
+        if u.tick < cache.book(&u.base_id).expect("seeded").tick {
             return;
         }
         let base = u.base_id.clone();
-        self.cache.apply_update(u);
+        cache.apply_update(u);
+        drop(cache);
         self.bump(base);
     }
 
@@ -89,6 +93,11 @@ impl Feed {
             epoch: self.epoch.clone(),
             cursor: *self.revision.borrow(),
             pending: 0,
+            shared_bases: bases
+                .iter()
+                .filter(|id| self.cache.get(*id).is_some_and(|c| Arc::weak_count(c) > 0))
+                .cloned()
+                .collect(),
             failed: HashMap::new(),
             books: vec![],
         };
@@ -98,7 +107,8 @@ impl Feed {
             } else if let Some((_, code)) = self.failed.get(id) {
                 out.failed.insert(id.clone(), code.clone());
             } else if self.changed[id] > after {
-                let b = self.cache.book(id).expect("seeded book");
+                let cache = self.cache[id].lock().expect("market");
+                let b = cache.book(id).expect("seeded book");
                 out.books.push(PublicBook {
                     base_id: id.clone(),
                     tick: b.tick,
@@ -119,6 +129,18 @@ impl Feed {
 }
 
 impl AccountInner {
+    pub(super) fn shared_book(&self, base: &str) -> Option<Arc<Mutex<MarketCache>>> {
+        let (id, cache) = self.shared_market.as_ref()?;
+        (id == base).then(|| cache.upgrade()).flatten()
+    }
+
+    pub(super) fn has_market_coverage(&self, base: &str) -> bool {
+        (self.market_seed_generation == Some(self.generation)
+            && self.market_subscribed
+            && self.subscribed_market_base_id.as_deref() == Some(base))
+            || self.shared_book(base).is_some()
+    }
+
     fn feed_ready(&self, player: &str) -> bool {
         self.authenticated
             && self.pending_auth.is_none()
@@ -131,6 +153,68 @@ impl AccountInner {
 }
 
 impl Account {
+    /// Only successfully seeded books on a live socket qualify.
+    pub fn covers_market(&self, base: &str) -> bool {
+        let a = self.inner.lock().expect("account");
+        a.feed.cache.contains_key(base) && a.player_id().is_some_and(|p| a.feed_ready(p))
+    }
+
+    pub fn shares_market(&self, base: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("account")
+            .shared_book(base)
+            .is_some()
+    }
+
+    /// A weak reference expires with the source epoch and cannot keep an abandoned connection alive.
+    pub async fn prefer_market_feed(
+        &self,
+        base: &str,
+        source: &Account,
+    ) -> Result<(), ClientError> {
+        let weak = {
+            let a = source.inner.lock().expect("account");
+            if !a.player_id().is_some_and(|p| a.feed_ready(p)) {
+                return Err(identity_changed());
+            }
+            Arc::downgrade(a.feed.cache.get(base).ok_or_else(identity_changed)?)
+        };
+        let ticket = {
+            let mut a = self.inner.lock().expect("account");
+            if location_string(&a, "docked_at").as_deref() != Some(base) || weak.strong_count() == 0
+            {
+                return Err(identity_changed());
+            }
+            if !a.market_subscribed || a.subscribed_market_base_id.as_deref() != Some(base) {
+                a.shared_market = Some((base.to_owned(), weak));
+                return Ok(());
+            }
+            a.begin_subscription(true)
+        };
+        // Never cancel the observer's own wire subscription, or unrelated bases.
+        if !self.same_handle(source) {
+            self.commands()
+                .spacemolt_market()
+                .unsubscribe_market(Some(
+                    crate::commands::SpacemoltMarketUnsubscribeMarketParams {
+                        base_id: Some(base.to_owned()),
+                    },
+                ))
+                .await?;
+        }
+        let mut a = self.inner.lock().expect("account");
+        if !a.valid_subscription(true, ticket, false) {
+            return Err(identity_changed());
+        }
+        a.shared_market = Some((base.to_owned(), weak));
+        a.market_cache.drop(base);
+        a.market_subscribed = false;
+        a.subscribed_market_base_id = None;
+        a.market_seed_generation = None;
+        Ok(())
+    }
+
     /// Reconcile one missing subscription per call. Repeat with the returned
     /// epoch/cursor to follow changes. A new connection always starts empty.
     pub async fn market_feed(
@@ -153,6 +237,20 @@ impl Account {
                     location: a.cache.location_epoch,
                     ..Default::default()
                 };
+            }
+            // Adopt a live subscription at our own dock without sending a
+            // second subscribe. The local watcher can then release its cache.
+            if let Some(id) = a.subscribed_market_base_id.clone() {
+                if bases.contains(&id)
+                    && a.market_seed_generation == Some(a.generation)
+                    && a.market_cache.book(&id).is_some()
+                    && !a.feed.cache.contains_key(&id)
+                {
+                    let cache = a.market_cache.clone();
+                    a.feed.cache.insert(id.clone(), Arc::new(Mutex::new(cache)));
+                    a.feed.failed.remove(&id);
+                    a.feed.bump(id);
+                }
             }
             let f = &mut a.feed;
             let cursor = if f.epoch == epoch && after <= *f.revision.borrow() {
@@ -194,7 +292,9 @@ impl Account {
                     if snapshot.base_id != id {
                         return Err(identity_changed());
                     }
-                    f.cache.seed(snapshot);
+                    let mut cache = MarketCache::default();
+                    cache.seed(snapshot);
+                    f.cache.insert(id.clone(), Arc::new(Mutex::new(cache)));
                     f.failed.remove(&id);
                     f.bump(id);
                 }

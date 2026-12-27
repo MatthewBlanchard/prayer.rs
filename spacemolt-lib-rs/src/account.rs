@@ -183,6 +183,7 @@ struct AccountInner {
     reconnecting_listeners: Vec<Arc<dyn Fn(u64) + Send + Sync>>,
     disconnected_listeners: Vec<DisconnectedHandler>,
     feed: Feed,
+    shared_market: Option<(String, Weak<Mutex<MarketCache>>)>,
     market_clock: SubscriptionClock,
     observation_clock: SubscriptionClock,
     market_cache: MarketCache,
@@ -222,6 +223,7 @@ impl Default for AccountInner {
             reconnecting_listeners: Vec::new(),
             disconnected_listeners: Vec::new(),
             feed: Feed::default(),
+            shared_market: None,
             market_clock: SubscriptionClock::default(),
             observation_clock: SubscriptionClock::default(),
             market_cache: MarketCache::default(),
@@ -296,8 +298,7 @@ impl ScopedQuery {
                     || inner.mutation_slot.available_permits() == 0
                     || inner.cache.location().ok().flatten().is_none_or(|l| l.poi_id.as_ref() != Some(&m.poi) || l.docked_at.as_ref() != Some(&m.base))
                     || inner.cache.player().ok().flatten().and_then(|p| p.id) != Some(m.player.clone())
-                    || !inner.market_subscribed
-                    || inner.subscribed_market_base_id.as_ref() != Some(&m.base)
+                    || !inner.has_market_coverage(&m.base)
             });
         if invalid {
             inner.correlator.reject_query(&self.request_id, identity_changed());
@@ -563,7 +564,13 @@ impl Account {
         })
     }
 
-    pub fn market(&self, base_id: &str) -> Option<MarketBook> { self.inner.lock().expect("account").market_cache.book(base_id).cloned() }
+    pub fn market(&self, base_id: &str) -> Option<MarketBook> {
+        let a = self.inner.lock().expect("account");
+        if let Some(cache) = a.shared_book(base_id) {
+            return cache.lock().expect("market").book(base_id).cloned();
+        }
+        a.market_cache.book(base_id).cloned()
+    }
     pub fn market_subscribed(&self) -> bool { self.inner.lock().expect("account").market_subscribed }
 
     pub fn subscribe_observation(&self, active_scan: bool) -> AccountFuture<Value> {
@@ -784,6 +791,7 @@ impl Account {
             if !inner.valid_subscription(true, ticket, false) { return Err(identity_changed()); }
             if let Some(base) = inner.subscribed_market_base_id.take() { inner.market_cache.drop(&base); }
             inner.market_subscribed = false;
+            inner.shared_market = None;
             inner.feed = Feed::default();
             Ok(())
         })
@@ -1171,6 +1179,8 @@ impl Account {
             let mut inner = self.inner.lock().expect("account");
             if !inner.is_live_epoch(epoch) { return; }
             inner.last_closed = epoch;
+            inner.feed = Feed::default();
+            inner.shared_market = None;
             inner.pending_buy = None;
             inner.mutation_slot.close();
             inner.receipts.clear();
@@ -1274,6 +1284,7 @@ impl AccountInner {
 
     fn clear_ephemeral_caches(&mut self) {
         self.cache.begin_epoch();
+        self.shared_market = None;
         self.feed = Feed::default();
         self.market_cache = MarketCache::default();
         self.market_seed_generation = None;
@@ -1285,8 +1296,7 @@ impl AccountInner {
         let loc = self.cache.location().ok()??;
         (self.authenticated && self.pending_auth.is_none() && self.socket.is_some() && !self.reconnecting
             && self.mutation_slot.available_permits() != 0 && self.correlator.is_idle() && !self.cache.has_pending_action()
-            && self.market_seed_generation == Some(self.generation) && self.market_subscribed
-            && self.subscribed_market_base_id.as_deref() == Some(base)
+            && self.has_market_coverage(base)
             && self.cache.player().ok()??.id.as_deref() == Some(player)
             && loc.poi_id.as_deref() == Some(poi) && loc.docked_at.as_deref() == Some(base) && loc.in_transit != Some(true))
             .then_some(self.generation)
@@ -1519,7 +1529,7 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, epoch: u64, frame: RawFrame) {
 }
 
 fn apply_silent_subscription_drops(inner: &mut AccountInner) {
-    if inner.feed.location != inner.cache.location_epoch { inner.feed = Feed::default(); inner.feed.location = inner.cache.location_epoch; }
+    if inner.feed.location != inner.cache.location_epoch { inner.shared_market = None; inner.feed = Feed::default(); inner.feed.location = inner.cache.location_epoch; }
     if inner.market_subscribed {
         if let Some(base_id) = inner.subscribed_market_base_id.clone() {
             if location_string(inner, "docked_at").as_deref() != Some(base_id.as_str()) {

@@ -166,12 +166,8 @@ impl RuntimeService {
         if projected.bot.location.docked_at.is_some() {
             if let Some(poi_id) = projected.bot.location.poi_id.clone() {
                 let base = projected.market_base_id.clone();
-                let is_owner = self.market_subscription_owner_for_station(&poi_id).await == Some(id);
-                if is_owner && !base.as_deref().is_some_and(|b| account.market(b).is_some()) {
-                    match account.subscribe_market().await {
-                        Ok(_) => info!(%id, %poi_id, "owned account market subscription seeded"),
-                        Err(error) => warn!(%id, %poi_id, %error, "owned account market subscription failed"),
-                    }
+                if let Some(base) = base.as_deref() {
+                    self.reconcile_market_source(id, &account, &poi_id, base).await;
                 }
                 if let Some(book) = base.as_deref().and_then(|b| account.market(b)) {
                     crate::spacemolt_projection::project_market_book_from_client(&mut projected, &book);

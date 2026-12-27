@@ -34,8 +34,8 @@ impl RuntimeService {
             let _ = state_tx.send(id);
         });
         let market_tx = self.market_update_tx.clone();
-        account.on("market_update", move |_| {
-            let _ = market_tx.send(id);
+        account.on("market_update", move |data| {
+            if let Some(base) = data["base_id"].as_str() { let _ = market_tx.send(base.to_owned()); }
         });
         let reconnect_tx = self.account_state_tx.clone();
         account.on_reconnected(move || {
@@ -482,13 +482,33 @@ impl RuntimeService {
         true
     }
 
-    /// Resolve the single session that owns the live market subscription for a
+    /// Resolve the local watcher responsible for reads and fallback at a
     /// station, identified by its POI id (`current_poi`) — the same key shared
     /// market snapshots and watchers use.
     pub async fn market_subscription_owner_for_station(&self, station_id: &str) -> Option<Uuid> {
+        self.market_sources(station_id, "", Uuid::nil()).await.0
+    }
+
+    pub(crate) async fn reconcile_market_source(&self, id: Uuid, account: &Account, poi: &str, base: &str) {
+        let (owner, source) = self.market_sources(poi, base, id).await;
+        if owner != Some(id) { return; }
+        if let Some(source) = source {
+            if let Err(error) = account.prefer_market_feed(base, &source).await {
+                warn!(%id, %base, %error, "shared market handover failed");
+            }
+        }
+        if !account.shares_market(base) && account.market(base).is_none() {
+            match account.subscribe_market().await {
+                Ok(_) => info!(%id, %poi, "owned account market subscription seeded"),
+                Err(error) => warn!(%id, %poi, %error, "owned account market subscription failed"),
+            }
+        }
+    }
+
+    async fn market_sources(&self, station_id: &str, base: &str, local: Uuid) -> (Option<Uuid>, Option<Account>) {
         let station_id = station_id.trim();
         if station_id.is_empty() {
-            return None;
+            return (None, None);
         }
 
         let sessions: Vec<(Uuid, Arc<Mutex<SessionHandle>>)> = self
@@ -498,6 +518,7 @@ impl RuntimeService {
             .map(|(id, session)| (*id, Arc::clone(session)))
             .collect();
         let mut candidates = Vec::new();
+        let mut source = None;
         for (id, session) in sessions {
             let account = {
                 let session = session.lock().await;
@@ -506,6 +527,9 @@ impl RuntimeService {
             let Some(account) = account else {
                 continue;
             };
+            if account.covers_market(base) && (source.is_none() || id == local) {
+                source = Some(account.clone());
+            }
             let projected = crate::spacemolt_projection::project_account_state(&account.state());
             if projected.bot.location.docked_at.is_some()
                 && projected.bot.location.poi_id.as_deref() == Some(station_id)
@@ -521,14 +545,14 @@ impl RuntimeService {
             .copied()
             .filter(|existing| candidates.contains(existing))
         {
-            return Some(existing);
+            return (Some(existing), source);
         }
         if let Some(owner) = candidates.first().copied() {
             watchers.insert(station_id.to_string(), owner);
-            Some(owner)
+            (Some(owner), source)
         } else {
             watchers.remove(station_id);
-            None
+            (None, source)
         }
     }
 

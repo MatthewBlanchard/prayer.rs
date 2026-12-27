@@ -157,7 +157,7 @@ export interface LootedModule { "id": string; "name": string; "type": string; "t
 export interface MarketBookRequest { "baseId": string; "eligibleBotIds": Array<string>; "itemId": string; "poiId": string; }
 export interface MarketDepthItem { "best_buy": number; "best_buy_qty": number; "best_sell": number; "best_sell_qty": number; "buy_orders"?: Array<OrderLevel> | null; "buy_price": number; "buy_quantity": number; "category": string; "item_id": string; "item_name": string; "sell_orders"?: Array<OrderLevel> | null; "sell_price": number; "sell_quantity": number; "spread"?: number | null; }
 export interface MarketDepthResponse { "action": string; "base": string; "base_id": string; "categories"?: Array<string>; "current_tick": number; "incremental"?: boolean | null; "items": Array<MarketDepthItem>; "message"?: string | null; }
-export interface MarketFeed { "books": Array<PublicBook>; "cursor": number; "epoch": string; "failed": Record<string, string>; "pending": number; }
+export interface MarketFeed { "books": Array<PublicBook>; "cursor": number; "epoch": string; "failed": Record<string, string>; "pending": number; "sharedBases": Array<string>; }
 export interface MarketFeedRequest { "baseIds": Array<string>; "botId": string; "cursor"?: number; "epoch"?: string; "waitMs"?: number; }
 export interface MarketItemBook { "buy_orders": Array<MarketLevel>; "category"?: string | null; "item_id": string; "item_name"?: string | null; "sell_orders": Array<MarketLevel>; }
 export interface MarketLevel { "price_each": number; "quantity": number; "source"?: string | null; }
