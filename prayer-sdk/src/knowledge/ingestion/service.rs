@@ -5,6 +5,22 @@ use super::super::*;
 /// Oldest station pump quote reused for a docked pilot before a fresh `get_poi`.
 const STATION_FUEL_MAX_AGE_SECS: i64 = 120;
 
+fn system_scan_due(system: Option<&prayer_state::SystemKnowledge>, now: i64) -> bool {
+    system.is_none_or(|s| !s.pois_complete ||
+        s.last_scanned_unix.is_none_or(|at| now.saturating_sub(at) >= 3600))
+}
+
+#[test]
+fn completed_system_scans_are_not_permanent() {
+    let mut s = prayer_state::SystemKnowledge {
+        pois_complete: true, last_scanned_unix: Some(100), ..Default::default()
+    };
+    assert!(!system_scan_due(Some(&s), 3699));
+    assert!(system_scan_due(Some(&s), 3700));
+    s.pois_complete = false;
+    assert!(system_scan_due(Some(&s), 101));
+}
+
 pub(crate) fn should_refresh_owned_ships(
     has_state: bool,
     has_owned_ship_details: bool,
@@ -26,7 +42,8 @@ impl RuntimeService {
         let incoming_markets: BTreeSet<_> = observation.world.market.station_markets.keys().cloned().collect();
         let needs_write = {
             let knowledge = self.knowledge_state.read();
-            if observation_mutates_world(&knowledge, observation) {
+            if self.knowledge_metadata.read().last_portal_cleanup.is_none_or(|t| t.elapsed().as_secs() >= 60)
+                || observation_mutates_world(&knowledge, observation) {
                 true
             } else {
                 if observation_has_metadata_updates(observation) {
@@ -39,7 +56,20 @@ impl RuntimeService {
         let outcome = if needs_write {
             let mut knowledge = self.knowledge_state.write();
             let mut metadata = self.knowledge_metadata.write();
-            let outcome = merge_knowledge_state_changes_with_metadata(&mut knowledge, &mut metadata, observation);
+            let mut outcome = merge_knowledge_state_changes_with_metadata(&mut knowledge, &mut metadata, observation);
+            if metadata.last_portal_cleanup.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+                metadata.last_portal_cleanup = Some(Instant::now());
+                let now = crate::spacemolt_projection::observation_unix();
+                let g = &knowledge.galaxy;
+                let expired: Vec<_> = g.poi_records.iter().filter(|(_, p)| !g.current_poi(p, now))
+                    .map(|(id, _)| id.clone()).collect();
+                if !expired.is_empty() {
+                    let g = Arc::make_mut(&mut knowledge.galaxy);
+                    for id in expired { g.poi_records.remove(&id); }
+                    outcome.world_changed = true;
+                    outcome.persisted_changed = true;
+                }
+            }
             if outcome.world_changed {
                 knowledge.knowledge_version = knowledge.knowledge_version.saturating_add(1);
             }
@@ -197,7 +227,10 @@ impl RuntimeService {
                 Err(error) => warn!(%id, poi = current_poi.as_deref().unwrap_or("(none)"), %error, "canonical current-POI hydration failed"),
             }
         }
-        let needs_system = current_system.as_deref().is_some_and(|sys| !self.knowledge_state.read().galaxy.system_records.get(sys).is_some_and(|s| s.pois_complete));
+        let now = crate::spacemolt_projection::observation_unix();
+        let needs_system = current_system.as_deref().is_some_and(|sys| {
+            system_scan_due(self.knowledge_state.read().galaxy.system_records.get(sys), now)
+        });
         if needs_system {
             match commands.get_system().await.map_err(|e| e.to_string()).and_then(|r| r.into_value().map_err(|e| e.to_string())) {
                 Ok(val) => if let Some(galaxy) = serde_json::from_value(val).ok().and_then(crate::spacemolt_projection::project_get_system_galaxy) {

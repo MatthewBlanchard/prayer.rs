@@ -46,10 +46,12 @@ impl<'a> Passages<'a> {
                 .collect();
             penalties.extend(more);
         }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_secs() as i64;
         for p in galaxy
             .poi_records
             .values()
-            .filter(|p| p.is_routable_entrance())
+            .filter(|p| p.is_routable_entrance() && galaxy.visible_poi(p, now))
         {
             let Some(system) = galaxy.system_records.get(&p.system_id) else {
                 continue;
@@ -190,7 +192,7 @@ mod tests {
                 PoiKnowledge {
                     id: id.into(),
                     system_id: system.into(),
-                    last_observed_unix: Some(10),
+                    last_observed_unix: Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64),
                     info: PoiInfoData {
                         poi_type: kind.into(),
                         ..Default::default()
@@ -215,7 +217,7 @@ mod tests {
         assert_eq!(graph.distance("b", Some("mouth"), "c"), Some((1, 1)));
         assert_eq!(graph.distance("c", None, "b"), None);
         assert_eq!(g.hop_distance("b", "c"), None);
-        g.system_records.get_mut("b").unwrap().last_surveyed_unix = Some(11);
+        g.system_records.get_mut("b").unwrap().last_surveyed_unix = Some(i64::MAX);
         assert!(Passages::new(&g, false).path("a", None, "d").is_none());
         for kind in ["wormhole_exit", "wormhole_collapsed"] {
             let poi = g.poi_records.get_mut("mouth").unwrap();

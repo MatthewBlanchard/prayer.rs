@@ -213,6 +213,10 @@ pub struct StationFuelQuote {
 }
 
 impl PoiKnowledge {
+    pub fn is_wormhole(&self) -> bool {
+        matches!(self.info.poi_type.as_str(), "wormhole_entrance" | "wormhole_exit" | "wormhole_collapsed")
+    }
+
     pub fn is_routable_entrance(&self) -> bool {
         self.info.poi_type == "wormhole_entrance"
             && !self.id.trim().is_empty()
@@ -235,6 +239,19 @@ pub struct GalaxyData {
 }
 
 impl GalaxyData {
+    /// Treat the lifetime as an observation freshness bound, not a prediction
+    /// of when the game will collapse the passage.
+    pub fn current_poi(&self, poi: &PoiKnowledge, now: i64) -> bool {
+        if !poi.is_wormhole() { return true; }
+        let Some(seen) = poi.last_observed_unix else { return false };
+        now.saturating_sub(seen) < 86_400 && self.system_records.get(&poi.system_id)
+            .is_none_or(|s| s.last_surveyed_unix.max(s.last_scanned_unix) <= Some(seen))
+    }
+
+    pub fn visible_poi(&self, poi: &PoiKnowledge, now: i64) -> bool {
+        poi.info.poi_type != "wormhole_collapsed" && self.current_poi(poi, now)
+    }
+
     pub fn poi_id_for_base(&self, base_id: &str) -> Option<&str> {
         self.poi_records.values()
             .find(|poi| poi.info.base_id.as_deref() == Some(base_id))
