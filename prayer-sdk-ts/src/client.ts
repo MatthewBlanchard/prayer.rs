@@ -32,7 +32,68 @@ export class Prayer {
   readonly advanced: PrayerAdvanced;
   private get api(): PrayerApi { return this.advanced.api; }
   private stateCache: StateSnapshot | undefined;
+  /** Galaxy freight is paginated, not pushed. Follow the newest page every
+   * ten seconds and periodically reconcile removals across older pages. */
+  async *watchFreight(botId: string, options: RequestOptions = {}) {
+    let last = 1, reconcileAt = 0;
+    const listings = new Map<string, import("./generated/types.js").ShippingListing>();
+    for (;;) {
+      const started = Date.now(), full = started >= reconcileAt;
+      let page = full ? 1 : last;
+      const visited = new Set<number>();
+      const rows = new Map<string, import("./generated/types.js").ShippingListing>();
+      let total = 0;
+      for (;;) {
+        if (visited.has(page)) break;
+        visited.add(page);
+        const batch = await recover(() => this.api.freightPage({ botId, page }, options), options);
+        if (batch.page !== page || batch.per_page !== 50 || batch.total < 0)
+          throw new PrayerCompatibilityError("Unexpected freight pagination");
+        total = batch.total;
+        last = Math.max(1, Math.ceil(total / 50));
+        for (const row of batch.shipments) rows.set(row.contract.id, row);
+        if (page === last || (full && page > last)) break;
+        if (page > last) page = last;
+        else page++;
+        // A moving board can shift across a page boundary during a read.
+        if (!full && Date.now() - started > 5000) break;
+      }
+      const added = [...rows.values()].filter(row => !listings.has(row.contract.id));
+      if (full || !total) {
+        listings.clear();
+        reconcileAt = started + 90_000;
+      }
+      for (const [id, row] of rows) listings.set(id, row);
+      yield { shipments: [...listings.values()], added, total, full };
+      await delay(Math.max(1000, started + 10_000 - Date.now()), options.signal);
+    }
+  }
+  passengerBoard(botId: string, stationId: string, options?: RequestOptions) {
+    return this.api.passengerBoard({ botId, stationId }, options);
+  }
   private constructor(options: TransportOptions) { this.transport = new Transport(options); this.advanced = Object.freeze({ api: new PrayerApi(this.transport) }); }
+  /** Follow public books on this bot's existing socket. Replace each returned
+   * book in full and discard previous books when the epoch changes. */
+  async *watchMarkets(botId: string, stations: readonly string[], options: RequestOptions = {}) {
+    const baseIds = [...new Set(stations)];
+    let epoch = "", cursor = 0;
+    for (;;) {
+      const request = { botId, baseIds, epoch, cursor, waitMs: 5000 };
+      let feed: import("./generated/types.js").MarketFeed;
+      try {
+        feed = await recover(() => this.api.marketFeed(request, options), options);
+      } catch (error) {
+        if (!options.followRecovery || !(error instanceof PrayerApiError) ||
+          !["market_owner_unavailable", "upstream_unavailable"].includes(error.code)) throw error;
+        await delay(Math.max(error.retryAfterMs ?? 0, 2000), options.signal);
+        continue;
+      }
+      epoch = feed.epoch;
+      cursor = feed.cursor;
+      yield feed;
+      if (feed.pending) await delay(510, options.signal);
+    }
+  }
   static async connect(options: TransportOptions): Promise<Prayer> {
     const prayer = new Prayer(options);
     const deadline = AbortSignal.timeout(options.startupTimeoutMs ?? 120_000);

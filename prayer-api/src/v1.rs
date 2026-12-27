@@ -609,6 +609,9 @@ fn router_with_auth(sdk: Arc<PrayerSdk>, auth: AuthState) -> Router {
             .route("/api/v1/meta", get(meta))
             .route("/api/v1/state", get(get_state))
             .route("/api/v1/markets/book", post(get_watched_market_book))
+            .route("/api/v1/markets/feed", post(market_feed))
+            .route("/api/v1/freight/page", post(freight_page))
+            .route("/api/v1/passengers/board", post(passenger_board))
             .route("/api/v1/routes/fuel", post(fuel_quotes))
             .route("/api/v1/fleet/fuel", get(fleet_fuel))
             .route("/api/v1/routes", post(select_routes))
@@ -1535,4 +1538,27 @@ mod tests {
         assert!(delta_resp["fleetDelta"]["upsert"].get("bot-1").is_none());
         assert_eq!(delta_resp["fleetDelta"]["remove"], json!([]));
     }
+}
+
+async fn market_feed(
+    State(state): State<V1State>,
+    Json(request): Json<prayer_sdk::MarketFeedRequest>,
+) -> Result<Json<prayer_sdk::MarketFeed>, V1Error> {
+    Ok(Json(state.sdk.market_feed(&request).await?))
+}
+
+async fn freight_page(
+    State(state): State<V1State>, Json(request): Json<prayer_sdk::FreightPageRequest>,
+) -> Result<Json<prayer_sdk::ShippingListResponse>, V1Error> {
+    let bot = state.sdk.bot(request.bot_id.clone()).await?;
+    if bot.id() != request.bot_id { return Err(V1Error::Validation("expected a stable bot ID".into())); }
+    Ok(Json(bot.freight_page(request.page).await?))
+}
+
+async fn passenger_board(
+    State(state): State<V1State>, Json(request): Json<prayer_sdk::PassengerBoardRequest>,
+) -> Result<Json<prayer_sdk::StationPassengersResponse>, V1Error> {
+    let bot = state.sdk.bot(request.bot_id.clone()).await?;
+    if bot.id() != request.bot_id { return Err(V1Error::Validation("expected a stable bot ID".into())); }
+    Ok(Json(bot.station_passengers(&request.station_id).await?))
 }

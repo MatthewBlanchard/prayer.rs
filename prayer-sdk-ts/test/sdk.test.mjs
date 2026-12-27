@@ -309,3 +309,29 @@ test("Pathfinder bearings are explicit and bounded", () => {
   assert.deepEqual(actions.pathfinder(359), jump("bearing:359"));
   for (const value of [-1, 360, NaN, 1.5]) assert.throws(() => actions.pathfinder(value), RangeError);
 });
+
+test("watchMarkets follows the session cursor and reseeds after reconnect", async () => {
+  const calls = [];
+  const client = await connect((url, init) => {
+    assert.ok(url.endsWith("/markets/feed"));
+    calls.push(JSON.parse(init.body));
+    return response({epoch: calls.length === 1 ? "first" : "second", cursor: calls.length, books: [], failed: {}, pending: 0});
+  });
+  const stream = client.watchMarkets("bot", ["a","b","a"]);
+  for (let n=0; n<3; ++n) await stream.next();
+  await stream.return();
+  assert.deepEqual(calls.map(c => [c.epoch,c.cursor]), [["",0],["first",1],["second",2]]);
+  assert.deepEqual(calls[0].baseIds, ["a","b"]);
+});
+
+test("watchFreight reads beyond the first page and deduplicates shifting rows", async () => {
+  const client = await connect((url, init) => {
+    assert.ok(url.endsWith("/freight/page"));
+    const {page} = JSON.parse(init.body);
+    return response({ page, total: 51, per_page: 50, shipments: [{contract:{id:"a"}},{contract:{id:String(page)}}] });
+  });
+  const stream = client.watchFreight("bot");
+  const {value} = await stream.next();
+  assert.deepEqual(value.shipments.map(x=>x.contract.id), ["a","1","2"]);
+  await stream.return();
+});

@@ -1133,3 +1133,60 @@ mod architecture_tests {
         assert!(!retained.world.state.galaxy.facilities_by_poi.contains_key("station-after-snapshot"));
     }
 }
+
+pub use spacemolt_lib_rs::MarketFeed;
+
+/// Follow public order books from one docked bot. Use stable base IDs.
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MarketFeedRequest {
+    pub bot_id: String,
+    pub base_ids: Vec<String>,
+    #[serde(default)] pub epoch: String,
+    #[serde(default)] pub cursor: u64,
+    #[serde(default)] pub wait_ms: u64,
+}
+
+impl PrayerSdk {
+    pub async fn market_feed(&self, request: &MarketFeedRequest) -> Result<MarketFeed, SdkError> {
+        let ids = &request.base_ids;
+        if ids.is_empty() || ids.len() > 1024 || ids.iter().any(|s| s.is_empty() || s.len() > 256)
+            || ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() || request.wait_ms > 15000 {
+            return Err(SdkError::BadRequest("expected 1–1024 distinct base IDs and waitMs <= 15000".into()));
+        }
+        let bot = self.bot(request.bot_id.clone()).await?;
+        if bot.id() != request.bot_id { return Err(SdkError::MarketOwnerUnavailable); }
+        let id = bot.inner.id.into_uuid();
+        let account = self.service.spacemolt_account(id).await?;
+        let feed = account.market_feed(bot.id(), ids, &request.epoch, request.cursor, Duration::from_millis(request.wait_ms)).await?;
+        if !account.same_handle(&self.service.spacemolt_account(id).await?) { return Err(SdkError::MarketOwnerUnavailable); }
+        Ok(feed)
+    }
+}
+
+pub use spacemolt_lib_rs::commands::{ShippingListResponse, StationPassengersResponse};
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FreightPageRequest { pub bot_id: String, pub page: i64 }
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PassengerBoardRequest { pub bot_id: String, pub station_id: String }
+
+impl BotHandle {
+    /// Galaxy postings, oldest first. Read the last page for new arrivals.
+    pub async fn freight_page(&self, page: i64) -> Result<ShippingListResponse, SdkError> {
+        use spacemolt_lib_rs::commands::SpacemoltShippingListAllParams;
+        if page < 1 { return Err(SdkError::BadRequest("expected a positive page".into())); }
+        let account = self.inner.service.spacemolt_account(self.inner.id.into_uuid()).await?;
+        let data = account.without_rate_limit_retries().commands().spacemolt_shipping()
+            .list_all(Some(SpacemoltShippingListAllParams {
+                filter_origin: None, eligible_as: Some("player".into()), include_ineligible: Some(true),
+                page: Some(page), per_page: Some(50), sort: Some("age".into()),
+                filter_destination: None, filter_service_level: None, filter_shipper: None,
+            })).await?.into_typed()?;
+        if data.page != page { return Err(SdkError::BadRequest("unexpected freight page".into())); }
+        Ok(data)
+    }
+}

@@ -8454,6 +8454,24 @@
         ],
         "type": "object"
       },
+      "FreightPageRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "botId": {
+            "type": "string"
+          },
+          "page": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "botId",
+          "page"
+        ],
+        "title": "FreightPageRequest",
+        "type": "object"
+      },
       "FreshState": {
         "description": "Receipt for one idle status publication. Compare the version with the bot snapshot.",
         "properties": {
@@ -9472,6 +9490,144 @@
           "base_id",
           "current_tick",
           "items"
+        ],
+        "type": "object"
+      },
+      "MarketFeed": {
+        "properties": {
+          "books": {
+            "items": {
+              "$ref": "#/components/schemas/PublicBook"
+            },
+            "type": "array"
+          },
+          "cursor": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "failed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "pending": {
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "books",
+          "cursor",
+          "epoch",
+          "failed",
+          "pending"
+        ],
+        "title": "MarketFeed",
+        "type": "object"
+      },
+      "MarketFeedRequest": {
+        "additionalProperties": false,
+        "description": "Follow public order books from one docked bot. Use stable base IDs.",
+        "properties": {
+          "baseIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "botId": {
+            "type": "string"
+          },
+          "cursor": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "epoch": {
+            "default": "",
+            "type": "string"
+          },
+          "waitMs": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "baseIds",
+          "botId"
+        ],
+        "title": "MarketFeedRequest",
+        "type": "object"
+      },
+      "MarketItemBook": {
+        "description": "`MarketItemBook`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"MarketItemBook\", \"type\": \"object\", \"required\": [ \"buy_orders\", \"item_id\", \"sell_orders\" ], \"properties\": { \"buy_orders\": { \"type\": \"array\", \"items\": { \"$ref\": \"#/definitions/MarketLevel\" } }, \"category\": { \"description\": \"Item category of this item_id such as ore; refined; component; or module for a ship module. It is the category view_market reports for the same item_id. Omitted when the definition is no longer known.\", \"type\": \"string\" }, \"item_id\": { \"type\": \"string\" }, \"item_name\": { \"type\": \"string\" }, \"sell_orders\": { \"type\": \"array\", \"items\": { \"$ref\": \"#/definitions/MarketLevel\" } } } } ``` </details>",
+        "properties": {
+          "buy_orders": {
+            "items": {
+              "$ref": "#/components/schemas/MarketLevel"
+            },
+            "type": "array"
+          },
+          "category": {
+            "description": "Item category of this item_id such as ore; refined; component; or module for a ship module. It is the category view_market reports for the same item_id. Omitted when the definition is no longer known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sell_orders": {
+            "items": {
+              "$ref": "#/components/schemas/MarketLevel"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "buy_orders",
+          "item_id",
+          "sell_orders"
+        ],
+        "type": "object"
+      },
+      "MarketLevel": {
+        "description": "`MarketLevel`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"MarketLevel\", \"type\": \"object\", \"required\": [ \"price_each\", \"quantity\" ], \"properties\": { \"price_each\": { \"type\": \"integer\" }, \"quantity\": { \"type\": \"integer\" }, \"source\": { \"type\": \"string\" } } } ``` </details>",
+        "properties": {
+          "price_each": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "quantity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "price_each",
+          "quantity"
         ],
         "type": "object"
       },
@@ -11177,6 +11333,23 @@
         ],
         "type": "object"
       },
+      "PassengerBoardRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "botId": {
+            "type": "string"
+          },
+          "stationId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "botId",
+          "stationId"
+        ],
+        "title": "PassengerBoardRequest",
+        "type": "object"
+      },
       "PassengerState": {
         "description": "Passenger berth capacity and current/waiting passenger snapshots.",
         "properties": {
@@ -11523,6 +11696,29 @@
         "required": [
           "revision",
           "sections"
+        ],
+        "type": "object"
+      },
+      "PublicBook": {
+        "properties": {
+          "baseId": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MarketItemBook"
+            },
+            "type": "array"
+          },
+          "tick": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "baseId",
+          "items",
+          "tick"
         ],
         "type": "object"
       },
@@ -13652,6 +13848,126 @@
         ],
         "type": "string"
       },
+      "ShippingListResponse": {
+        "description": "`ShippingListResponse`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"ShippingListResponse\", \"type\": \"object\", \"required\": [ \"action\", \"page\", \"per_page\", \"shipments\", \"total\" ], \"properties\": { \"action\": { \"description\": \"The action called: list (your docked station's board) or list_all (every station).\", \"type\": \"string\", \"enum\": [ \"list\", \"list_all\" ] }, \"empty_reason\": { \"description\": \"Human-readable form of empty_reason_code. For no_eligible_shipments it names the first blocker found. Absent when total is above 0.\", \"type\": \"string\" }, \"empty_reason_code\": { \"description\": \"Why total is 0: no_shipments (nothing you can see is posted here, or anywhere for list_all), no_matching_shipments (your filters excluded everything) or no_eligible_shipments (you cannot accept any of it now, for example unpaid freight debt or low carrier tier). Absent when total is above 0, including a page past the end.\", \"type\": \"string\" }, \"page\": { \"description\": \"Page number served, from 1. A request below 1 serves page 1.\", \"type\": \"integer\" }, \"per_page\": { \"description\": \"Page size served: 1 to 50. A request outside that range serves 20.\", \"type\": \"integer\" }, \"shipments\": { \"description\": \"One page of the freight board: posted contracts the selected carrier can see, that pass the filters and that it can accept (or all of them with include_ineligible=true). list covers your docked station. list_all covers every station whose origin and destination you have charted. Sorted by sort: reward (base_reward, highest first, the default), distance (route_hops, lowest first) or age (posted_at, oldest first). Empty, never null, when nothing matches or the page is past the end.\", \"type\": \"array\", \"items\": { \"$ref\": \"#/definitions/ShippingListing\" } }, \"total\": { \"description\": \"Number of listings across all pages after filters and, unless include_ineligible=true, eligibility.\", \"type\": \"integer\" } } } ``` </details>",
+        "properties": {
+          "action": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShippingListResponseAction"
+              }
+            ],
+            "description": "The action called: list (your docked station's board) or list_all (every station)."
+          },
+          "empty_reason": {
+            "description": "Human-readable form of empty_reason_code. For no_eligible_shipments it names the first blocker found. Absent when total is above 0.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "empty_reason_code": {
+            "description": "Why total is 0: no_shipments (nothing you can see is posted here, or anywhere for list_all), no_matching_shipments (your filters excluded everything) or no_eligible_shipments (you cannot accept any of it now, for example unpaid freight debt or low carrier tier). Absent when total is above 0, including a page past the end.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page": {
+            "description": "Page number served, from 1. A request below 1 serves page 1.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "per_page": {
+            "description": "Page size served: 1 to 50. A request outside that range serves 20.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "shipments": {
+            "description": "One page of the freight board: posted contracts the selected carrier can see, that pass the filters and that it can accept (or all of them with include_ineligible=true). list covers your docked station. list_all covers every station whose origin and destination you have charted. Sorted by sort: reward (base_reward, highest first, the default), distance (route_hops, lowest first) or age (posted_at, oldest first). Empty, never null, when nothing matches or the page is past the end.",
+            "items": {
+              "$ref": "#/components/schemas/ShippingListing"
+            },
+            "type": "array"
+          },
+          "total": {
+            "description": "Number of listings across all pages after filters and, unless include_ineligible=true, eligibility.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "page",
+          "per_page",
+          "shipments",
+          "total"
+        ],
+        "title": "ShippingListResponse",
+        "type": "object"
+      },
+      "ShippingListResponseAction": {
+        "description": "The action called: list (your docked station's board) or list_all (every station).\n\n<details><summary>JSON schema</summary>\n\n```json { \"description\": \"The action called: list (your docked station's board) or list_all (every station).\", \"type\": \"string\", \"enum\": [ \"list\", \"list_all\" ] } ``` </details>",
+        "enum": [
+          "list",
+          "list_all"
+        ],
+        "type": "string"
+      },
+      "ShippingListing": {
+        "description": "`ShippingListing`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"ShippingListing\", \"type\": \"object\", \"required\": [ \"contract\", \"deadline_ticks\", \"eligible\", \"recovery_ticks\", \"target_ticks\" ], \"properties\": { \"contract\": { \"description\": \"A posted contract: at your docked station for list, at contract.origin_base_id for list_all. The sealed manifest (appraisal_lines) is omitted.\", \"$ref\": \"#/definitions/ShipmentContract\" }, \"deadline_ticks\": { \"description\": \"Ticks after acceptance until the on-time deadline. Same formula as the quote: standard 540 + 180 x max(route_hops, 1); priority two thirds of that, rounded down.\", \"type\": \"integer\" }, \"eligible\": { \"description\": \"Whether the eligible_as carrier can accept this contract now. false appears only with include_ineligible=true.\", \"type\": \"boolean\" }, \"ineligible_reason\": { \"description\": \"Why eligible is false. Examples include unpaid freight debt, carrier tier below the risk band, or a liability limit. Absent when eligible is true.\", \"type\": \"string\" }, \"recovery_ticks\": { \"description\": \"Ticks after the deadline during which a late deliver or return is still accepted for a capped late fee. Always 2880.\", \"type\": \"integer\" }, \"target_ticks\": { \"description\": \"Ticks after acceptance that still earn the full max_speed_bonus. Same formula as the quote: standard 300 + 90 x max(route_hops, 1); priority two thirds of that, rounded down.\", \"type\": \"integer\" }, \"warning\": { \"description\": \"A problem with this run for the ship you fly now that you can fix before you accept. Present when contract.requires_hazmat is true and your active ship has no lead_lined_cargo_i or lead_lined_cargo_ii module. Absent when nothing blocks you.\", \"type\": \"string\" } } } ``` </details>",
+        "properties": {
+          "contract": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentContract"
+              }
+            ],
+            "description": "A posted contract: at your docked station for list, at contract.origin_base_id for list_all. The sealed manifest (appraisal_lines) is omitted."
+          },
+          "deadline_ticks": {
+            "description": "Ticks after acceptance until the on-time deadline. Same formula as the quote: standard 540 + 180 x max(route_hops, 1); priority two thirds of that, rounded down.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "eligible": {
+            "description": "Whether the eligible_as carrier can accept this contract now. false appears only with include_ineligible=true.",
+            "type": "boolean"
+          },
+          "ineligible_reason": {
+            "description": "Why eligible is false. Examples include unpaid freight debt, carrier tier below the risk band, or a liability limit. Absent when eligible is true.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery_ticks": {
+            "description": "Ticks after the deadline during which a late deliver or return is still accepted for a capped late fee. Always 2880.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "target_ticks": {
+            "description": "Ticks after acceptance that still earn the full max_speed_bonus. Same formula as the quote: standard 300 + 90 x max(route_hops, 1); priority two thirds of that, rounded down.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "warning": {
+            "description": "A problem with this run for the ship you fly now that you can fix before you accept. Present when contract.requires_hazmat is true and your active ship has no lead_lined_cargo_i or lead_lined_cargo_ii module. Absent when nothing blocks you.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "contract",
+          "deadline_ticks",
+          "eligible",
+          "recovery_ticks",
+          "target_ticks"
+        ],
+        "type": "object"
+      },
       "ShippingSettlementResponse": {
         "description": "`ShippingSettlementResponse`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"ShippingSettlementResponse\", \"type\": \"object\", \"required\": [ \"action\", \"contract\" ], \"properties\": { \"action\": { \"description\": \"Which shipping action settled the contract: deliver (the carrier handed the package over at the destination station), return (the carrier surrendered it at the origin station), cancel (the shipper withdrew a posting no carrier had accepted) or reclaim (the shipper took a defaulted contract's sealed package from station storage).\", \"type\": \"string\", \"enum\": [ \"deliver\", \"return\", \"cancel\", \"reclaim\" ], \"example\": \"deliver\" }, \"carrier_payout\": { \"description\": \"Credits paid to the carrier (the contractor) for an on-time deliver: base_reward plus the speed bonus earned at the delivery tick. The bonus is the full max_speed_bonus at or before target_tick and decays linearly (rounded down) to 0 at deadline_tick. Same value as contract.carrier_payout. Omitted (0) for a late deliver, for return and for cancel.\", \"type\": \"integer\", \"example\": 1350 }, \"claim_debt\": { \"description\": \"Credits of that payout the shipper could not cover, now owed by the shipper as freight debt to the insurer (debt ID claim:<shipment_id>, payable with pay_debt). Omitted (0) when the shipper repaid it all.\", \"type\": \"integer\", \"example\": 0 }, \"claim_repaid\": { \"description\": \"Credits of the insurance payout (contract.claim_paid) the shipper paid back to the insurer station because the package came back by reclaim or a return after default. claim_repaid + claim_debt = claim_paid. Omitted (0) when the contract paid no claim and on every other settlement.\", \"type\": \"integer\", \"example\": 0 }, \"contract\": { \"description\": \"The contract after settlement. After reclaim or a return after default status stays defaulted and package_recovery is set. Otherwise status is delivered, returned or canceled and reward_escrow and speed_bonus_escrow are now 0; after cancel premium is also 0 because it was refunded. The sealed manifest (appraisal_lines) is always omitted.\", \"$ref\": \"#/definitions/ShipmentContract\", \"example\": { \"accepted_at\": \"2026-09-20T12:10:00Z\", \"accepted_tick\": 850, \"appraised_value\": 8000, \"base_reward\": 1200, \"carrier_payout\": 1350, \"contractor\": { \"id\": \"27d4b6e90f1a4c3b8e5d72a1c9f06b43\", \"kind\": \"player\", \"name\": \"SwiftHauler\" }, \"covered_value\": 8000, \"deadline_tick\": 1300, \"delivered_at\": \"2026-09-20T13:00:00Z\", \"destination_base_id\": \"frontier_station\", \"failure_debt\": 4000, \"id\": \"9f2c4e71a0b84d3e8c61f5a2d7b90e14\", \"insurable\": true, \"insurer\": { \"id\": \"grand_exchange_station\", \"kind\": \"station\", \"name\": \"Grand Exchange Station\" }, \"listing_expires_at\": \"2026-09-21T12:00:00Z\", \"max_speed_bonus\": 300, \"origin_base_id\": \"grand_exchange_station\", \"package_id\": \"4b7e1d09c3a2458f9e06d81c2f73a5b8\", \"policy_status\": \"released\", \"posted_at\": \"2026-09-20T12:00:00Z\", \"premium\": 240, \"recipient\": { \"id\": \"c81a5f3e2d9b4076a4e8b1f0d3c62e95\", \"kind\": \"player\", \"name\": \"OreBaron\" }, \"recovery_deadline_tick\": 4180, \"reputation_eligible\": true, \"reserved_exposure\": 8000, \"reward_escrow\": 0, \"risk_band\": \"licensed\", \"route_hops\": 6, \"salvage_owner\": { \"id\": \"grand_exchange_station\", \"kind\": \"station\", \"name\": \"Grand Exchange Station\" }, \"service_fee\": 75, \"service_level\": \"standard\", \"settled_at\": \"2026-09-20T13:00:00Z\", \"shipper\": { \"id\": \"c81a5f3e2d9b4076a4e8b1f0d3c62e95\", \"kind\": \"player\", \"name\": \"OreBaron\" }, \"shipping_house_id\": \"grand_exchange_station\", \"speed_bonus_escrow\": 0, \"status\": \"delivered\", \"target_tick\": 1000, \"terminal_reason\": \"delivered_intact\", \"visibility\": \"public\" } }, \"debt_cleared\": { \"description\": \"Credits of the carrier's freight debt for this contract that a return after default cleared. Omitted (0) on every other settlement.\", \"type\": \"integer\", \"example\": 0 }, \"debt_created\": { \"description\": \"Late fee in credits now owed by the carrier as freight debt to the insurer station (or to the shipping house station when the contract is uninsured). Only a late deliver or a late return creates it: 10% of (base_reward plus max_speed_bonus) with a minimum of 100 and a maximum of 2500 and never more than half of the contract's failure_debt. Omitted when 0: always for an on-time settlement and for cancel.\", \"type\": \"integer\", \"example\": 0 }, \"late\": { \"description\": \"True when the deliver or return happened after deadline_tick but inside the recovery window: the reward goes back to the shipper and the carrier owes the late fee in debt_created. Omitted (false) when on time and for cancel.\", \"type\": \"boolean\", \"example\": false }, \"piloting_xp\": { \"description\": \"Piloting skill XP the delivering pilot earned for the run: (20 + 20 × contract.route_hops) × the piloting XP per action of the active ship tier (tier 1: 1, tier 2: 2, tier 3: 4, tier 4: 7, tier 5: 12). Paid on time or late. Omitted (0) for return, for cancel, for a self-shipment (contract.reputation_eligible is false), and when piloting is already at its maximum level.\", \"type\": \"integer\", \"example\": 140 }, \"shipper_refund\": { \"description\": \"Credits returned to the shipper from escrow. On-time deliver: the unearned part of the speed bonus (max_speed_bonus minus the bonus paid). Late deliver and return: base_reward plus max_speed_bonus. Cancel: base_reward plus max_speed_bonus plus the insurance premium; the service_fee is not refunded. On deliver and return the insurer station keeps the premium. Omitted when 0.\", \"type\": \"integer\", \"example\": 150 } } } ``` </details>",
         "properties": {
@@ -14327,6 +14643,54 @@
         "title": "Map_of_StationMarketData",
         "type": "object"
       },
+      "StationPassengersResponse": {
+        "description": "`StationPassengersResponse`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"StationPassengersResponse\", \"type\": \"object\", \"required\": [ \"count\", \"demand_level\", \"fare_surge\", \"market_conditions\", \"station\", \"waiting\" ], \"properties\": { \"count\": { \"type\": \"integer\" }, \"demand_level\": { \"type\": \"string\" }, \"fare_surge\": { \"type\": \"number\" }, \"market_conditions\": { \"type\": \"string\" }, \"station\": { \"type\": \"string\" }, \"transit_lounge\": { \"$ref\": \"#/definitions/TransitLoungeView\" }, \"waiting\": { \"type\": \"array\", \"items\": { \"$ref\": \"#/definitions/WaitingPassengerView\" } } } } ``` </details>",
+        "properties": {
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "demand_level": {
+            "type": "string"
+          },
+          "fare_surge": {
+            "format": "double",
+            "type": "number"
+          },
+          "market_conditions": {
+            "type": "string"
+          },
+          "station": {
+            "type": "string"
+          },
+          "transit_lounge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TransitLoungeView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/WaitingPassengerView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "demand_level",
+          "fare_surge",
+          "market_conditions",
+          "station",
+          "waiting"
+        ],
+        "title": "StationPassengersResponse",
+        "type": "object"
+      },
       "StationPowerInput": {
         "description": "`StationPowerInput`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"StationPowerInput\", \"type\": \"object\", \"required\": [ \"average_burn_per_cycle\", \"item_id\", \"quantity_per_cycle\" ], \"properties\": { \"average_burn_per_cycle\": { \"description\": \"Average units of this item destroyed per facility cycle (100 ticks). Whole units are drawn on rotating cycles.\", \"type\": \"number\" }, \"item_id\": { \"type\": \"string\" }, \"name\": { \"type\": \"string\" }, \"quantity_per_cycle\": { \"description\": \"Listed upkeep of this item. A plant needs on hand only what it draws each cycle, about average_burn_per_cycle units.\", \"type\": \"integer\" } } } ``` </details>",
         "properties": {
@@ -14957,6 +15321,35 @@
             "type": "object"
           }
         ]
+      },
+      "TransitLoungeView": {
+        "description": "`TransitLoungeView`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"TransitLoungeView\", \"type\": \"object\", \"required\": [ \"capacity\", \"lounge\", \"occupancy\", \"passengers\" ], \"properties\": { \"capacity\": { \"type\": \"integer\" }, \"lounge\": { \"type\": \"string\" }, \"occupancy\": { \"type\": \"integer\" }, \"passengers\": { \"type\": \"array\", \"items\": { \"$ref\": \"#/definitions/PassengerView\" } } } } ``` </details>",
+        "properties": {
+          "capacity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lounge": {
+            "type": "string"
+          },
+          "occupancy": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "passengers": {
+            "items": {
+              "$ref": "#/components/schemas/PassengerView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "capacity",
+          "lounge",
+          "occupancy",
+          "passengers"
+        ],
+        "type": "object"
       },
       "V1BotConnectionState": {
         "enum": [
@@ -17264,6 +17657,95 @@
         "summary": "Read cached fleet fuel levels"
       }
     },
+    "/api/v1/freight/page": {
+      "post": {
+        "operationId": "freightPage",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FreightPageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippingListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
+          }
+        },
+        "summary": "Read galaxy freight by age, oldest first"
+      }
+    },
     "/api/v1/markets/book": {
       "post": {
         "operationId": "getWatchedMarketBook",
@@ -17373,6 +17855,95 @@
         "summary": "Read one item from an idle subscribed owner"
       }
     },
+    "/api/v1/markets/feed": {
+      "post": {
+        "operationId": "marketFeed",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarketFeedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarketFeed"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
+          }
+        },
+        "summary": "Follow public order books for a docked bot"
+      }
+    },
     "/api/v1/meta": {
       "get": {
         "operationId": "getMeta",
@@ -17389,6 +17960,95 @@
           }
         },
         "summary": "Read API capabilities"
+      }
+    },
+    "/api/v1/passengers/board": {
+      "post": {
+        "operationId": "passengerBoard",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassengerBoardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StationPassengersResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Temporarily unavailable"
+          }
+        },
+        "summary": "Read passenger demand at a charted station"
       }
     },
     "/api/v1/routes": {

@@ -183,3 +183,48 @@ async fn same_handle_and_reseeded_station_cannot_hide_a_login_change() {
     assert!(matches!(result, Err(SdkError::MarketOwnerUnavailable)));
     assert_eq!(socket.action_count("view_market"), 1);
 }
+
+#[tokio::test]
+async fn remote_books_stream_independently_and_clear_empty_levels() {
+    let (_, _, account, socket) = setup().await;
+    let ids = vec!["remote".to_owned()];
+    let (first, ()) = tokio::join!(account.market_feed("reader", &ids, "", 0, std::time::Duration::ZERO), async {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async { while socket.action_count("subscribe_market") < 2 { tokio::task::yield_now().await; } }).await.unwrap();
+        let f = socket.sent().pop().unwrap();
+        assert_eq!(f.payload, Some(json!({"base_id":"remote"})));
+        socket.send_ok(f.request_id, json!({"action":"subscribe_market","base_id":"remote","base_name":"Remote","items":[
+            {"item_id":"ore","buy_orders":[],"sell_orders":[{"price_each":1,"quantity":2}]}
+        ]}));
+    });
+    let first = first.unwrap();
+    assert_eq!(first.books[0].items.len(), 1);
+    let push = |base: &str, tick: u64| socket.send_frame("market_update", None, json!({
+        "base_id":base,"tick":tick,"items":[{"item_id":"ore","buy_orders":[],"sell_orders":[]}]
+    }));
+    push("unrelated", 8);
+    let (second, ()) = tokio::join!(account.market_feed("reader", &ids, &first.epoch, first.cursor, std::time::Duration::from_secs(2)), async {
+        tokio::task::yield_now().await;
+        push("remote", 9);
+    });
+    let second = second.unwrap();
+    assert!(second.books[0].items.is_empty());
+    assert_eq!(second.books[0].tick, 9);
+    push("remote", 8);
+    assert!(account.market_feed("reader", &ids, &second.epoch, second.cursor, std::time::Duration::ZERO).await.unwrap().books.is_empty());
+    assert!(account.market_feed("other", &ids, "", 0, std::time::Duration::ZERO).await.is_err());
+    assert!(account.market_subscribed());
+    assert!(account.market("remote").is_none());
+    assert_eq!(socket.sent().len(), 2);
+    socket.send_logged_in(state());
+    let (fresh, ()) = tokio::join!(account.market_feed("reader", &ids, &second.epoch, second.cursor, std::time::Duration::ZERO), async {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while socket.action_count("subscribe_market") < 3 { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        socket.send_ok(socket.sent().pop().unwrap().request_id, json!({
+            "action":"subscribe_market","base_id":"remote","base_name":"Remote","items":[]
+        }));
+    });
+    let fresh = fresh.unwrap();
+    assert_ne!(fresh.epoch, second.epoch);
+    assert_eq!(fresh.books[0].tick, 0);
+}
