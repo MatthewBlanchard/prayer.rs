@@ -84,7 +84,9 @@ fn map_wildlife_creature(c: &WildlifeCreatureData) -> RuntimeWildlifeCreatureDto
 
 /// Shared-world map projection with no actor fallback or compatibility state.
 pub fn map_shared_galaxy_map(galaxy: &GalaxyData) -> Result<RuntimeGalaxyMapSnapshotDto, SdkError> {
-    let mut known_pois: Vec<_> = galaxy.poi_records.values().map(|poi| {
+    let now = crate::spacemolt_projection::observation_unix();
+    let visible = galaxy.poi_records.values().filter(|p| galaxy.visible_poi(p, now));
+    let mut known_pois: Vec<_> = visible.clone().map(|poi| {
         let info = &poi.info;
         map_fields!(
             RuntimeGalaxyKnownPoiInfoDto, poi,
@@ -108,7 +110,7 @@ pub fn map_shared_galaxy_map(galaxy: &GalaxyData) -> Result<RuntimeGalaxyMapSnap
 
     let mut pois_by_system: HashMap<&str, Vec<&prayer_state::PoiKnowledge>> =
         HashMap::with_capacity(galaxy.system_records.len());
-    for poi in galaxy.poi_records.values() {
+    for poi in visible {
         pois_by_system.entry(poi.system_id.as_str()).or_default().push(poi);
     }
     let mut systems: Vec<_> = galaxy.system_records.values().map(|sys| {

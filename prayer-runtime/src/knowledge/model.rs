@@ -8,6 +8,7 @@ use std::time::Instant;
 /// Process-local refresh and invalidation clocks kept outside portable state.
 #[derive(Debug, Clone, Default)]
 pub struct WorldRuntimeMetadata {
+    pub last_portal_cleanup: Option<Instant>,
     pub storage_fetched_at_by_key: HashMap<String, Instant>,
     pub map_fetched_at: Option<Instant>,
     pub agents_fetched_at_by_system: HashMap<String, Instant>,
