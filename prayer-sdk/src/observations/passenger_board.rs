@@ -17,6 +17,10 @@ fn station(key: &str) -> Result<sm::SpacemoltListStationPassengersParams, SdkErr
 
 impl BotHandle {
     pub async fn passenger_board(&self, poi: &str) -> Result<serde_json::Value, SdkError> {
+        Ok(serde_json::json!(self.station_passengers(poi).await?))
+    }
+
+    pub async fn station_passengers(&self, poi: &str) -> Result<sm::StationPassengersResponse, SdkError> {
         let query = station(poi)?;
         let account = self
             .inner
@@ -29,7 +33,7 @@ impl BotHandle {
             .list_station_passengers(Some(query))
             .await?
             .into_typed()?;
-        Ok(serde_json::json!(board))
+        Ok(board)
     }
 }
 

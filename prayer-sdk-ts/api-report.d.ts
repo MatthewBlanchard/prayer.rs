@@ -323,7 +323,19 @@ export declare class Prayer {
     readonly advanced: PrayerAdvanced;
     private get api();
     private stateCache;
+    /** Galaxy freight is paginated, not pushed. Follow the newest page every
+     * ten seconds and periodically reconcile removals across older pages. */
+    watchFreight(botId: string, options?: RequestOptions): AsyncGenerator<{
+        shipments: import("./generated/types.js").ShippingListing[];
+        added: import("./generated/types.js").ShippingListing[];
+        total: number;
+        full: boolean;
+    }, void, unknown>;
+    passengerBoard(botId: string, stationId: string, options?: RequestOptions): Promise<import("./generated/types.js").StationPassengersResponse>;
     private constructor();
+    /** Follow public books on this bot's existing socket. Replace each returned
+     * book in full and discard previous books when the epoch changes. */
+    watchMarkets(botId: string, stations: readonly string[], options?: RequestOptions): AsyncGenerator<import("./generated/types.js").MarketFeed, void, unknown>;
     static connect(options: TransportOptions): Promise<Prayer>;
     readiness(options?: RequestOptions): Promise<Readiness>;
     waitForBot(id: string, options?: RequestOptions): Promise<Bot>;
@@ -484,6 +496,6 @@ export { Transport } from "./transport.js";
 /** Generated HTTP wire contracts for advanced integrations. */
 export type * from "./generated/types.js";
 
-// generated/api.d.ts sha256:5f437e4753073031eafda66fc73ff3b8e227bb745ff5eb6d44c9fe6219b4e757
+// generated/api.d.ts sha256:f4b6806b03d350eada22cd87f009749a1867421dd9d526ca216eea85a159613f
 
-// generated/types.d.ts sha256:71bfb431aaf8818a47ebaa23112b81173beb7f89bafaf4a6d25cd17e03d9fe69
+// generated/types.d.ts sha256:622b61346c97ab3c73d125f4736f5b3f104cc34cc5544b13bfb36441ffaf144e

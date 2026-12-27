@@ -64,8 +64,18 @@ class PrayerApi:
         query = None
         return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
 
+    async def freight_page(self, body: Any, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/freight/page'
+        query = None
+        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
+
     async def get_watched_market_book(self, body: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/markets/book'
+        query = None
+        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
+
+    async def market_feed(self, body: Any, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/markets/feed'
         query = None
         return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
@@ -73,6 +83,11 @@ class PrayerApi:
         path = 'api/v1/meta'
         query = None
         return await self._transport.request('GET', path, query=query, json=None, headers={}, options=options)
+
+    async def passenger_board(self, body: Any, options: RequestOptions | None = None) -> Any:
+        path = 'api/v1/passengers/board'
+        query = None
+        return await self._transport.request('POST', path, query=query, json=body, headers={}, options=options)
 
     async def select_routes(self, body: Any, options: RequestOptions | None = None) -> Any:
         path = 'api/v1/routes'

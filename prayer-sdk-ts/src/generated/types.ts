@@ -128,6 +128,7 @@ export interface FleetEntry { "active_route"?: ActiveRoute | null; "connection":
 export interface FleetFuelReading { "botId": string; "connected": boolean; "fuelPct": number; }
 export type FleetFuelReadings = Array<FleetFuelReading>;
 export interface FleetSnapshot { "bots": Record<string, FleetEntry>; }
+export interface FreightPageRequest { "botId": string; "page": number; }
 export interface FreshState { "botId": string; "observedAt": string; "stateVersion": number; }
 export interface FuelLeg { "arrivalFuel": number; "jumps": number; "stops": Array<string>; }
 export interface FuelQuote { "approach": FuelLeg; "loaded": FuelLeg; }
@@ -156,6 +157,10 @@ export interface LootedModule { "id": string; "name": string; "type": string; "t
 export interface MarketBookRequest { "baseId": string; "eligibleBotIds": Array<string>; "itemId": string; "poiId": string; }
 export interface MarketDepthItem { "best_buy": number; "best_buy_qty": number; "best_sell": number; "best_sell_qty": number; "buy_orders"?: Array<OrderLevel> | null; "buy_price": number; "buy_quantity": number; "category": string; "item_id": string; "item_name": string; "sell_orders"?: Array<OrderLevel> | null; "sell_price": number; "sell_quantity": number; "spread"?: number | null; }
 export interface MarketDepthResponse { "action": string; "base": string; "base_id": string; "categories"?: Array<string>; "current_tick": number; "incremental"?: boolean | null; "items": Array<MarketDepthItem>; "message"?: string | null; }
+export interface MarketFeed { "books": Array<PublicBook>; "cursor": number; "epoch": string; "failed": Record<string, string>; "pending": number; }
+export interface MarketFeedRequest { "baseIds": Array<string>; "botId": string; "cursor"?: number; "epoch"?: string; "waitMs"?: number; }
+export interface MarketItemBook { "buy_orders": Array<MarketLevel>; "category"?: string | null; "item_id": string; "item_name"?: string | null; "sell_orders": Array<MarketLevel>; }
+export interface MarketLevel { "price_each": number; "quantity": number; "source"?: string | null; }
 export interface Meta { "actionSchemaVersion": number; "apiVersion": string; "capabilities": Array<string>; "serverVersion": string; }
 export interface MineStats { "chance_pct": number; "concealment": number; "damage": number; "damage_type": string; "hull_cap"?: number | null; "shrapnel_damage"?: number | null; "shrapnel_targets"?: number | null; "tracking"?: boolean | null; "weapon_lock_ticks"?: number | null; }
 export interface MissionData { "active": Array<string>; "active_details": Array<V2GameStateMissionsActiveItem>; "available": Array<string>; "available_details": Array<MissionInfo>; }
@@ -175,6 +180,7 @@ export interface PackageJobResponse { "action": PackageJobResponseAction; "auto_
 export type PackageJobResponseAction = "pack" | "unpack";
 export type PackageJobResponseKind = "package";
 export interface PassengerBerthView { "current": number; "max": number; }
+export interface PassengerBoardRequest { "botId": string; "stationId": string; }
 export interface PassengerState { "aboard"?: Array<PassengerView>; "aboard_count"?: number | null; "business_berths": PassengerBerthView; "business_berths_raw": string; "economy_berths": PassengerBerthView; "economy_berths_raw": string; "first_berths": PassengerBerthView; "first_berths_raw": string; "station": string; "waiting"?: Array<WaitingPassengerView>; "waiting_count"?: number | null; }
 export interface PassengerView { "base_fare": number; "berth_class"?: string | null; "bio": string; "citizen_id": string; "class": string; "connecting"?: boolean | null; "destination": string; "destination_name": string; "destination_system"?: string | null; "name": string; "speed_bonus"?: number | null; "ticks_remaining": number; }
 export interface PoiFacilitiesSnapshot { "current"?: FacilityResponse | null; "faction_current"?: FacilityResponse | null; "observed_at_unix"?: number; }
@@ -184,6 +190,7 @@ export interface PrizeInfo { "actor_id": string; "hull": number; "in_combat": bo
 export type PrizeInfoStatus = "available" | "claimed" | "in_transit" | "delivered" | "destroyed" | "expired" | "recaptured";
 export type PrizeInfoWaitReason = "no_route" | "no_fuel" | "destination_missing" | "incapacitated" | "manual_stop";
 export interface Projection { "revision": number; "sections": Record<string, SectionObservation>; "tick"?: number | null; }
+export interface PublicBook { "baseId": string; "items": Array<MarketItemBook>; "tick": number; }
 export interface QueueLane { "active": boolean; "pendingActions": number; }
 export interface QueueResponse { "scheduler": QueueSnapshot; }
 export interface QueueSnapshot { "generation": number; "haltReason"?: string | null; "halted": boolean; "owner"?: LaneOwner | null; "pendingActions": number; "runningAction": boolean; }
@@ -241,6 +248,9 @@ export interface ShipmentDelivery { "package_id": string; "shipment_id": string;
 export type ShipmentReceipt = ShippingContractResponse | ShippingSettlementResponse;
 export interface ShippingContractResponse { "action": ShippingContractResponseAction; "contract": ShipmentContract; }
 export type ShippingContractResponseAction = "post" | "get" | "accept";
+export interface ShippingListResponse { "action": ShippingListResponseAction; "empty_reason"?: string | null; "empty_reason_code"?: string | null; "page": number; "per_page": number; "shipments": Array<ShippingListing>; "total": number; }
+export type ShippingListResponseAction = "list" | "list_all";
+export interface ShippingListing { "contract": ShipmentContract; "deadline_ticks": number; "eligible": boolean; "ineligible_reason"?: string | null; "recovery_ticks": number; "target_ticks": number; "warning"?: string | null; }
 export interface ShippingSettlementResponse { "action": ShippingSettlementResponseAction; "carrier_payout"?: number | null; "claim_debt"?: number | null; "claim_repaid"?: number | null; "contract": ShipmentContract; "debt_cleared"?: number | null; "debt_created"?: number | null; "late"?: boolean | null; "piloting_xp"?: number | null; "shipper_refund"?: number | null; }
 export type ShippingSettlementResponseAction = "deliver" | "return" | "cancel" | "reclaim";
 export interface SkillDefinition { "bonus_per_level"?: Record<string, number>; "category": string; "description": string; "empire_restriction"?: string | null; "id": string; "max_level": number; "name": string; "training_source"?: string | null; "xp_per_level": Array<number>; }
@@ -256,6 +266,7 @@ export interface StationLifeSupportStatus { "demand": number; "maintenance"?: Ar
 export interface StationMarketData { "buy_orders": Record<string, Array<OrderLevel>>; "current_tick"?: number | null; "observed_at_unix"?: number | null; "sell_orders": Record<string, Array<OrderLevel>>; }
 export interface StationMarketDelta { "baseVersion": number; "remove": Array<string>; "upsert": Record<string, StationMarketData>; }
 export type StationMarkets = Record<string, StationMarketData>;
+export interface StationPassengersResponse { "count": number; "demand_level": string; "fare_surge": number; "market_conditions": string; "station": string; "transit_lounge"?: TransitLoungeView | null; "waiting": Array<WaitingPassengerView>; }
 export interface StationPowerInput { "average_burn_per_cycle": number; "item_id": string; "name"?: string | null; "quantity_per_cycle": number; }
 export interface StationPowerStatus { "battery_capacity": number; "battery_stored": number; "current_draw": number; "efficiency": number; "fuel_inputs"?: Array<StationPowerInput>; "generator_supply"?: number | null; "remediation"?: string | null; "supply": number; }
 export interface StationServicePoolStatus { "capacity": number; "crew_treatment_price"?: number | null; "marine_treatment_price"?: number | null; "next_cycle_supply_required"?: number | null; "refill_per_cycle": number; "remaining": number; "supply_item"?: string | null; }
@@ -268,6 +279,7 @@ export type TransferEndpoint = { "kind": "cargo"; } | { "kind": "storage"; } | {
 export interface TransferItem { "id": string; "quantity": number; }
 export interface TransferRequest { "from": TransferEndpoint; "subject": TransferSubject; "to": TransferEndpoint; }
 export type TransferSubject = { "kind": "all_cargo"; } | { "kind": "credits"; "quantity": number; } | { "id": string; "kind": "item"; "quantity"?: number | null; } | { "id": string; "kind": "ship"; } | { "id": string; "kind": "module"; } | { "items": Array<TransferItem>; "kind": "items"; };
+export interface TransitLoungeView { "capacity": number; "lounge": string; "occupancy": number; "passengers": Array<PassengerView>; }
 export type V1BotConnectionState = "connected" | "disconnected";
 export interface V1BotSummary { "botId": string; "connection": V1BotConnectionState; "name"?: string | null; "observedAt"?: string | null; "stateVersion": number; }
 export interface V1ChatMessagesDelta { "baseVersion": number; "remove": Array<string>; "upsert": Record<string, Array<ChatMessageData>>; }

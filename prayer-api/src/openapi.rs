@@ -56,6 +56,9 @@ pub fn openapi_v1() -> Value {
             "parameters": state_params,
             "responses": {"200": resp("Success", "StateResponse")},
         }})),
+        ("/api/v1/markets/feed", json!({"post": post_op("marketFeed", "Follow public order books for a docked bot", "MarketFeedRequest", "MarketFeed", &[])})),
+        ("/api/v1/freight/page", json!({"post": post_op("freightPage", "Read galaxy freight by age, oldest first", "FreightPageRequest", "ShippingListResponse", &[])})),
+        ("/api/v1/passengers/board", json!({"post": post_op("passengerBoard", "Read passenger demand at a charted station", "PassengerBoardRequest", "StationPassengersResponse", &[])})),
         ("/api/v1/markets/book", json!({"post": post_op(
             "getWatchedMarketBook", "Read one item from an idle subscribed owner",
             "MarketBookRequest", "WatchedMarketBook",
@@ -115,6 +118,12 @@ fn schemas() -> Value {
     add!(
         prayer_state::BotState => "BotState",
         V1MetaResponse => "Meta",
+        prayer_sdk::MarketFeedRequest => "MarketFeedRequest",
+        prayer_sdk::MarketFeed => "MarketFeed",
+        prayer_sdk::FreightPageRequest => "FreightPageRequest",
+        prayer_sdk::ShippingListResponse => "ShippingListResponse",
+        prayer_sdk::PassengerBoardRequest => "PassengerBoardRequest",
+        prayer_sdk::StationPassengersResponse => "StationPassengersResponse",
         prayer_sdk::MarketBookRequest => "MarketBookRequest",
         prayer_sdk::WatchedMarketBook => "WatchedMarketBook",
         prayer_sdk::fuel_routes::FuelQuoteRequest => "FuelQuoteRequest",
@@ -221,7 +230,7 @@ mod tests {
     fn schema_is_openapi_31_and_covers_every_v1_route() {
         let s = openapi_v1();
         assert_eq!(s["openapi"], "3.1.0");
-        assert_eq!(s["paths"].as_object().unwrap().len(), 16);
+        assert_eq!(s["paths"].as_object().unwrap().len(), 19);
         assert_eq!(s["paths"]["/api/v1/routes/fuel"]["post"]["operationId"], "quoteFuelRoutes");
         assert_eq!(s["paths"]["/api/v1/fleet/fuel"]["get"]["operationId"], "getFleetFuel");
         assert_eq!(s["paths"]["/api/v1/bots/{botId}/fresh-state"]["get"]["operationId"], "getFreshState");

@@ -36,6 +36,10 @@ use crate::transport::socket::{SocketCallbacks, SocketFactory, SocketHandle, Tok
 
 #[path = "idle_status.rs"]
 mod idle_status;
+#[path = "market_feed.rs"]
+mod market_feed;
+pub use market_feed::{MarketFeed, PublicBook};
+use market_feed::Feed;
 pub use idle_status::IdleStatus;
 
 /// Reconnect options for an account.
@@ -178,6 +182,7 @@ struct AccountInner {
     reconnected_listeners: Vec<ReconnectedHandler>,
     reconnecting_listeners: Vec<Arc<dyn Fn(u64) + Send + Sync>>,
     disconnected_listeners: Vec<DisconnectedHandler>,
+    feed: Feed,
     market_clock: SubscriptionClock,
     observation_clock: SubscriptionClock,
     market_cache: MarketCache,
@@ -216,6 +221,7 @@ impl Default for AccountInner {
             reconnected_listeners: Vec::new(),
             reconnecting_listeners: Vec::new(),
             disconnected_listeners: Vec::new(),
+            feed: Feed::default(),
             market_clock: SubscriptionClock::default(),
             observation_clock: SubscriptionClock::default(),
             market_cache: MarketCache::default(),
@@ -778,6 +784,7 @@ impl Account {
             if !inner.valid_subscription(true, ticket, false) { return Err(identity_changed()); }
             if let Some(base) = inner.subscribed_market_base_id.take() { inner.market_cache.drop(&base); }
             inner.market_subscribed = false;
+            inner.feed = Feed::default();
             Ok(())
         })
     }
@@ -1267,6 +1274,7 @@ impl AccountInner {
 
     fn clear_ephemeral_caches(&mut self) {
         self.cache.begin_epoch();
+        self.feed = Feed::default();
         self.market_cache = MarketCache::default();
         self.market_seed_generation = None;
         self.observation_cache.clear();
@@ -1465,6 +1473,7 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, epoch: u64, frame: RawFrame) {
         }
         "market_update" => {
             if let Some(u) = frame.payload.as_ref().and_then(|v| serde_json::from_value::<NotificationMarketUpdate>(v.clone()).ok()) {
+                inner.feed.update(u.clone());
                 if inner.matches_location("docked_at", &u.base_id)
                     && inner.subscribed_market_base_id.as_deref().is_none_or(|id| id == u.base_id)
                     && u.tick >= 0
@@ -1510,6 +1519,7 @@ fn route_frame(inner: &Weak<Mutex<AccountInner>>, epoch: u64, frame: RawFrame) {
 }
 
 fn apply_silent_subscription_drops(inner: &mut AccountInner) {
+    if inner.feed.location != inner.cache.location_epoch { inner.feed = Feed::default(); inner.feed.location = inner.cache.location_epoch; }
     if inner.market_subscribed {
         if let Some(base_id) = inner.subscribed_market_base_id.clone() {
             if location_string(inner, "docked_at").as_deref() != Some(base_id.as_str()) {

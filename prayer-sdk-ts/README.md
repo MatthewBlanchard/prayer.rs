@@ -159,3 +159,47 @@ Monitor the bot location's `transit_type`, `transit_bearing`, `transit_x`
 and `transit_y`. There is no arrival deadline. Issue another bearing
 during drift to redirect. A reversal adds 180 degrees modulo 360.
 Confirm the live heading before retrying a timed-out request.
+
+### Run a docked observer
+
+Use one connected, docked bot, its stable player ID, and station **base IDs** from
+the map. These readers share the bot's existing game connection. No second login
+or action job is needed.
+
+```ts
+const signal = new AbortController().signal; // retain the controller to stop
+const books = new Map();
+let epoch = "";
+async function markets() {
+  for await (const change of prayer.watchMarkets(botId, baseIds, { signal, followRecovery: true })) {
+    if (epoch !== change.epoch) { books.clear(); epoch = change.epoch; }
+    for (const book of change.books) books.set(book.baseId, book);
+    console.log(books.size, change.pending, change.failed);
+  }
+}
+async function freight() {
+  for await (const page of prayer.watchFreight(botId, { signal })) {
+    console.log(page.added.map(row => row.contract.id));
+  }
+}
+const passengers = await prayer.passengerBoard(botId, baseIds[0], { signal });
+await Promise.all([markets(), freight()]);
+```
+
+The first reader gradually subscribes to charted public books. Each returned
+book replaces that station in full, including when it empties. Tick zero
+denotes a baseline without a server tick. Quiet responses are heartbeats.
+Fuel, private orders and restricted items may be absent. The host shares
+subscriptions for the lifetime of the docked session. Stopping a reader
+stops its HTTP requests. Undocking or disconnecting invalidates the books.
+Keep reading after a reconnect to seed again. HTTP clients use
+`POST /api/v1/markets/feed` with `botId`, `baseIds`, `epoch`, `cursor` and
+`waitMs` (up to 15000). Start with an empty epoch and cursor zero. Reset
+both when changing the list.
+
+Freight and passenger boards are queries. Freight reads the oldest-first
+board in full initially and every 90 seconds, checking the newest page
+roughly every ten seconds in between. The first batch counts as added.
+Page movements can hide short-lived listings and older listings may have
+closed. Recheck availability and personal eligibility before accepting.
+Passenger reads return one charted station per call.
