@@ -106,14 +106,18 @@ impl RuntimeService {
         });
     }
 
-    async fn flush_market_update_batch(&self, dirty: HashSet<Uuid>) {
+    pub(super) async fn flush_market_update_batch(&self, dirty: HashSet<String>) {
         let mut updates = HashMap::new();
-        for id in dirty {
+        // A remote push names a base. Project it at the local owner's POI,
+        // which need not equal either the base ID or the observer's POI.
+        let owners: Vec<_> = self.market_watchers.lock().values().copied().collect();
+        for id in owners {
             let Ok(session) = self.get_session(id).await else {
                 continue;
             };
             let account = session.lock().await.spacemolt_account.clone();
             let Some(account) = account else { continue };
+            if !account.location().and_then(|l| l.docked_at).is_some_and(|b| dirty.contains(&b)) { continue; }
             let mut projected =
                 crate::spacemolt_projection::project_account_state(&account.state());
             let Some(base_id) = projected.market_base_id.clone() else {

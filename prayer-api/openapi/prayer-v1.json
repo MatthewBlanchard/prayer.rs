@@ -9519,6 +9519,13 @@
             "format": "uint",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "sharedBases": {
+            "description": "Requested books currently serving a docked station watcher.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -9526,7 +9533,8 @@
           "cursor",
           "epoch",
           "failed",
-          "pending"
+          "pending",
+          "sharedBases"
         ],
         "title": "MarketFeed",
         "type": "object"

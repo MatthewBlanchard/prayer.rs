@@ -192,6 +192,11 @@ denotes a baseline without a server tick. Quiet responses are heartbeats.
 Fuel, private orders and restricted items may be absent. The host shares
 subscriptions for the lifetime of the docked session. Stopping a reader
 stops its HTTP requests. Undocking or disconnecting invalidates the books.
+On the same host, docked station watchers reuse seeded books automatically.
+`sharedBases` lists the requested bases currently serving those watchers.
+A lost observer invalidates its books immediately. The station watcher
+resubscribes locally on its next refresh if coverage is still missing.
+Fresh depth checks still run as the eligible pilot docked at the station.
 Keep reading after a reconnect to seed again. HTTP clients use
 `POST /api/v1/markets/feed` with `botId`, `baseIds`, `epoch`, `cursor` and
 `waitMs` (up to 15000). Start with an empty epoch and cursor zero. Reset

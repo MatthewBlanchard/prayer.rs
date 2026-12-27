@@ -189,8 +189,8 @@ pub struct RuntimeService {
     persistence_telemetry: Arc<PersistenceTelemetry>,
     account_state_tx: tokio::sync::mpsc::UnboundedSender<Uuid>,
     account_state_rx: ParkingMutex<Option<tokio::sync::mpsc::UnboundedReceiver<Uuid>>>,
-    market_update_tx: tokio::sync::mpsc::UnboundedSender<Uuid>,
-    market_update_rx: ParkingMutex<Option<tokio::sync::mpsc::UnboundedReceiver<Uuid>>>,
+    market_update_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    market_update_rx: ParkingMutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
 }
 
 impl Default for RuntimeService {
