@@ -417,6 +417,16 @@ fn typify_schema(spec: &Value) -> Result<Value> {
         defs.insert(proj.into(), s);
     }
 
+    // Flat-rate tax statements emit `"brackets": null` (or omit it), matching the field description.
+    for name in ["TaxStatementIncome", "TaxStatementProperty"] {
+        let schema = defs.get_mut(name).with_context(|| format!("missing {name}"))?;
+        schema["required"]
+            .as_array_mut()
+            .with_context(|| format!("missing {name} requirements"))?
+            .retain(|f| f != "brackets");
+        schema["properties"]["brackets"]["type"] = json!(["array", "null"]);
+    }
+
     // Nullable-side market depth projection.
     let mut item = defs["MarketListingItem"].clone();
     item["title"] = Value::from("MarketDepthItem");
