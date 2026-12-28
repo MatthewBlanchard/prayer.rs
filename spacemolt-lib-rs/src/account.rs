@@ -589,13 +589,24 @@ impl Account {
     pub fn observation_subscribed(&self) -> bool { self.inner.lock().expect("account").observation_subscribed }
     pub fn observation_active_scan(&self) -> bool { self.inner.lock().expect("account").observation_active_scan }
 
+    pub fn shared_location(&self) -> Option<Arc<V2GameStateLocation>> {
+        self.inner.lock().expect("account").cache.shared_location().ok().flatten()
+    }
+
+    /// Match a subscription candidate without copying nearby contacts or other sections.
+    pub fn at_poi(&self, poi: &str, require_docked: bool) -> bool {
+        self.shared_location().is_some_and(|location| {
+            location.poi_id.as_deref() == Some(poi) && (!require_docked || location.docked_at.is_some())
+        })
+    }
+
     pub fn cached_username(&self) -> Option<String> {
         self.inner.lock().expect("account").cache.shared_player().ok()??.username.clone()
     }
 
     pub fn player(&self) -> Option<V2GameStatePlayer> { self.state().player().ok().flatten() }
     pub fn ship(&self) -> Option<V2GameStateShip> { self.state().ship().ok().flatten() }
-    pub fn location(&self) -> Option<V2GameStateLocation> { self.state().location().ok().flatten() }
+    pub fn location(&self) -> Option<V2GameStateLocation> { self.shared_location().map(|l| (*l).clone()) }
     pub fn cargo(&self) -> Option<Vec<V2GameStateCargoItem>> { self.state().cargo().ok().flatten() }
     pub fn skills(&self) -> Option<HashMap<String, V2GameStateSkillsValue>> { self.state().skills().ok().flatten() }
     pub fn credits(&self) -> Option<i64> { self.state().credits() }
@@ -1796,6 +1807,24 @@ mod query_tests {
         assert_eq!(new_rx.len(), 0);
         let _fresh = account.mutate("spacemolt", "repair", None);
         assert_eq!(new_rx.len(), 1);
+    }
+
+    #[test]
+    fn subscription_candidates_follow_location_replacements() {
+        let account = Account::new(AccountOptions::default());
+        let update = |value| {
+            account.inner.lock().unwrap().cache.replace_section(StateSection::Location, value, "test");
+        };
+        assert!(!account.at_poi("p", false));
+        update(json!({"poi_id":"p","docked_at":"base"}));
+        assert!(account.at_poi("p", true));
+        update(json!({"poi_id":"p"}));
+        assert!(account.at_poi("p", false));
+        assert!(!account.at_poi("p", true));
+        update(json!({"poi_id":"other"}));
+        assert!(!account.at_poi("p", false));
+        update(json!({"poi_id":7}));
+        assert!(!account.at_poi("other", false));
     }
 
     #[test]

@@ -149,7 +149,7 @@ impl RuntimeService {
 
         if let Err(error) = account.reconcile_wallet().await { tracing::debug!(%id, %error, "wallet refresh deferred"); }
         let account_state = account.state();
-        let location = account_state.location().ok().flatten().unwrap_or_default();
+        let location = account_state.shared_location().ok().flatten().unwrap_or_default();
         info!(%id, account_id = account.id().unwrap_or("(none)"), sections = account_state.section_count(), system = location.system_id.as_deref().unwrap_or("(none)"), poi = location.poi_id.as_deref().unwrap_or("(none)"), "owned account refresh snapshot received");
 
         let mut projected = crate::spacemolt_projection::project_account_state(&account_state);

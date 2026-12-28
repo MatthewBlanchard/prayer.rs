@@ -530,14 +530,10 @@ impl RuntimeService {
             if account.covers_market(base) && (source.is_none() || id == local) {
                 source = Some(account.clone());
             }
-            let projected = crate::spacemolt_projection::project_account_state(&account.state());
-            if projected.bot.location.docked_at.is_some()
-                && projected.bot.location.poi_id.as_deref() == Some(station_id)
-            {
+            if account.at_poi(station_id, true) {
                 candidates.push(id);
             }
         }
-        candidates.sort();
 
         let mut watchers = self.market_watchers.lock();
         if let Some(existing) = watchers
@@ -547,7 +543,7 @@ impl RuntimeService {
         {
             return (Some(existing), source);
         }
-        if let Some(owner) = candidates.first().copied() {
+        if let Some(owner) = candidates.into_iter().min() {
             watchers.insert(station_id.to_string(), owner);
             (Some(owner), source)
         } else {
@@ -578,12 +574,10 @@ impl RuntimeService {
             let Some(account) = account else {
                 continue;
             };
-            let projected = crate::spacemolt_projection::project_account_state(&account.state());
-            if projected.bot.location.poi_id.as_deref() == Some(poi_id) {
+            if account.at_poi(poi_id, false) {
                 candidates.push(id);
             }
         }
-        candidates.sort();
 
         let mut watchers = self.observation_watchers_by_poi.lock();
         if let Some(existing) = watchers
@@ -593,7 +587,7 @@ impl RuntimeService {
         {
             return Some(existing);
         }
-        if let Some(owner) = candidates.first().copied() {
+        if let Some(owner) = candidates.into_iter().min() {
             watchers.insert(poi_id.to_string(), owner);
             Some(owner)
         } else {
