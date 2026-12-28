@@ -717,7 +717,9 @@ fn knowledge_persistence_pending_slot_keeps_only_newest_version() {
 fn knowledge_persistence_worker_never_replaces_newer_file_with_older_snapshot() {
     let dir = std::env::temp_dir().join(format!("prayerrs-knowledge-persistence-test-{}", Uuid::new_v4()));
     let path = dir.join("knowledge-state.json");
-    let persistence = KnowledgePersistence::start(path.clone(), Arc::new(PersistenceTelemetry::default()), None);
+    let persistence = KnowledgePersistence::start_with_debounce(
+        path.clone(), Arc::new(PersistenceTelemetry::default()), None, Duration::ZERO,
+    );
     let snapshot = |knowledge_version| WorldState { knowledge_version, ..Default::default() };
 
     persistence.publish(snapshot(2), "newer test snapshot");

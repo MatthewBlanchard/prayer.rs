@@ -15,8 +15,22 @@ pub struct KnowledgePersistenceRequest {
 
 const DEFAULT_KNOWLEDGE_PERSIST_DEBOUNCE: Duration = Duration::from_secs(15);
 
-fn default_knowledge_persist_debounce() -> Duration {
-    if cfg!(test) { Duration::ZERO } else { DEFAULT_KNOWLEDGE_PERSIST_DEBOUNCE }
+pub(super) fn knowledge_persist_interval(seconds: Option<u64>) -> Duration {
+    match seconds {
+        Some(value @ 1..=300) => Duration::from_secs(value),
+        None if cfg!(test) => Duration::ZERO,
+        _ => DEFAULT_KNOWLEDGE_PERSIST_DEBOUNCE,
+    }
+}
+
+#[test]
+fn knowledge_persistence_interval_is_bounded() {
+    for invalid in [0, 301, u64::MAX] {
+        assert_eq!(knowledge_persist_interval(Some(invalid)), Duration::from_secs(15));
+    }
+    for seconds in [1, 60, 120, 300] {
+        assert_eq!(knowledge_persist_interval(Some(seconds)), Duration::from_secs(seconds));
+    }
 }
 
 enum KnowledgePersistSignal {
@@ -32,10 +46,6 @@ pub struct KnowledgePersistence {
 }
 
 impl KnowledgePersistence {
-    pub fn start(path: PathBuf, telemetry: Arc<PersistenceTelemetry>, persisted_version: Option<u64>) -> Self {
-        Self::start_with_debounce(path, telemetry, persisted_version, default_knowledge_persist_debounce())
-    }
-
     pub fn start_with_debounce(
         path: PathBuf,
         telemetry: Arc<PersistenceTelemetry>,
