@@ -354,8 +354,6 @@ fn poi_record_from_json(system_id: &str, poi: &Value, observed_at: i64, visited:
 fn project_current_location_into_galaxy(state: &mut ProjectedState) {
     let Some(system_id) = state.bot.location.system_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) else { return };
     let observed_at = observation_unix();
-    let loc_resources = serde_json::to_value(&state.bot.location).ok()
-        .map(|l| resources_from_json(l.get("resources"))).unwrap_or_default();
     let min_opt = |cur: Option<i64>| Some(cur.unwrap_or(observed_at).min(observed_at));
     let max_opt = |cur: Option<i64>| Some(cur.unwrap_or(observed_at).max(observed_at));
     let mut galaxy = state.world.galaxy.as_ref().clone();
@@ -372,7 +370,15 @@ fn project_current_location_into_galaxy(state: &mut ProjectedState) {
                 poi.id = poi_id.to_string(); poi.system_id = system_id.to_string();
                 poi.info.id = poi_id.to_string(); poi.info.system_id = system_id.to_string();
             }
-            if !loc_resources.is_empty() { poi.resources = loc_resources; }
+            if !state.bot.location.resources.is_empty() {
+                poi.resources = state.bot.location.resources.iter().map(|r| PoiResourceData {
+                    resource_id: r.item_id.clone(),
+                    name: r.item_name.clone(),
+                    richness: Some(r.richness),
+                    remaining: Some(r.remaining),
+                    ..Default::default()
+                }).collect();
+            }
             poi.first_discovered_unix = min_opt(poi.first_discovered_unix);
             poi.last_observed_unix = max_opt(poi.last_observed_unix);
             poi.first_visited_unix = min_opt(poi.first_visited_unix);
@@ -431,11 +437,7 @@ pub fn project_faction_garages(response: spacemolt_lib_rs::commands::FactionGara
 
 pub fn project_market_book_from_client(state: &mut ProjectedState, book: &spacemolt_lib_rs::state::MarketBook) {
     if book.base_id.trim().is_empty() { return; }
-    let mut station = StationMarketData {
-        observed_at_unix: Some(chrono::Utc::now().timestamp()),
-        current_tick: Some(book.tick), ..Default::default()
-    };
-    for item in book.items.values() { project_market_item(&mut station, item); }
+    let station = project_station_book(book);
     let station_key = state.bot.location.poi_id.clone().unwrap_or_else(|| book.base_id.clone());
     let mut market = state.world.market.as_ref().clone();
     Arc::make_mut(&mut market.station_markets).insert(station_key, Arc::new(station.clone()));
@@ -444,6 +446,15 @@ pub fn project_market_book_from_client(state: &mut ProjectedState, book: &spacem
         market.sell_orders = station.sell_orders;
     }
     state.world.market = Arc::new(market);
+}
+
+pub(crate) fn project_station_book(book: &spacemolt_lib_rs::state::MarketBook) -> StationMarketData {
+    let mut station = StationMarketData {
+        observed_at_unix: Some(chrono::Utc::now().timestamp()),
+        current_tick: Some(book.tick), ..Default::default()
+    };
+    for item in book.items.values() { project_market_item(&mut station, item); }
+    station
 }
 
 fn project_market_item(station: &mut StationMarketData, item: &spacemolt_lib_rs::state::MarketItem) {
@@ -689,6 +700,15 @@ mod tests {
             let obs = project_location_update(&serde_json::from_str(fixture).unwrap(), 100).unwrap();
             assert_eq!((obs.status_system.as_deref(), obs.world.galaxy.poi_records["earth"].first_visited_unix), (Some("sol"), Some(100)));
         }
+    }
+
+    #[test]
+    fn account_resources_match_the_wire_observation() {
+        let mut cache = spacemolt_lib_rs::state::StateCache::default();
+        let resources = json!([{"item_id":"ore","item_name":"Ore","richness":7,"remaining":0}]);
+        cache.seed(&json!({"location":{"system_id":"s","poi_id":"p","resources":resources}}));
+        let projected = project_account_state(&cache);
+        assert_eq!(projected.world.galaxy.poi_records["p"].resources, resources_from_json(Some(&resources)));
     }
 
     #[test]

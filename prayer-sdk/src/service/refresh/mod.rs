@@ -117,19 +117,13 @@ impl RuntimeService {
             };
             let account = session.lock().await.spacemolt_account.clone();
             let Some(account) = account else { continue };
-            if !account.location().and_then(|l| l.docked_at).is_some_and(|b| dirty.contains(&b)) { continue; }
-            let mut projected =
-                crate::spacemolt_projection::project_account_state(&account.state());
-            let Some(base_id) = projected.market_base_id.clone() else {
-                continue;
-            };
-            let Some(book) = account.market(&base_id) else {
-                continue;
-            };
-            crate::spacemolt_projection::project_market_book_from_client(&mut projected, &book);
-            for (k, v) in projected.world.market.station_markets.iter() {
-                updates.insert(k.clone(), Arc::clone(v));
-            }
+            let Some(location) = account.shared_location() else { continue };
+            let Some(base) = location.docked_at.as_ref().filter(|b| dirty.contains(*b)) else { continue };
+            let Some(book) = account.market(base) else { continue };
+            if book.base_id.trim().is_empty() { continue; }
+            let key = location.poi_id.as_ref().unwrap_or(&book.base_id);
+            let station = crate::spacemolt_projection::project_station_book(&book);
+            updates.insert(key.clone(), Arc::new(station));
         }
         if updates.is_empty() {
             return;
