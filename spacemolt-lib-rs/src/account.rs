@@ -602,9 +602,16 @@ impl Account {
     pub fn has_pending_action(&self) -> bool { self.state().has_pending_action() }
 
     pub fn authenticated_player(&self) -> Option<(V2GameStatePlayer, PlayerIdentityVersion)> {
+        let (player, version) = self.shared_authenticated_player()?;
+        Some(((*player).clone(), version))
+    }
+
+    /// Read the immutable player and its matching identity under the same lock.
+    /// Callers must still check the version before using a scoped result.
+    pub fn shared_authenticated_player(&self) -> Option<(Arc<V2GameStatePlayer>, PlayerIdentityVersion)> {
         let inner = self.inner.lock().expect("account");
         if !inner.authenticated { return None; }
-        Some((inner.cache.player().ok()??, PlayerIdentityVersion { connection: inner.generation, player: inner.cache.identity_version }))
+        Some((inner.cache.shared_player().ok()??, PlayerIdentityVersion { connection: inner.generation, player: inner.cache.identity_version }))
     }
 
     pub fn observe_exchange_fill(&self, id: i64) {
@@ -1789,6 +1796,29 @@ mod query_tests {
         assert_eq!(new_rx.len(), 0);
         let _fresh = account.mutate("spacemolt", "repair", None);
         assert_eq!(new_rx.len(), 1);
+    }
+
+    #[test]
+    fn authenticated_snapshots_share_only_the_current_player() {
+        let account = Account::new(AccountOptions::default());
+        let set_player = |id: &str| {
+            account.inner.lock().unwrap().cache.replace_section(
+                StateSection::Player, json!({"id":id}), "test");
+        };
+        set_player("one");
+        assert!(account.shared_authenticated_player().is_none());
+        account.inner.lock().unwrap().authenticated = true;
+        let (first, version) = account.shared_authenticated_player().unwrap();
+        let (same, current) = account.shared_authenticated_player().unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!(version, current);
+        set_player("two");
+        let (next, changed) = account.shared_authenticated_player().unwrap();
+        assert_ne!(version, changed);
+        assert_eq!(first.id.as_deref(), Some("one"));
+        assert_eq!(next.id.as_deref(), Some("two"));
+        account.inner.lock().unwrap().authenticated = false;
+        assert!(account.shared_authenticated_player().is_none());
     }
 
     async fn delayed_read(page: bool, change: WhileBlocked) {

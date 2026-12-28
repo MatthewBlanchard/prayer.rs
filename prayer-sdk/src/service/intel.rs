@@ -31,7 +31,7 @@ fn identity(session: &SessionHandle, account: &Account) -> Option<Identity> {
     let player = &session.actor.observed.player;
     let id = session.bot_id.as_ref()?.as_str();
     let faction = player.faction_id.as_deref()?;
-    let (live, version) = account.authenticated_player()?;
+    let (live, version) = account.shared_authenticated_player()?;
     (session.has_state
         && session.spacemolt_account.as_ref()?.same_handle(account)
         && !id.is_empty()
@@ -44,7 +44,7 @@ fn identity(session: &SessionHandle, account: &Account) -> Option<Identity> {
             version,
             player: id.to_owned(),
             faction: faction.to_owned(),
-            rank: live.faction_rank,
+            rank: live.faction_rank.clone(),
         })
 }
 

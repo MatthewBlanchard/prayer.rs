@@ -142,7 +142,7 @@ impl RuntimeService {
         };
         if cached { return self.bot_snapshot(id).await; }
         let account = account.ok_or_else(|| SdkError::BadRequest("SpaceMolt account is not connected".into()))?;
-        let identity = account.authenticated_player().map(|(_, v)| v);
+        let identity = account.shared_authenticated_player().map(|(_, v)| v);
         let scope = scope.filter(|s| s.0 == identity);
         let prev_docked = scope.as_ref().and_then(|s| s.1.clone());
         if scope.is_none() || force { self.publish_cached_actor(id).await; }
@@ -263,7 +263,7 @@ impl RuntimeService {
             return Err(SdkError::BadRequest("account changed during refresh".into()));
         }
         let latest = account.state();
-        if account.authenticated_player().map(|(_, v)| v) != identity {
+        if account.shared_authenticated_player().map(|(_, v)| v) != identity {
             return Err(SdkError::BadRequest("login changed during refresh".into()));
         }
         if latest.revision() != account_state.revision() {

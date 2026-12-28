@@ -367,7 +367,7 @@ impl RuntimeService {
             Ok(account) => account,
             Err(_) => return false,
         };
-        let Some((player, identity)) = account.authenticated_player() else {
+        let Some((player, identity)) = account.shared_authenticated_player() else {
             return false;
         };
         if player.id.is_none() || player.id != state.bot.player.id {
@@ -393,7 +393,7 @@ impl RuntimeService {
             return false;
         };
         if base_id != station_id
-            || account.authenticated_player().map(|(_, version)| version) != Some(identity)
+            || account.shared_authenticated_player().map(|(_, version)| version) != Some(identity)
         {
             return false;
         }
@@ -420,7 +420,7 @@ impl RuntimeService {
         let Ok(account) = self.spacemolt_account(id).await else {
             return false;
         };
-        let Some((player, identity)) = account.authenticated_player() else {
+        let Some((player, identity)) = account.shared_authenticated_player() else {
             return false;
         };
         if player.id.is_none()
@@ -451,7 +451,7 @@ impl RuntimeService {
             return false;
         };
         if view.base_id != station_id
-            || account.authenticated_player().map(|(_, version)| version) != Some(identity)
+            || account.shared_authenticated_player().map(|(_, version)| version) != Some(identity)
             || view.faction_id != faction_id
             || state.bot.player.faction_id.as_deref() != Some(&faction_id)
         {
