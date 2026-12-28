@@ -498,8 +498,7 @@ impl PrayerSdk {
     }
 
     pub async fn routes_with_passages(&self, queries: &[RouteQuery], options: RouteOptions, wormholes: bool) -> Vec<Option<RouteSelection>> {
-        let state = self.state().await;
-        let galaxy = &state.world.state.galaxy;
+        let galaxy = &self.service.route_galaxy();
         let mut passages = wormholes.then(|| prayer_runtime::navigation::passages::Passages::new(galaxy, options.safe));
         let resolve = |id: &String| -> Option<String> {
             if galaxy.system_records.contains_key(id) { Some(id.clone()) }
@@ -1054,6 +1053,20 @@ mod architecture_tests {
         let session = sdk.session(id).await.unwrap();
         assert_eq!(session.id, id);
         assert_eq!(sdk.service().get_session(id.into_uuid()).await.unwrap().lock().await.label, "embedded-session");
+    }
+
+    #[tokio::test]
+    async fn map_routes_do_not_wait_for_busy_sessions() {
+        let sdk = PrayerSdk::new(isolated_options("route-galaxy"));
+        let sid = sdk.create_session(CreateSession::default()).await.unwrap();
+        let handle = sdk.service().get_session(sid.into_uuid()).await.unwrap();
+        let _busy = handle.lock().await;
+        let queries = [RouteQuery { from: "unknown".into(), to: "other".into() }];
+        for wormholes in [false, true] {
+            let read = sdk.routes_with_passages(&queries, RouteOptions { safe: true }, wormholes);
+            let routes = tokio::time::timeout(std::time::Duration::from_secs(1), read).await.unwrap();
+            assert!(matches!(routes.as_slice(), [None]));
+        }
     }
 
     #[tokio::test]
