@@ -386,7 +386,7 @@ impl Account {
 
     pub fn state_snapshot(&self) -> Value {
         let inner = self.inner.lock().expect("account");
-        Value::Object(inner.cache.raw_snapshot().iter().map(|(k, v)| (k.as_str().to_string(), v.clone())).collect())
+        Value::Object(inner.cache.raw_snapshot().map(|(k, v)| (k.as_str().to_string(), v.clone())).collect())
     }
 
     pub fn ready(&self) -> bool {
@@ -589,6 +589,10 @@ impl Account {
     pub fn observation_subscribed(&self) -> bool { self.inner.lock().expect("account").observation_subscribed }
     pub fn observation_active_scan(&self) -> bool { self.inner.lock().expect("account").observation_active_scan }
 
+    pub fn cached_username(&self) -> Option<String> {
+        self.inner.lock().expect("account").cache.shared_player().ok()??.username.clone()
+    }
+
     pub fn player(&self) -> Option<V2GameStatePlayer> { self.state().player().ok().flatten() }
     pub fn ship(&self) -> Option<V2GameStateShip> { self.state().ship().ok().flatten() }
     pub fn location(&self) -> Option<V2GameStateLocation> { self.state().location().ok().flatten() }
@@ -638,7 +642,7 @@ impl Account {
                 let (listeners, changed) = {
                     let mut inner = account.inner.lock().expect("account");
                     if !inner.is_live_epoch(epoch) {
-                        return Ok(inner.cache.raw_snapshot().iter().map(|(k, v)| (k.as_str().to_string(), v.clone())).collect());
+                        return Ok(inner.cache.raw_snapshot().map(|(k, v)| (k.as_str().to_string(), v.clone())).collect());
                     }
                     if !inner.matches_player(&snapshot) { return Err(identity_changed()); }
                     let wallet_current = inner.wallet.revision == wallet;

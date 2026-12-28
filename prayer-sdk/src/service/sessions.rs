@@ -3,6 +3,7 @@ use super::persistence::*;
 use super::*;
 
 pub struct SessionHandle {
+    pub(crate) action_changed: watch::Sender<()>,
     pub(crate) combat: crate::combat::Controller,
     pub(super) admission: Arc<Mutex<()>>,
     pub(super) fresh_read: Arc<Mutex<Option<super::fresh_idle::IdleRead>>>,
@@ -78,6 +79,7 @@ impl SessionHandle {
     pub fn new(label: String) -> Self {
         let now = Utc::now();
         Self {
+            action_changed: watch::channel(()).0,
             intel: Default::default(), admission: Default::default(), fresh_read: Default::default(),
             dispatch: None, combat: Default::default(), bot_id: None, label,
             created_utc: now, last_updated_utc: now, engine: RuntimeEngine::default(),
@@ -121,7 +123,7 @@ impl RuntimeService {
 
     fn fleet_username(session: &SessionHandle) -> Option<String> {
         session.spacemolt_account.as_ref()
-            .and_then(|a| a.state().player().ok().flatten().and_then(|p| p.username))
+            .and_then(|a| a.cached_username())
             .or_else(|| session.actor.observed.player.username.clone())
             .or_else(|| (!session.label.trim().is_empty()).then(|| session.label.trim().to_string()))
     }
@@ -539,6 +541,9 @@ impl RuntimeService {
     pub async fn execute_script_run_after_begin(&self, id: Uuid, poll_across_waits: bool, mut guard: ScriptRunGuard) -> Result<ActionLoopSummary, SdkError> {
         loop {
             let result = self.execute_action_loop(id, poll_across_waits).await;
+            if let Ok(handle) = self.get_session(id).await {
+                handle.lock().await.action_changed.send_replace(());
+            }
             if guard.action_generation.is_some() && self.action_runner_should_continue(&mut guard).await { continue; }
             return result;
         }
@@ -569,6 +574,7 @@ impl RuntimeService {
         let reason = reason.unwrap_or_else(|| "halt requested".into());
         self.session_store.mark_uncertain(id, &mut s);
         s.engine.clear(&reason);
+        s.action_changed.send_replace(());
         let active = self.active_script_runs.lock().get(&id).cloned();
         s.push_status(reason);
         s.last_updated_utc = Utc::now();
@@ -623,6 +629,7 @@ impl RuntimeService {
         let handle = self.get_session(id).await?;
         let mut s = handle.lock().await;
         let result = s.engine.cancel_action_run(run_id, reason)?;
+        s.action_changed.send_replace(());
         if s.dispatch.as_ref().and_then(|e| e.claim.as_ref()).is_some_and(|c| queue_owner_run_id(&c.owner) == *run_id) {
             self.session_store.mark_uncertain(id, &mut s);
         }

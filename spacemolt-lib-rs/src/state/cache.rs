@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::time::SystemTime;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
@@ -11,6 +12,45 @@ use crate::schema::{
     V2GameStatePlayer, V2GameStateQueue, V2GameStateShip, V2GameStateSkillsValue,
 };
 
+// Each snapshot owns its revision metadata but shares immutable JSON and
+// successful decodes. Replacement and in-place patches invalidate only one section.
+#[derive(Debug, Clone)]
+struct Section {
+    value: Value,
+    decoded: OnceLock<Decoded>,
+}
+
+impl PartialEq for Section {
+    fn eq(&self, other: &Self) -> bool { self.value == other.value }
+}
+
+#[derive(Debug, Clone)]
+enum Decoded {
+    Player(Arc<V2GameStatePlayer>),
+    Cargo(Arc<Vec<V2GameStateCargoItem>>),
+    Modules(Arc<Vec<V2GameStateModulesItem>>),
+    Skills(Arc<HashMap<String, V2GameStateSkillsValue>>),
+    Ship(Arc<V2GameStateShip>),
+    Location(Arc<V2GameStateLocation>),
+    Missions(Arc<V2GameStateMissions>),
+    Queue(Arc<V2GameStateQueue>),
+}
+
+macro_rules! section_read {
+    ($owned:ident, $shared:ident, $variant:ident, $ty:ty) => {
+        pub fn $shared(&self) -> Result<Option<Arc<$ty>>, serde_json::Error> {
+            let Some(section) = self.state.get(&StateSection::$variant) else { return Ok(None) };
+            if let Some(Decoded::$variant(v)) = section.decoded.get() { return Ok(Some(Arc::clone(v))); }
+            let v = Arc::new(<$ty as serde::Deserialize>::deserialize(&section.value)?);
+            let _ = section.decoded.set(Decoded::$variant(Arc::clone(&v)));
+            Ok(Some(v))
+        }
+        pub fn $owned(&self) -> Result<Option<$ty>, serde_json::Error> {
+            Ok(self.$shared()?.map(|v| (*v).clone()))
+        }
+    };
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StateCache {
     revision: u64,
@@ -19,7 +59,7 @@ pub struct StateCache {
     section_tick: HashMap<StateSection, u64>,
     pub(crate) identity_version: u64,
     pub(crate) location_epoch: u64,
-    state: HashMap<StateSection, Value>,
+    state: HashMap<StateSection, Arc<Section>>,
     freshness: HashMap<StateSection, SectionFreshness>,
 }
 
@@ -41,8 +81,8 @@ impl StateCache {
     pub fn freshness(&self, s: StateSection) -> Option<&SectionFreshness> { self.freshness.get(&s) }
     pub fn section_count(&self) -> usize { self.state.len() }
 
-    pub(crate) fn raw_snapshot(&self) -> &HashMap<StateSection, Value> { &self.state }
-    pub(crate) fn raw_section(&self, s: StateSection) -> Option<&Value> { self.state.get(&s) }
+    pub(crate) fn raw_snapshot(&self) -> impl Iterator<Item = (&StateSection, &Value)> { self.state.iter().map(|(k,v)| (k, &v.value)) }
+    pub(crate) fn raw_section(&self, s: StateSection) -> Option<&Value> { self.state.get(&s).map(|v| &v.value) }
     pub(crate) fn raw_ship(&self) -> Option<&Value> { self.raw_section(StateSection::Ship) }
     pub(crate) fn raw_cargo(&self) -> Option<&Value> { self.raw_section(StateSection::Cargo) }
 
@@ -89,11 +129,17 @@ impl StateCache {
     fn insert_section(&mut self, section: StateSection, value: Value) {
         if section == StateSection::Player { self.track_player(Some(&value)); }
         if section == StateSection::Location { self.track_location(Some(&value)); }
-        self.state.insert(section, value);
+        self.state.insert(section, Arc::new(Section { value, decoded: OnceLock::new() }));
+    }
+
+    fn edit(&mut self, key: StateSection) -> Option<&mut Value> {
+        let section = Arc::make_mut(self.state.get_mut(&key)?);
+        section.decoded.take();
+        Some(&mut section.value)
     }
 
     pub(crate) fn patch_presence(&mut self, patch: serde_json::Map<String, Value>) -> Vec<StateSection> {
-        let Some(Value::Object(location)) = self.state.get_mut(&StateSection::Location) else { return Vec::new(); };
+        let Some(Value::Object(location)) = self.edit(StateSection::Location) else { return Vec::new(); };
         location.extend(patch);
         self.revision = self.revision.wrapping_add(1);
         vec![StateSection::Location]
@@ -191,12 +237,13 @@ impl StateCache {
     }
 
     pub fn patch_section(&mut self, section: StateSection, patch: serde_json::Map<String, Value>) -> Vec<StateSection> {
-        let Some(Value::Object(cur)) = self.state.get_mut(&section) else { return Vec::new(); };
+        let Some(Value::Object(cur)) = self.raw_section(section) else { return Vec::new(); };
         if section == StateSection::Player
             && IDENTITY_FIELDS.iter().any(|k| patch.get(*k).is_some_and(|v| cur.get(*k) != Some(v)))
         {
             self.identity_version = self.identity_version.wrapping_add(1);
         }
+        let Some(Value::Object(cur)) = self.edit(section) else { return Vec::new(); };
         cur.extend(patch);
         let dirty = self.freshness(section).and_then(|f| f.dirty_since);
         self.mark_fresh(section, "push", SystemTime::now());
@@ -204,30 +251,44 @@ impl StateCache {
         vec![section]
     }
 
-    pub fn player(&self) -> Result<Option<V2GameStatePlayer>, serde_json::Error> { self.typed_section(StateSection::Player) }
-    pub fn ship(&self) -> Result<Option<V2GameStateShip>, serde_json::Error> { self.typed_section(StateSection::Ship) }
-    pub fn location(&self) -> Result<Option<V2GameStateLocation>, serde_json::Error> { self.typed_section(StateSection::Location) }
-    pub fn cargo(&self) -> Result<Option<Vec<V2GameStateCargoItem>>, serde_json::Error> { self.typed_section(StateSection::Cargo) }
-    pub fn modules(&self) -> Result<Option<Vec<V2GameStateModulesItem>>, serde_json::Error> { self.typed_section(StateSection::Modules) }
-    pub fn missions(&self) -> Result<Option<V2GameStateMissions>, serde_json::Error> { self.typed_section(StateSection::Missions) }
-    pub fn skills(&self) -> Result<Option<HashMap<String, V2GameStateSkillsValue>>, serde_json::Error> { self.typed_section(StateSection::Skills) }
-    pub fn queue(&self) -> Result<Option<V2GameStateQueue>, serde_json::Error> { self.typed_section(StateSection::Queue) }
-
-    fn typed_section<T: serde::de::DeserializeOwned>(&self, section: StateSection) -> Result<Option<T>, serde_json::Error> {
-        self.raw_section(section).cloned().map(serde_json::from_value).transpose()
-    }
+    section_read!(player, shared_player, Player, V2GameStatePlayer);
+    section_read!(ship, shared_ship, Ship, V2GameStateShip);
+    section_read!(location, shared_location, Location, V2GameStateLocation);
+    section_read!(cargo, shared_cargo, Cargo, Vec<V2GameStateCargoItem>);
+    section_read!(modules, shared_modules, Modules, Vec<V2GameStateModulesItem>);
+    section_read!(missions, shared_missions, Missions, V2GameStateMissions);
+    section_read!(skills, shared_skills, Skills, HashMap<String, V2GameStateSkillsValue>);
+    section_read!(queue, shared_queue, Queue, V2GameStateQueue);
 
     pub fn has_pending_action(&self) -> bool {
         self.raw_section(StateSection::Queue).and_then(|q| q.get("has_pending")).and_then(Value::as_bool).unwrap_or(false)
     }
 
-    pub fn credits(&self) -> Option<i64> { self.player().ok().flatten().and_then(|p| p.credits) }
+    pub fn credits(&self) -> Option<i64> { self.shared_player().ok().flatten().and_then(|p| p.credits) }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
     use super::*;
+
+    #[test]
+    fn shared_sections_isolate_changes_and_keep_decode_errors_visible() {
+        let mut live = StateCache::default();
+        live.seed(&json!({"player":{"credits":3},"cargo":[],"location":{"poi_id":"a"}}));
+        let old = live.clone();
+        let before = old.shared_player().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&before, &live.shared_player().unwrap().unwrap()));
+        live.patch_section(StateSection::Player, json!({"credits":8}).as_object().unwrap().clone());
+        assert_eq!((old.credits(), live.credits()), (Some(3), Some(8)));
+        assert!(Arc::ptr_eq(&old.shared_cargo().unwrap().unwrap(), &live.shared_cargo().unwrap().unwrap()));
+        live.patch_presence(json!({"poi_id":"b"}).as_object().unwrap().clone());
+        assert_eq!(old.location().unwrap().unwrap().poi_id.as_deref(), Some("a"));
+        assert_eq!(live.location().unwrap().unwrap().poi_id.as_deref(), Some("b"));
+        live.replace_section(StateSection::Player, json!(false), "test");
+        assert!(live.player().is_err());
+        assert_eq!(old.credits(), Some(3));
+    }
 
     #[test]
     fn full_and_partial_scopes_have_independent_watermarks() {

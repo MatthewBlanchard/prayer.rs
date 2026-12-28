@@ -15481,6 +15481,33 @@
         ],
         "type": "object"
       },
+      "V1MapDelta": {
+        "properties": {
+          "baseVersion": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "knownPois": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeGalaxyKnownPoiInfoDto"
+            },
+            "type": "array"
+          },
+          "systems": {
+            "items": {
+              "$ref": "#/components/schemas/RuntimeGalaxySystemInfoDto"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "baseVersion",
+          "knownPois",
+          "systems"
+        ],
+        "type": "object"
+      },
       "V2GameStateCargoItem": {
         "description": "`V2GameStateCargoItem`\n\n<details><summary>JSON schema</summary>\n\n```json { \"title\": \"V2GameStateCargoItem\", \"type\": \"object\", \"properties\": { \"item_id\": { \"type\": \"string\" }, \"item_name\": { \"description\": \"Resolved display name of the item\", \"type\": \"string\" }, \"quantity\": { \"type\": \"integer\" }, \"size\": { \"description\": \"Cargo space one unit occupies\", \"type\": \"integer\" } } } ``` </details>",
         "properties": {
@@ -17090,6 +17117,16 @@
               }
             ]
           },
+          "mapDelta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/V1MapDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ownedFacilitiesByFaction": {
             "additionalProperties": {
               "$ref": "#/components/schemas/FacilityResponse"
@@ -18335,6 +18372,13 @@
           {
             "in": "query",
             "name": "chat_delta",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "map_delta",
             "schema": {
               "type": "boolean"
             }

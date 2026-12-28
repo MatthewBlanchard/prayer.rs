@@ -459,6 +459,7 @@ export declare const isRetryableError: (error: unknown) => error is PrayerApiErr
 
 // transport.d.ts
 export interface RequestOptions {
+    waitForChange?: boolean;
     followRecovery?: boolean;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -496,6 +497,6 @@ export { Transport } from "./transport.js";
 /** Generated HTTP wire contracts for advanced integrations. */
 export type * from "./generated/types.js";
 
-// generated/api.d.ts sha256:f4b6806b03d350eada22cd87f009749a1867421dd9d526ca216eea85a159613f
+// generated/api.d.ts sha256:daca3a83155b294da392e7baf31818016a7d70ebd869bb6ec2ed41d964cf450f
 
-// generated/types.d.ts sha256:ffbabf5643e91e44e192a8d100393b9a9c1d23754d4a0bf54112dd6a2aa3e7ea
+// generated/types.d.ts sha256:5eb9627142b02816f78c980ee23a0de090a116eb2fdc5c07b805985be0681219

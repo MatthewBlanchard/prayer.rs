@@ -4,6 +4,7 @@ import { PrayerTimeoutError, PrayerAbortError, PrayerCompatibilityError, PrayerC
 import { Transport, type RequestOptions, type TransportOptions } from "./transport.js";
 import { PrayerApi } from "./generated/api.js";
 
+const waitCapable = new WeakSet<PrayerApi>();
 export type SubmitOptions = RequestOptions;
 export interface ExecuteOptions extends SubmitOptions { pollMs?: number }
 export interface WaitOptions<T> extends RequestOptions { pollMs?: number; onStatus?: (status: T) => void | Promise<void> }
@@ -104,6 +105,7 @@ export class Prayer {
       throw error;
     });
     if (meta.apiVersion.split(".")[0] !== "1") throw new PrayerCompatibilityError(`Unsupported Prayer API ${meta.apiVersion}`);
+    if (meta.capabilities?.includes("action_wait")) waitCapable.add(prayer.api);
     return prayer;
   }
   async readiness(options?: RequestOptions): Promise<Readiness> { return this.transport.request<Readiness>("ready", {}, options); }
@@ -137,7 +139,7 @@ export class Prayer {
       fleetVersion: v.fleet, worldVersion: v.world, mapVersion: v.map, resourcesVersion: v.resources,
       wildlifeVersion: v.wildlife, marketsVersion: v.markets, storageVersion: v.storage, facilitiesVersion: v.facilities,
       observationsVersion: v.observations, communicationsVersion: v.communications, factionsVersion: v.factions, catalogVersion: v.catalog,
-      fleetDelta: true, chatDelta: true,
+      fleetDelta: true, chatDelta: true, mapDelta: true,
     }, options);
     let fleet: FleetSnapshot | undefined;
     let world: WorldState | undefined;
@@ -145,7 +147,7 @@ export class Prayer {
       fleet = applyFleetUpdate(this.stateCache?.fleet, v?.fleet, response.fleet, response.fleetDelta);
       world = response.world ? applyWorldUpdate(this.stateCache?.world, v, response.world) : this.stateCache?.world;
     } catch (error) {
-      const hasDelta = Boolean(response.fleetDelta || response.world?.stationMarketDelta || response.world?.chatMessagesDelta);
+      const hasDelta = Boolean(response.world?.mapDelta || response.fleetDelta || response.world?.stationMarketDelta || response.world?.chatMessagesDelta);
       if (!(error instanceof PrayerCompatibilityError) || !hasDelta) throw error;
       const r = await this.api.getState({}, options);
       if (!r.fleet || !r.world || !r.catalog) throw error;
@@ -185,6 +187,20 @@ function applyFleetUpdate(
   return previous;
 }
 
+function replaceMapRows<T extends { id: string }>(base: T[], changed: T[]): T[] {
+  if (!changed.length) return base;
+  const changes = new Map(changed.map(row => [row.id, row]));
+  if (changes.size !== changed.length) throw new PrayerCompatibilityError("Duplicate map update");
+  let count = 0;
+  const next = base.map(row => {
+    const replacement = changes.get(row.id);
+    if (replacement) count++;
+    return replacement ?? row;
+  });
+  if (count !== changed.length) throw new PrayerCompatibilityError("Unknown map update");
+  return next;
+}
+
 function applyWorldUpdate(previous: WorldState | undefined, previousVersions: StateVersions | undefined, update: WorldStateUpdate): WorldState {
   let stationMarkets = update.stationMarkets ?? undefined;
   if (!stationMarkets) {
@@ -206,7 +222,15 @@ function applyWorldUpdate(previous: WorldState | undefined, previousVersions: St
       for (const sessionId of remove) delete chatMessagesBySession[sessionId];
     } else chatMessagesBySession = previous?.chatMessagesBySession ?? undefined;
   }
-  const { stationMarketDelta: _mDelta, chatMessagesDelta: _cDelta, ...world } = update;
+  const { mapDelta, stationMarketDelta: _mDelta, chatMessagesDelta: _cDelta, ...world } = update;
+  if (mapDelta) {
+    if (!previous?.map || mapDelta.baseVersion !== previousVersions?.map || world.map)
+      throw new PrayerCompatibilityError("Map update base mismatch");
+    world.map = {
+      systems: replaceMapRows(previous.map.systems, mapDelta.systems),
+      knownPois: replaceMapRows(previous.map.knownPois, mapDelta.knownPois),
+    };
+  }
   const merged = { ...previous, ...world, stationMarkets, chatMessagesBySession };
   if (WORLD_REQUIRED.some((key) => !merged[key])) throw new PrayerCompatibilityError("Prayer API returned an incomplete initial world snapshot");
   return merged as WorldState;
@@ -282,7 +306,11 @@ abstract class Run<T extends ActionRunResponse> {
     let checks = 0;
     while (this.current.status === "running" || (this.progress?.disposition === "reconcile" && (checks < 4 || (options.followRecovery && !!this.progress.transfer)))) {
       await delay(this.progress?.disposition === "reconcile" ? Math.min(15_000, 250 * 2 ** checks++) : options.pollMs ?? 250, options.signal);
-      await recover(() => this.status(options), options);
+      // Keep explicit progress observers, short deadlines and reconciliation
+      // on their original cadence. Older servers use ordinary status reads.
+      const wait = waitCapable.has(this.api) && !options.onStatus && options.pollMs !== 0 &&
+        this.progress?.disposition !== "reconcile" && this.current.status === "running";
+      await recover(() => this.status(wait ? { ...options, waitForChange: true } : options), options);
       const revision = JSON.stringify([this.current.status, this.current.runVersion, this.progress]);
       if (revision !== previous) await options.onStatus?.(this.current);
       previous = revision;
