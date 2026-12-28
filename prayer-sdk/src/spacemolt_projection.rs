@@ -121,9 +121,9 @@ pub fn project_account_state(state: &spacemolt_lib_rs::state::StateCache) -> Pro
     let player = state.player().ok().flatten().unwrap_or_default();
     let ship = state.ship().ok().flatten().unwrap_or_default();
     let location = state.location().ok().flatten().unwrap_or_default();
-    let cargo_items = state.cargo().ok().flatten().unwrap_or_default();
-    let skills = state.skills().ok().flatten().unwrap_or_default();
-    let modules = state.modules().ok().flatten().unwrap_or_default();
+    let cargo_items = state.shared_cargo().ok().flatten().unwrap_or_default();
+    let skills = state.shared_skills().ok().flatten().unwrap_or_default();
+    let modules = state.shared_modules().ok().flatten().unwrap_or_default();
     let installed_modules = modules.iter().filter_map(|m| m.type_id.clone()).collect();
     let missions = state.missions().ok().flatten().unwrap_or_default();
 
@@ -140,9 +140,9 @@ pub fn project_account_state(state: &spacemolt_lib_rs::state::StateCache) -> Pro
         bot: BotState {
             fuel, max_fuel, fuel_pct: ((fuel * 100) / max_fuel).clamp(0, 100),
             cargo_used, cargo_capacity, cargo_pct: ((cargo_used * 100) / cargo_capacity).clamp(0, 100),
-            cargo: Arc::new(cargo), cargo_items: Arc::new(cargo_items),
-            player, ship, location, skills: Arc::new(skills),
-            modules: Arc::new(modules), installed_modules: Arc::new(installed_modules),
+            cargo: Arc::new(cargo), cargo_items,
+            player, ship, location, skills,
+            modules, installed_modules: Arc::new(installed_modules),
             missions: Arc::new(prayer_state::MissionData {
                 active: missions.active.iter().filter_map(|m| m.mission_id.clone()).collect(),
                 active_details: missions.active,

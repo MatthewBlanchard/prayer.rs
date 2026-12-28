@@ -258,12 +258,40 @@ impl FleetDeltaCache {
     }
 }
 
+// One previous revision is sufficient for frequent readers. A missed
+// revision, addition, removal or reorder falls back to the full sorted map.
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct V1MapDelta {
+    base_version: u64,
+    systems: Vec<prayer_state::RuntimeGalaxySystemInfoDto>,
+    known_pois: Vec<prayer_state::RuntimeGalaxyKnownPoiInfoDto>,
+}
+
+fn map_delta(base_version: u64, old: &prayer_state::RuntimeGalaxyMapSnapshotDto,
+             next: &prayer_state::RuntimeGalaxyMapSnapshotDto) -> Option<V1MapDelta> {
+    if old.systems.len() != next.systems.len() || old.known_pois.len() != next.known_pois.len() {
+        return None;
+    }
+    let mut delta = V1MapDelta { base_version, systems: Vec::new(), known_pois: Vec::new() };
+    for (a, b) in old.systems.iter().zip(&next.systems) {
+        if a.id != b.id { return None; }
+        if a != b { delta.systems.push(b.clone()); }
+    }
+    for (a, b) in old.known_pois.iter().zip(&next.known_pois) {
+        if a.id != b.id { return None; }
+        if a != b { delta.known_pois.push(b.clone()); }
+    }
+    Some(delta)
+}
+
 #[derive(Default)]
 struct WorldDomainCache {
     observed_world_version: Option<u64>,
     state: Option<Arc<prayer_state::WorldState>>,
     map: Option<Arc<prayer_state::RuntimeGalaxyMapSnapshotDto>>,
     map_raw: Option<RawJson>,
+    map_patch: Option<(u64, RawJson)>,
     resources: Option<Arc<prayer_state::RuntimeGalaxyResourcesDto>>,
     resources_raw: Option<RawJson>,
     wildlife: Option<Arc<prayer_state::RuntimeGalaxyWildlifeDto>>,
@@ -313,6 +341,7 @@ struct V1StateQuery {
     catalog_version: Option<String>,
     fleet_delta: Option<bool>,
     chat_delta: Option<bool>,
+    map_delta: Option<bool>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -338,6 +367,8 @@ pub(crate) struct V1StateVersions {
 pub(crate) struct V1WorldState {
     #[serde(skip_serializing_if = "Option::is_none")]
     map: Option<Arc<prayer_state::RuntimeGalaxyMapSnapshotDto>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    map_delta: Option<V1MapDelta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resources: Option<Arc<prayer_state::RuntimeGalaxyResourcesDto>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -422,6 +453,8 @@ struct RawDeltaWire {
 struct V1WorldStateWire {
     #[serde(skip_serializing_if = "Option::is_none")]
     map: Option<RawJson>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    map_delta: Option<RawJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resources: Option<RawJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -671,7 +704,7 @@ async fn meta() -> Json<V1MetaResponse> {
         capabilities: vec![
             "action_runs", "durable_run_progress", "section_freshness", "conditional_state",
             "conditional_world_sections", "keyed_market_deltas", "keyed_fleet_deltas",
-            "keyed_chat_deltas", "watched_market_book", "cached_routes",
+            "keyed_chat_deltas", "map_deltas", "action_wait", "watched_market_book", "cached_routes",
         ],
     })
 }
@@ -789,12 +822,15 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
                 ($field:ident, $changed:expr) => { if $changed { d.versions.$field = world_version; } };
             }
             let galaxy_changed = prev.is_none_or(|p| !Arc::ptr_eq(&p.galaxy, &ws.galaxy));
-            if galaxy_changed || d.map_raw.is_none() || d.resources_raw.is_none() {
+            if galaxy_changed || d.map.is_none() || d.resources_raw.is_none() {
                 let next_map = prayer_sdk::state_mapping::map_shared_galaxy_map(ws.galaxy.as_ref())?;
                 let map_changed = d.map.as_deref() != Some(&next_map);
-                bump!(map, prev.is_none() || map_changed);
-                if map_changed || d.map_raw.is_none() {
-                    d.map_raw = Some(to_raw_json(&next_map)?);
+                if map_changed {
+                    let base = d.versions.map;
+                    d.map_patch = d.map.as_deref().and_then(|old| map_delta(base, old, &next_map))
+                        .map(|delta| to_raw_json(&delta).map(|raw| (base, raw))).transpose()?;
+                    d.versions.map = world_version;
+                    d.map_raw = None;
                     d.map = Some(Arc::new(next_map));
                 }
                 let next_resources = prayer_sdk::state_mapping::map_galaxy_resources(ws.galaxy.as_ref(), None, &HashMap::new())?;
@@ -927,8 +963,17 @@ async fn get_state(State(state): State<V1State>, Query(query): Query<V1StateQuer
                 (None, None)
             };
 
+            let map_delta = d.map_patch.as_ref()
+                .filter(|(base, _)| inc_map && query.map_delta == Some(true) && query.map_version == Some(*base))
+                .map(|(_, raw)| Arc::clone(raw));
+            let map = if inc_map && map_delta.is_none() {
+                if d.map_raw.is_none() {
+                    d.map_raw = Some(to_raw_json(d.map.as_deref().expect("map populated"))?);
+                }
+                d.map_raw.clone()
+            } else { None };
             Some(V1WorldStateWire {
-                map: inc_map.then(|| Arc::clone(d.map_raw.as_ref().expect("map raw populated"))),
+                map, map_delta,
                 resources: inc_res.then(|| Arc::clone(d.resources_raw.as_ref().expect("resources raw populated"))),
                 wildlife: inc_wild.then(|| Arc::clone(d.wildlife_raw.as_ref().expect("wildlife raw populated"))),
                 station_markets,
@@ -1187,9 +1232,12 @@ async fn start_action_run(
     Ok((StatusCode::ACCEPTED, Json(action_run_response(bot.id().to_string(), &run).await?)))
 }
 
-async fn get_action_run(State(state): State<V1State>, Path((bot_id, run_id)): Path<(String, String)>) -> Result<Json<V1ActionRunResponse>, V1Error> {
+async fn get_action_run(State(state): State<V1State>, Path((bot_id, run_id)): Path<(String, String)>, headers: axum::http::HeaderMap) -> Result<Json<V1ActionRunResponse>, V1Error> {
     let bot = state.sdk.bot(bot_id).await?;
     let run = bot.action_run(RunId(run_id)).await?;
+    if headers.get("prefer").is_some_and(|v| v == "wait=2") {
+        run.wait_for_change(std::time::Duration::from_secs(2)).await?;
+    }
     Ok(Json(action_run_response(bot.id().to_string(), &run).await?))
 }
 
@@ -1561,4 +1609,21 @@ async fn passenger_board(
     let bot = state.sdk.bot(request.bot_id.clone()).await?;
     if bot.id() != request.bot_id { return Err(V1Error::Validation("expected a stable bot ID".into())); }
     Ok(Json(bot.station_passengers(&request.station_id).await?))
+}
+
+#[test]
+fn map_patch_requires_stable_membership() {
+    let mut galaxy = prayer_state::GalaxyData::default();
+    galaxy.system_records.insert("a".into(), prayer_state::SystemKnowledge {
+        id: "a".into(), ..Default::default()
+    });
+    let old = prayer_sdk::state_mapping::map_shared_galaxy_map(&galaxy).unwrap();
+    galaxy.system_records.get_mut("a").unwrap().name = Some("Updated".into());
+    let mut next = prayer_sdk::state_mapping::map_shared_galaxy_map(&galaxy).unwrap();
+    let patch = map_delta(7, &old, &next).unwrap();
+    assert_eq!(patch.base_version, 7);
+    assert_eq!(patch.systems.len(), 1);
+    assert!(patch.known_pois.is_empty());
+    next.systems.clear();
+    assert!(map_delta(8, &old, &next).is_none());
 }

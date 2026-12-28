@@ -1,7 +1,7 @@
 import { PrayerAbortError, PrayerApiError, PrayerConnectionError, PrayerTimeoutError } from "./errors.js";
 import type { ErrorEnvelope } from "./generated/types.js";
 
-export interface RequestOptions { followRecovery?: boolean; signal?: AbortSignal; timeoutMs?: number }
+export interface RequestOptions { waitForChange?: boolean; followRecovery?: boolean; signal?: AbortSignal; timeoutMs?: number }
 export interface TransportOptions { startupTimeoutMs?: number; baseUrl: string; token?: string; fetch?: typeof globalThis.fetch; timeoutMs?: number; signal?: AbortSignal; headers?: Record<string, string> }
 
 export class Transport {
@@ -14,6 +14,9 @@ export class Transport {
     const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
     const headers = new Headers(this.options.headers);
     headers.set("accept", "application/json");
+    if (options.waitForChange && timeoutMs > 2500 && path.includes("/action-runs/") && !init.method) {
+      headers.set("prefer", "wait=2");
+    }
     if (init.body) headers.set("content-type", "application/json");
     if (this.options.token) headers.set("authorization", `Bearer ${this.options.token}`);
     if (init.headers) new Headers(init.headers).forEach((v, k) => headers.set(k, v));

@@ -335,3 +335,36 @@ test("watchFreight reads beyond the first page and deduplicates shifting rows", 
   assert.deepEqual(value.shipments.map(x=>x.contract.id), ["a","1","2"]);
   await stream.return();
 });
+
+test("map patches preserve earlier snapshots and recover from missed revisions", async () => {
+  let calls = 0;
+  const full = (version, name) => response({ versions: stateVersions(1, version, "1"),
+    fleet: { bots: {} }, world: makeWorld({ map: { systems: [{ id: "a", name }], knownPois: [{ id: "p" }] } }), catalog: CATALOG });
+  const prayer = await connect(() => {
+    if (++calls === 1) return full(1, "first");
+    if (calls === 4) return full(3, "third");
+    return response({ versions: stateVersions(1, calls, "1"), fleet: null, catalog: null,
+      world: { mapDelta: { baseVersion: 1, systems: [{ id: "a", name: "second" }], knownPois: [] } } });
+  });
+  const first = await prayer.state(), second = await prayer.state();
+  assert.equal(first.world.map.systems[0].name, "first");
+  assert.equal(second.world.map.systems[0].name, "second");
+  assert.equal(second.world.map.knownPois, first.world.map.knownPois);
+  assert.equal(second.world.mapDelta, undefined);
+  assert.equal((await prayer.state()).world.map.systems[0].name, "third");
+  assert.equal(calls, 4);
+});
+
+test("only capable servers receive bounded action waits", async () => {
+  for (const enabled of [true, false]) {
+    const prayer = await Prayer.connect({ baseUrl: "http://test/", fetch: async (input, init) => {
+      if (String(input).endsWith("/meta")) return response({ ...META, capabilities: enabled ? ["action_wait"] : [] });
+      if (String(input).endsWith("/miner")) return response(BOT);
+      if (init.method === "POST") return response({ runId: "r", botId: "bot", status: "running", runVersion: 1 }, 202);
+      assert.equal(init.headers.get("prefer"), enabled ? "wait=2" : null);
+      return response({ runId: "r", botId: "bot", status: "succeeded", runVersion: 2 });
+    } });
+    const run = await (await prayer.bot("miner")).start([wait(1)]);
+    assert.equal((await run.wait({ pollMs: 1 })).status, "succeeded");
+  }
+});

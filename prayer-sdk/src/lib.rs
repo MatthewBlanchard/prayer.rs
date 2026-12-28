@@ -818,13 +818,25 @@ impl ActionRunHandle {
         Ok(run.outcome.map_or(RunStatus::Running, |o| RunStatus::Terminal(o.into())))
     }
 
+    /// Subscribe before reading status so an intervening completion cannot be missed.
+    /// A notification is only a hint. The caller still reads the matching receipt.
+    #[doc(hidden)]
+    pub async fn wait_for_change(&self, limit: std::time::Duration) -> Result<(), SdkError> {
+        let handle = self.service.get_session(self.session_id.into_uuid()).await?;
+        let mut changed = handle.lock().await.action_changed.subscribe();
+        if matches!(self.status().await?, RunStatus::Running) {
+            let _ = tokio::time::timeout(limit, changed.changed()).await;
+        }
+        Ok(())
+    }
+
     pub async fn wait(&self) -> Result<ActionRunOutcome, SdkError> { self.wait_with(WaitOptions::default()).await }
 
     pub async fn wait_with(&self, options: WaitOptions) -> Result<ActionRunOutcome, SdkError> {
         let wait = async {
             loop {
                 if let RunStatus::Terminal(outcome) = self.status().await? { return Ok::<_, SdkError>(outcome); }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                self.wait_for_change(Duration::from_secs(2)).await?;
             }
         };
         match options.timeout {
@@ -993,6 +1005,20 @@ mod architecture_tests {
         let run = bot.start_actions([Action::Wait { ticks: 100 }]).await.unwrap();
         assert_eq!(run.id(), &run.run_id);
         assert!(matches!(run.cancel("test cancellation").await.unwrap(), ActionRunOutcome::Cancelled { .. }));
+    }
+
+    #[tokio::test]
+    async fn action_wait_wakes_on_cancel_and_late_subscription() {
+        use std::time::Duration;
+        let (_sdk, bot) = test_bot("action-wakeup").await;
+        let run = bot.start_actions([Action::Wait { ticks: 100 }]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let wait = || run.wait_for_change(Duration::from_secs(5));
+            let (result, cancelled) = tokio::join!(biased; wait(), run.cancel("test"));
+            result.unwrap();
+            assert!(matches!(cancelled.unwrap(), ActionRunOutcome::Cancelled { .. }));
+            wait().await.unwrap();
+        }).await.unwrap();
     }
 
     #[tokio::test]
