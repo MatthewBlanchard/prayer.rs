@@ -48,7 +48,7 @@ impl RuntimeService {
             let s = session.lock().await;
             (s.spacemolt_account.clone().ok_or_else(invalid)?, s.market_read_lock.clone().try_lock_owned().map_err(|_| invalid())?)
         };
-        let (player, version) = account.authenticated_player().ok_or_else(invalid)?;
+        let (player, version) = account.shared_authenticated_player().ok_or_else(invalid)?;
         if player.id.as_deref() != Some(bot) { return Err(invalid()); }
         let book = account.local_depth_once(version, item.into()).await?.into_typed().map_err(|_| invalid())?;
         let s = session.lock().await;
@@ -56,7 +56,7 @@ impl RuntimeService {
             || s.actor.observed.location.docked_at != loc.docked_at
             || s.actor.observed.location.poi_id != loc.poi_id
             || s.actor.observed.location.in_transit == Some(true)
-            || account.authenticated_player().map(|a| a.1) != Some(version)
+            || account.shared_authenticated_player().map(|a| a.1) != Some(version)
         {
             return Err(invalid());
         }
