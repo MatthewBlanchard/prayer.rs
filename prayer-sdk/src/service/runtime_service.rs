@@ -143,6 +143,9 @@ fn faction_storage_items_from_view_response(value: &spacemolt_lib_rs::schema::St
 #[derive(Debug, Clone)]
 pub struct RuntimeServiceOptions {
     pub knowledge_state_path: PathBuf,
+    /// Coalescing window for world cache writes, 1–300 seconds (default 15).
+    /// Explicit flushes bypass the window. Session writes are independent.
+    pub knowledge_persist_secs: Option<u64>,
     pub session_state_path: PathBuf,
     pub local_auth_bypass: bool,
     pub script_wait_override: Option<Duration>,
@@ -152,6 +155,7 @@ impl Default for RuntimeServiceOptions {
     fn default() -> Self {
         Self {
             knowledge_state_path: knowledge_state_path(),
+            knowledge_persist_secs: None,
             session_state_path: session_state_path(),
             local_auth_bypass: cfg!(test),
             script_wait_override: None,
@@ -210,7 +214,12 @@ impl RuntimeService {
             WorldState::default()
         });
         knowledge_state.galaxy.precompute_routes();
-        let knowledge_persistence = KnowledgePersistence::start(knowledge_state_path, Arc::clone(&persistence_telemetry), Some(knowledge_state.knowledge_version));
+        let knowledge_persistence = KnowledgePersistence::start_with_debounce(
+            knowledge_state_path,
+            Arc::clone(&persistence_telemetry),
+            Some(knowledge_state.knowledge_version),
+            knowledge_persist_interval(options.knowledge_persist_secs),
+        );
         let session_state_path = options.session_state_path.clone();
         let sessions = SessionMap::default();
         let (account_state_tx, account_state_rx) = tokio::sync::mpsc::unbounded_channel();

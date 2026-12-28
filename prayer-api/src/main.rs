@@ -75,6 +75,7 @@ fn runtime_service_options() -> RuntimeServiceOptions {
     let mut options = RuntimeServiceOptions::default();
     if let Some(p) = env_trimmed("PRAYER_KNOWLEDGE_STATE_PATH") { options.knowledge_state_path = p.into(); }
     if let Some(p) = env_trimmed("PRAYER_SESSION_STATE_PATH") { options.session_state_path = p.into(); }
+    options.knowledge_persist_secs = env_u64("PRAYER_KNOWLEDGE_PERSIST_SECS");
     options.local_auth_bypass = env_bool("PRAYER_LOCAL_AUTH_BYPASS");
     options.script_wait_override = env_u64("PRAYER_SCRIPT_WAIT_MS").map(Duration::from_millis);
     options
