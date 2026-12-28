@@ -301,6 +301,10 @@ impl RuntimeService {
         }
     }
 
+    pub(crate) fn route_galaxy(&self) -> Arc<GalaxyData> {
+        Arc::clone(&self.knowledge_state.read().galaxy)
+    }
+
     pub fn knowledge_version(&self) -> u64 { self.knowledge_state.read().knowledge_version }
 
     pub fn flush_knowledge_persistence(&self) { self.knowledge_persistence.flush(); }
